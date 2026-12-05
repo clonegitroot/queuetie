@@ -115,6 +115,40 @@ class FarmTest(unittest.TestCase):
         self.log.seek(0)
         self.fail(self.log.read()[-4000:])
 
+    def test_colorbars_module_submits_renders_and_delivers_without_blender(self):
+        self.stop_process(self.manager)
+        self.environment.update(QUEUETIE_RENDERER_MODULE="render_modules.colorbars",
+                                QUEUETIE_DATA=str(self.root / "colorbars-queue"))
+        self.blender = sys.executable
+        self.manager = self.start_manager()
+        self.process("lan.py", self.worker_url, "--renderer-executable", sys.executable,
+                     extra_env={"QUEUETIE_WORKER_KEY": self.key})
+        self.until(lambda: self.request("/workers")["lan_online"])
+        self.assertEqual(self.request("/workers")["renderer_id"], "colorbars")
+        self.request("/render-settings", "settings", value=4)
+        project = self.root / "bars.json"
+        project.write_text('{"width": 64, "height": 36}', encoding="utf-8")
+        destination = self.root / "delivery" / "bars-####.png"
+        result = subprocess.run([sys.executable, PROJECT / "submit.py", project, "--manager", self.base,
+                                 "--end", "8", "--output", destination],
+                                env=self.environment, check=True, text=True, capture_output=True, timeout=8)
+        job = result.stdout.strip()
+        terminal = self.until(lambda: (entry if (entry := self.job(job))["state"] in ("Complete", "Failed") else None))
+        folder = self.root / "colorbars-queue" / job
+        self.assertEqual(terminal["state"], "Complete", (terminal, (folder / "render.log").read_text()))
+        self.assertTrue((folder / "scene.json").is_file())
+        self.assertIn("rendered by LAN worker", (folder / "render.log").read_text())
+        self.assertEqual(len(self.job(job)["frames"]), 8)
+        first = (destination.parent / "bars-0001.png").read_bytes()
+        last = (destination.parent / "bars-0008.png").read_bytes()
+        second = (destination.parent / "bars-0002.png").read_bytes()
+        self.assertEqual(first[:8], b"\x89PNG\r\n\x1a\n")
+        self.assertNotEqual(first, second)
+        self.assertEqual(first, last)
+        self.assertFalse(list(folder.glob("frame_*.png")))
+        with urlopen(self.base + f"/files/{job}/frame_0001.png", timeout=5) as response:
+            self.assertEqual(response.read(), first)
+
     def test_multiple_workers_and_unique_frames(self):
         for _ in range(2):
             self.process("lan.py", self.worker_url, "--blender", self.blender,

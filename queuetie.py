@@ -30,7 +30,7 @@ from updates import VERSION, check_update
 from render_modules import renderer
 
 DEVICES, FORMATS = renderer.DEVICES, renderer.FORMATS
-default_device, blender_version = renderer.default_device, renderer.blender_version
+default_device, executable_version = renderer.default_device, renderer.executable_version
 render_args, batch_args, valid_frame = renderer.render_args, renderer.batch_args, renderer.valid_frame
 
 
@@ -225,7 +225,7 @@ def configured_mappings(db):
 
 def process_frames(job, take_frame, blender, device, stopped, shutdown, broker=None, lane=0, uploaded=None):
     folder = ROOT / job["id"]
-    scene = folder / "scene.blend"
+    scene = folder / renderer.PROJECT_FILENAME
     assets = asset_settings(folder)
     asset_options = {"assets": assets} if assets else {}
     settings = folder / "output.json"
@@ -263,12 +263,7 @@ def process_frames(job, take_frame, blender, device, stopped, shutdown, broker=N
         output_arguments = []
         if destination:
             path_record.unlink(missing_ok=True)
-            expression = (
-                "import bpy; from pathlib import Path; r = bpy.context.scene.render; "
-                f"r.filepath = {destination!r}; r.image_settings.file_format = {output_format!r}; r.use_file_extension = True; "
-                f"Path({str(path_record)!r}).write_text(r.frame_path(frame={frame}), encoding='utf-8')"
-            )
-            output_arguments = ["--python-exit-code", "1", "--python-expr", expression]
+            output_arguments = renderer.destination_args(destination, output_format, frame, path_record)
 
         attempt = begin_attempt(job["id"], [frame], "LAN" if uploaded or broker else "Manager")
         started = monotonic()
@@ -284,8 +279,7 @@ def process_frames(job, take_frame, blender, device, stopped, shutdown, broker=N
         with (folder / "render.log").open("ab", buffering=0) as log:
             if remote:
                 log.write(f"queuetie · frame {frame} · rendered by LAN worker ({remote.worker_name})\n".encode())
-                command = ([blender, "--background", "--factory-startup", "--disable-autoexec", str(scene)]
-                           + output_arguments) if output_arguments else []
+                command = renderer.inspection_command(blender, scene, output_arguments) if output_arguments else []
             else:
                 if attempted_remote:
                     log.write(f"queuetie · frame {frame} · LAN attempt ended; retrying on the manager\n".encode())
@@ -298,16 +292,11 @@ def process_frames(job, take_frame, blender, device, stopped, shutdown, broker=N
                         return
         if not valid_frame(output, output_format):
             raise ValueError(f"Frame {frame} did not produce valid {output_format} output")
-        preview = work / filename
+        preview = output if output_format == "PNG" else work / filename
         if output_format != "PNG":
             preview.unlink(missing_ok=True)
-            expression = (
-                "import bpy; scene = bpy.context.scene; scene.render.image_settings.file_format = 'PNG'; "
-                f"bpy.data.images.load({str(output)!r}).save_render({str(preview)!r}, scene=scene)"
-            )
             with (folder / "render.log").open("ab") as log:
-                command = [blender, "--background", "--factory-startup", "--disable-autoexec", str(scene),
-                           "--python-exit-code", "1", "--python-expr", expression]
+                command = renderer.preview_command(blender, scene, output, preview)
                 if not run_blender(command, log, active, shutdown, frame, timeout=120):
                     return
             if not valid_frame(preview, "PNG"):
@@ -330,7 +319,7 @@ def process_frames(job, take_frame, blender, device, stopped, shutdown, broker=N
 
 def process_local_batches(job, blender, device, shutdown):
     folder = ROOT / job["id"]
-    scene = folder / "scene.blend"
+    scene = folder / renderer.PROJECT_FILENAME
     assets = asset_settings(folder)
     asset_options = {"assets": assets} if assets else {}
     settings = folder / "output.json"
@@ -443,7 +432,7 @@ def process_remote_batches(job, frames, blender, device, stopped, shutdown, brok
                                uploaded=(assignment, seconds))
                 accepted = True
 
-            received = broker.render_batch(folder / "scene.blend", Path(directory), selected, job["mode"],
+            received = broker.render_batch(folder / renderer.PROJECT_FILENAME, Path(directory), selected, job["mode"],
                                            active, accept, job["blender_version"], output_format, target, assets)
         with database() as db:
             finish_attempt(db, attempt, "Published" if len(received) == len(selected) else "Interrupted")
@@ -496,7 +485,7 @@ def render_loop(blender, cycles_device, pairing, version, shutdown):
             continue
         try:
             if job["blender_version"] and version and job["blender_version"] != version:
-                raise ValueError(f"Scene uses Blender {job['blender_version']}. The manager uses {version}.")
+                raise ValueError(f"Scene requires {renderer.DISPLAY_NAME} {job['blender_version']}. The manager uses {version}.")
             job = dict(job)
             job["blender_version"] = job["blender_version"] or version
             broker = pairing.broker if pairing.listener else None
@@ -766,6 +755,7 @@ class Handler(BaseHTTPRequestHandler):
             self.respond(200, {"lan_enabled": pairing.listener is not None,
                                "lan_online": any(worker["online"] for worker in workers),
                                "workers": workers, "manager_version": self.server.blender_version,
+                               "renderer_name": renderer.DISPLAY_NAME, "renderer_id": renderer.MODULE_ID,
                                "strict_pairing": pairing.strict, "role": self.user()[1]})
             return
         if path == "/jobs":
@@ -931,23 +921,26 @@ class Handler(BaseHTTPRequestHandler):
             length = int(self.headers["Content-Length"])
             destination = params.get("output", [""])[0]
             mode = params.get("mode", ["full"])[0]
-            version = params.get("blender_version", [""])[0]
+            module = params.get("renderer", ["blender"])[0]
+            if module != renderer.MODULE_ID:
+                raise ValueError(f"This queue requires the {renderer.DISPLAY_NAME} renderer")
+            version = params.get("renderer_version", params.get("blender_version", [""]))[0]
             output_format = params.get("output_format", ["PNG"])[0]
             source_file = params.get("source_file", [""])[0]
             source_system = params.get("source_system", [""])[0]
             local_only = params.get("local_assets", ["0"])[0] == "1"
             platforms = params.get("asset_platforms", [""])[0].split(",")
-            if source_file and (renderer.MODULE_ID != "blender" or source_system not in PLATFORMS
+            if source_file and (not renderer.SUPPORTS_SHARED_ASSETS or source_system not in PLATFORMS
                                 or not absolute(source_file, source_system)
                                 or any(system not in PLATFORMS for system in platforms)):
                 raise ValueError("Invalid external asset source")
             if output_format not in FORMATS:
-                raise ValueError("Choose PNG or OpenEXR in Blender’s Output Properties")
+                raise ValueError("Unsupported output format for this renderer")
             step = int(params.get("step", ["1"])[0])
             if not 1 <= step <= 999999:
                 raise ValueError("Invalid frame step")
             if version and (len(version.split(".")) != 3 or not all(part.isdecimal() and len(part) <= 3 for part in version.split("."))):
-                raise ValueError("Invalid Blender version")
+                raise ValueError("Invalid renderer version")
             if mode not in ("test", "full"):
                 raise ValueError("Unknown render mode")
             if destination and not self.server.output_root:
@@ -973,7 +966,7 @@ class Handler(BaseHTTPRequestHandler):
         folder.mkdir()
         try:
             self.connection.settimeout(30)
-            with (folder / "scene.blend").open("wb") as target:
+            with (folder / renderer.PROJECT_FILENAME).open("wb") as target:
                 remaining = length
                 while remaining:
                     data = self.rfile.read(min(remaining, 1024**2))
@@ -981,6 +974,7 @@ class Handler(BaseHTTPRequestHandler):
                         raise ValueError("Upload ended before the scene arrived")
                     target.write(data)
                     remaining -= len(data)
+            renderer.validate_project(folder / renderer.PROJECT_FILENAME)
             destination = studio_destination(self.server.output_root, identifier, destination)
             if destination:
                 (folder / "output.json").write_text(json.dumps(destination), encoding="utf-8")
@@ -1097,7 +1091,7 @@ class Handler(BaseHTTPRequestHandler):
         folder.mkdir()
         try:
             original_folder = ROOT / identifier
-            os.link(original_folder / "scene.blend", folder / "scene.blend")
+            os.link(original_folder / renderer.PROJECT_FILENAME, folder / renderer.PROJECT_FILENAME)
             if (original_folder / "assets.json").is_file():
                 shutil.copyfile(original_folder / "assets.json", folder / "assets.json")
             if (original_folder / "output.json").exists():
@@ -1125,7 +1119,7 @@ class Handler(BaseHTTPRequestHandler):
 
 def main(on_ready=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--blender", default="blender")
+    parser.add_argument("--renderer-executable", "--blender", dest="blender", default=renderer.DEFAULT_EXECUTABLE)
     parser.add_argument("--port", type=int, default=8765)
     parser.add_argument("--cycles-device", choices=DEVICES, default=default_device())
     parser.add_argument("--worker-bind", help="Private LAN IP to listen on for workers")
@@ -1136,7 +1130,7 @@ def main(on_ready=None):
     cycles_device = None if options.cycles_device == "SCENE" else options.cycles_device
     blender = shutil.which(options.blender)
     if blender is None:
-        parser.error("Pass the installed Blender executable with --blender")
+        parser.error("Pass the renderer executable with --renderer-executable")
     if options.worker_advertised_host and not all(
         char.isascii() and (char.isalnum() or char in ".-") for char in options.worker_advertised_host
     ):
@@ -1159,7 +1153,7 @@ def serve_manager(options, blender, cycles_device, on_ready):
     server.gateway_key = os.environ.get("QUEUETIE_GATEWAY_KEY", "")
     if server.gateway_key and len(server.gateway_key) < 24:
         raise RuntimeError("QUEUETIE_GATEWAY_KEY must be at least 24 characters")
-    server.blender_version = blender_version(blender)
+    server.blender_version = executable_version(blender)
     ROOT.mkdir(parents=True, exist_ok=True)
     with database() as db:
         db.execute("""CREATE TABLE IF NOT EXISTS jobs (

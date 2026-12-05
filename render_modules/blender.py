@@ -5,7 +5,11 @@ import subprocess
 from asset_paths import blender_args
 
 MODULE_ID = "blender"
-API_VERSION = 1
+DISPLAY_NAME = "Blender"
+API_VERSION = 2
+PROJECT_FILENAME = "scene.blend"
+DEFAULT_EXECUTABLE = "blender"
+SUPPORTS_SHARED_ASSETS = True
 
 DEVICES = ("METAL", "CPU", "CUDA", "OPTIX", "HIP", "ONEAPI", "SCENE")
 FORMATS = {"PNG": (".png", b"\x89PNG\r\n\x1a\n"), "OPEN_EXR": (".exr", b"v/1\x01")}
@@ -33,7 +37,7 @@ def render_args(blender, scene, output, frame, mode, device, before=(), output_f
     return arguments
 
 
-def blender_version(blender):
+def executable_version(blender):
     try:
         version = subprocess.run([blender, "--version"], capture_output=True, text=True, timeout=15, check=True)
     except (OSError, subprocess.SubprocessError):
@@ -95,3 +99,29 @@ def batch_args(blender, scene, folder, frames, output_format, device, destinatio
     if device and device != "SCENE":
         command += ["--", "--cycles-device", device]
     return command
+
+
+def validate_project(project):
+    if not project.stat().st_size:
+        raise ValueError("The Blender project is empty")
+
+
+def destination_args(destination, output_format, frame, record):
+    expression = (
+        "import bpy; from pathlib import Path; r = bpy.context.scene.render; "
+        f"r.filepath = {destination!r}; r.image_settings.file_format = {output_format!r}; r.use_file_extension = True; "
+        f"Path({str(record)!r}).write_text(r.frame_path(frame={frame}), encoding='utf-8')"
+    )
+    return ["--python-exit-code", "1", "--python-expr", expression]
+
+
+def inspection_command(executable, project, arguments):
+    return [executable, "--background", "--factory-startup", "--disable-autoexec", str(project), *arguments]
+
+
+def preview_command(executable, project, output, preview):
+    expression = (
+        "import bpy; scene = bpy.context.scene; scene.render.image_settings.file_format = 'PNG'; "
+        f"bpy.data.images.load({str(output)!r}).save_render({str(preview)!r}, scene=scene)"
+    )
+    return inspection_command(executable, project, ["--python-exit-code", "1", "--python-expr", expression])

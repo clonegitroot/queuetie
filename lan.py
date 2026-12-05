@@ -22,7 +22,7 @@ from asset_paths import platform_name
 
 DEVICES, FORMATS = renderer.DEVICES, renderer.FORMATS
 default_device = renderer.default_device
-blender_version = renderer.blender_version
+executable_version = renderer.executable_version
 render_args, batch_args, valid_frame = renderer.render_args, renderer.batch_args, renderer.valid_frame
 
 
@@ -325,7 +325,7 @@ def worker_loop(url, secret, blender, device, version="", identity=None):
 
     with tempfile.TemporaryDirectory(prefix="queuetie-worker-") as directory:
         folder = Path(directory)
-        scene = folder / "scene.blend"
+        scene = folder / renderer.PROJECT_FILENAME
         cached = None
         while True:
             try:
@@ -423,15 +423,15 @@ def worker_loop(url, secret, blender, device, version="", identity=None):
 def main():
     parser = argparse.ArgumentParser(description="Run a queuetie LAN worker")
     parser.add_argument("manager", help="Worker endpoint, e.g. http://192.168.1.10:8766")
-    parser.add_argument("--blender", default="blender")
+    parser.add_argument("--renderer-executable", "--blender", dest="blender", default=renderer.DEFAULT_EXECUTABLE)
     parser.add_argument("--cycles-device", choices=DEVICES, default=default_device())
     options = parser.parse_args()
     secret = os.environ.get("QUEUETIE_WORKER_KEY")
     blender = shutil.which(options.blender)
     if not secret or not blender:
-        parser.error("Set QUEUETIE_WORKER_KEY and provide an installed Blender executable")
+        parser.error("Set QUEUETIE_WORKER_KEY and provide an installed renderer executable")
     try:
-        worker_loop(options.manager.rstrip("/"), secret, blender, options.cycles_device, blender_version(blender))
+        worker_loop(options.manager.rstrip("/"), secret, blender, options.cycles_device, executable_version(blender))
     except KeyboardInterrupt:
         pass
 

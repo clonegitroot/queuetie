@@ -12,7 +12,7 @@ Install Blender 4.5 or later, then extract the entire suite for your computer. E
 | [Windows](queuetie-windows.zip) | Double-click **Start-queuetie-manager.cmd** | Double-click **Start-queuetie-worker.cmd** |
 | [Linux](queuetie-linux.tar.gz) | Run **./Start-Manager.sh** | Run **./Start-Worker.sh** |
 
-In Blender, choose **Preferences → Get Extensions → Install from Disk** and select **Install in Blender.zip** from your suite. Enable Blender’s **Allow Online Access**. A [standalone copy of the extension](queuetie-0.2.3.zip) is also available.
+In Blender, choose **Preferences → Get Extensions → Install from Disk** and select **Install in Blender.zip** from your suite. Enable Blender’s **Allow Online Access**. A [standalone copy of the extension](queuetie-0.2.4.zip) is also available.
 
 The Mac app is a local, ad hoc signed build. Windows and Linux use portable launchers with the same browser dashboard. If Blender is installed in a custom location, select its executable when prompted or set `QUEUETIE_BLENDER`.
 
@@ -80,7 +80,25 @@ Open **Worker performance** to see completed-frame timings by worker, version, a
 
 The [studio deployment](deploy/studio/README.md) describes optional Kubernetes-based manager recovery and its storage requirements. It requires a working Kubernetes cluster and single-writer storage.
 
-The first bundled adapter lives in `render_modules/blender.py`. A trusted operator can install another API v1 adapter and set `QUEUETIE_RENDERER_MODULE` consistently on manager and workers. A queue is tied to one renderer. The bundled Blender extension remains the supported submitter. General third-party integration and a stable public SDK require a second real adapter.
+The bundled renderers are **Blender** and **Color Bars**, a small Python renderer that makes animated PNG sequences. A queue uses one renderer. Set `QUEUETIE_RENDERER_MODULE` consistently for the manager, workers, and command-line submitter to use another renderer. Use a separate queue directory when switching renderers.
+
+To try Color Bars without Blender, run these commands from the source checkout or packaged runtime directory:
+
+```sh
+export QUEUETIE_RENDERER_MODULE=render_modules.colorbars
+export QUEUETIE_DATA="$PWD/colorbars-queue"
+python3 queuetie.py
+```
+
+In a second terminal:
+
+```sh
+export QUEUETIE_RENDERER_MODULE=render_modules.colorbars
+printf '{"width":320,"height":180}\n' > sample.json
+python3 submit.py sample.json --start 1 --end 8 --output "$PWD/renders/bar-####.png"
+```
+
+Use the dashboard’s pairing link to add LAN workers running the same module. For an explicit renderer executable, pass `--renderer-executable` to the manager or `lan.py`. Existing `--blender` commands still work. See the [renderer adapter contract](render_modules/README.md).
 
 ## Online updates
 

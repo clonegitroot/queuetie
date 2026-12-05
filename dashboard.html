@@ -66,6 +66,7 @@ let filter = 'all';
 let jobs = [];
 let workerOptions = [];
 let role = "admin";
+let rendererID = 'blender';
 let strictPairing = false;
 let previous = '';
 let previousWorkers = '';
@@ -362,7 +363,7 @@ function jobCard(job) {
       catch (error) { card.append(element('p', error.message, 'error')); }
     };
   }
-  card.append(heading, element('small', job.frames.length + ' of ' + job.total + ' frames · ' + (job.mode === 'test' || job.output_format !== 'OPEN_EXR' ? 'PNG' : 'OpenEXR')), progress);
+  card.append(heading, element('small', job.frames.length + ' of ' + job.total + ' frames · ' + (job.mode === 'test' ? 'PNG' : job.output_format === 'OPEN_EXR' ? 'OpenEXR' : (job.output_format || 'PNG'))), progress);
   if (job.error) card.append(element('p', job.error, 'error'));
   if (job.local_assets) card.append(element('p', 'Manager only · external files outside shared folders', 'muted'));
   if (job.frames.length) {
@@ -514,7 +515,7 @@ function renderJobs(force = false) {
   const history = jobs.filter(job => !activeStates.includes(job.state));
   const rank = {Rendering:0, Queued:1, Paused:2};
   active.sort((a,b) => rank[a.state] - rank[b.state] || b.priority - a.priority || (a.queue_position ?? a.sequence) - (b.queue_position ?? b.sequence));
-  const current = JSON.stringify([filter, jobs, workerOptions, role]);
+  const current = JSON.stringify([filter, jobs, workerOptions, role, rendererID]);
   if (!force && previous === current) return;
   previous = current;
   for (const button of filters) {
@@ -539,7 +540,8 @@ function renderJobs(force = false) {
     queue.replaceChildren(board);
   } else {
     queue.replaceChildren(...(visible.length ? visible.map(jobCard) : [element('p',
-      jobs.length ? 'No jobs in this view.' : 'Send a saved scene from Output Properties → queuetie in Blender.', 'empty')]));
+      jobs.length ? 'No jobs in this view.' : rendererID === 'blender'
+      ? 'Send a saved scene from Output Properties → queuetie in Blender.' : 'Submit a project with submit.py.', 'empty')]));
   }
   for (const strip of queue.querySelectorAll('.frames')) strip.scrollLeft = scroll.get(strip.dataset.job) || 0;
   for (const card of queue.querySelectorAll('article')) {
@@ -561,10 +563,10 @@ function showWorkers(status) {
   if (current === previousWorkers) return;
   previousWorkers = current;
   const local = element('li', 'Manager');
-  local.append(element('small', status.manager_version ? 'Blender ' + status.manager_version : 'Local renderer'));
+  local.append(element('small', status.manager_version ? (status.renderer_name || 'Blender') + ' ' + status.manager_version : 'Local renderer'));
   workersList.replaceChildren(local, ...helpers.map(worker => {
     const item = element('li', worker.name);
-    const version = worker.version ? 'Blender ' + worker.version : 'Blender version unknown';
+    const version = worker.version ? (status.renderer_name || 'Blender') + ' ' + worker.version : 'Renderer version unknown';
     const compatible = !worker.version || !status.manager_version || worker.version === status.manager_version;
     const state = !worker.online ? 'Offline' : worker.draining ? 'Draining' : !compatible ? 'Version mismatch' : worker.frame == null ? 'Idle' : 'Frame ' + worker.frame;
     item.append(element('small', [state, worker.device, version, worker.pool].filter(Boolean).join(' · ')));
@@ -601,6 +603,7 @@ async function poll() {
   try {
     const status = await request('/workers');
     role = status.role || 'admin';
+    rendererID = status.renderer_id || 'blender';
     strictPairing = status.strict_pairing;
     pairButton.hidden = role !== 'admin';
     scratch.hidden = role !== 'admin';
