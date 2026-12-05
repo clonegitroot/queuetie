@@ -1,6 +1,7 @@
 """Private LAN worker transport and worker command."""
 import argparse
 from dataclasses import dataclass, field
+import hashlib
 import hmac
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
@@ -61,16 +62,38 @@ class Broker:
         self.assignments = {}
         self.workers = {}
         self.worker_settings = {}
+        self.worker_aliases = {}
         self.batch_workers = set()
         self.worker_platforms = {}
+
+    def display_names(self):
+        names = {identity: self.worker_aliases.get(identity) or value[0]
+                 for identity, value in self.workers.items()}
+        reserved = {name.casefold() for name in names.values()}
+        seen, result = set(), {}
+        for identity in sorted(names):
+            name = names[identity]
+            if name.casefold() in seen:
+                suffix = hashlib.sha256(identity.encode()).hexdigest()[:6]
+                candidate = f"{name} · {suffix}"
+                index = 2
+                while candidate.casefold() in reserved or candidate.casefold() in seen:
+                    candidate = f"{name} · {suffix}-{index}"
+                    index += 1
+                name = candidate
+            result[identity] = name
+            seen.add(name.casefold())
+        return result
 
     def snapshot(self):
         with self.lock:
             now = time.monotonic()
             busy = {task.worker: task.frame for task, _ in self.assignments.values()
                     if task.worker and not task.done and not task.failed and task.expires > now}
+            names = self.display_names()
             return [
-                {"id": identity, "name": label, "device": device, "version": version, "formats": formats,
+                {"id": identity, "name": names[identity], "hostname": label,
+                 "alias": self.worker_aliases.get(identity, ""), "device": device, "version": version, "formats": formats,
                  "online": now - seen < 10, "frame": busy.get(identity),
                  "pool": self.worker_settings.get(identity, ("", False))[0],
                  "draining": self.worker_settings.get(identity, ("", False))[1],
@@ -161,7 +184,7 @@ class WorkerHandler(BaseHTTPRequestHandler):
             if kind == "claim":
                 try:
                     metadata = json.loads(self.headers.get("X-Queuetie-Metadata", "{}"))
-                    label = str(metadata.get("name", self.client_address[0]))[:80]
+                    label = (str(metadata.get("name", "")).strip() or self.client_address[0])[:80]
                     device = str(metadata.get("device", "Unknown"))[:20]
                     version = str(metadata.get("version", ""))[:30]
                     if metadata.get("renderer", "blender") != renderer.MODULE_ID:
@@ -194,7 +217,7 @@ class WorkerHandler(BaseHTTPRequestHandler):
                                 or (required and version and required != version)):
                             continue
                         task.worker = identity
-                        task.worker_name = label
+                        task.worker_name = broker.display_names()[identity]
                         task.worker_device = device
                         task.expires = now + 20
                         payload = dict(token=task.token, frame=task.frame, mode=task.mode,
@@ -313,7 +336,7 @@ def serve_workers(address, port, secret, broker, authorize=None, tls=None):
 
 def worker_loop(url, secret, blender, device, version="", identity=None):
     identity = identity or uuid4().hex
-    metadata = json.dumps({"name": socket.gethostname(), "device": device, "version": version, "formats": list(FORMATS), "batch": True, "renderer": renderer.MODULE_ID, "platform": platform_name()})
+    metadata = json.dumps({"name": (os.environ.get("COMPUTERNAME") or socket.gethostname()), "device": device, "version": version, "formats": list(FORMATS), "batch": True, "renderer": renderer.MODULE_ID, "platform": platform_name()})
     def connect(path, data=None, length=None, seconds=None):
         headers = {"Authorization": f"Bearer {secret}", "X-Queuetie-Worker": identity,
                    "X-Queuetie-Metadata": metadata}

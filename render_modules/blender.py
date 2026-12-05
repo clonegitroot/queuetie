@@ -125,3 +125,23 @@ def preview_command(executable, project, output, preview):
         f"bpy.data.images.load({str(output)!r}).save_render({str(preview)!r}, scene=scene)"
     )
     return inspection_command(executable, project, ["--python-exit-code", "1", "--python-expr", expression])
+
+
+def thumbnail_command(executable, project, source, destination, max_edge):
+    is_exr = source.suffix.lower() == ".exr"
+    expression = (
+        "import bpy; scene = bpy.context.scene; scene.render.image_settings.file_format = 'PNG'; "
+        f"image = bpy.data.images.load({str(source)!r}); width, height = image.size; "
+        f"scale = min(1.0, {max_edge}/max(width, height)); "
+        "image.scale(max(1, round(width*scale)), max(1, round(height*scale))); "
+        f"image.save_render({str(destination)!r}, scene=scene)" if is_exr else
+        "import bpy; "
+        f"image = bpy.data.images.load({str(source)!r}); width, height = image.size; "
+        f"scale = min(1.0, {max_edge}/max(width, height)); "
+        "image.scale(max(1, round(width*scale)), max(1, round(height*scale))); "
+        f"image.filepath_raw = {str(destination)!r}; image.file_format = 'PNG'; image.save()"
+    )
+    args = ["--python-exit-code", "1", "--python-expr", expression]
+    if is_exr:
+        return inspection_command(executable, project, args)
+    return [executable, "--background", "--factory-startup", "--disable-autoexec", *args]

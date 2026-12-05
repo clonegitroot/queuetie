@@ -39,12 +39,29 @@ for size, label in ((16, b"icp4"), (32, b"icp5"), (128, b"ic07"), (256, b"ic08")
 contents = b"".join(chunks)
 Path(sys.argv[2]).write_bytes(pack(">4sI", b"icns", len(contents) + 8) + contents)
 PYICON
-cp queuetie.py lan.py updates.py asset_paths.py submit.py dashboard.html "$app/Contents/Resources/"
+cp queuetie.py lan.py updates.py thumbnails.py asset_paths.py submit.py dashboard.html "$app/Contents/Resources/"
 mkdir -p "$app/Contents/Resources/render_modules"
 cp render_modules/*.py render_modules/README.md "$app/Contents/Resources/render_modules/"
+version="$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' "$app/Contents/Info.plist")"
+cp -R "$stage/Mac/Runtime" "$app/Contents/Resources/Runtime"
+cp "$stage/Mac/Start Worker.command" "$app/Contents/Resources/Start Worker.command"
+cp "queuetie-$version.zip" "$app/Contents/Resources/Install in Blender.zip"
 codesign --force --sign - "$app"
 codesign --verify --strict "$app"
-version="$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' "$app/Contents/Info.plist")"
 cp "queuetie-$version.zip" "$stage/Mac/Install in Blender.zip"
 cp packaging/macos/README.txt "$stage/Mac/Read Me.txt"
 ditto -c -k --sequesterRsrc "$stage/Mac" "queuetie-macos.zip"
+
+
+python3 packaging/linux/build-deb.py "$stage/queuetie for Linux" "$version" docs/app-icon.png queuetie-linux.deb
+
+if [[ "${1:-}" == "--installers" ]]; then
+    mkdir "$stage/dmg"
+    ditto "$app" "$stage/dmg/queuetie.app"
+    ln -s /Applications "$stage/dmg/Applications"
+    cp "$stage/Mac/Read Me.txt" "$stage/dmg/Read Me.txt"
+    hdiutil create -quiet -ov -format UDZO -volname "queuetie" -srcfolder "$stage/dmg" queuetie-macos.dmg
+    if [[ -n "${MAKENSIS:-}" ]]; then
+        "$MAKENSIS" "-DSUITE_SOURCE=$stage/queuetie for Windows" "-DOUTPUT_FILE=$root/queuetie-windows-setup.exe"                    "-DVERSION=$version" "$root/packaging/windows/setup.nsi"
+    fi
+fi

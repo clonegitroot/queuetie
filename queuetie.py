@@ -17,6 +17,7 @@ import socket
 import sqlite3
 import ssl
 import subprocess
+import sys
 import threading
 import tempfile
 from time import monotonic, time
@@ -26,6 +27,7 @@ from uuid import uuid4
 
 from lan import Broker, serve_workers
 from asset_paths import PLATFORMS, absolute, mapped_path, platform_name, validate_mappings
+from thumbnails import image_bytes
 from updates import VERSION, check_update
 from render_modules import renderer
 
@@ -116,14 +118,20 @@ def frame_files(folder):
 
 def commit_output(folder, output, preview, target=None):
     if target is None:
+        canonical = folder / output.name
+        output.replace(canonical)
         if output != preview:
-            output.replace(folder / output.name)
-        preview.replace(folder / preview.name)
+            if preview.is_file():
+                preview.replace(folder / preview.name)
+            reference = folder / preview.with_suffix(".output").name
+            temporary = reference.with_suffix(".reference")
+            temporary.write_text(str(canonical), encoding="utf-8")
+            temporary.replace(reference)
         return
     if not target.is_absolute():
         raise ValueError(f"Blender output path is not absolute: {target}")
     reference = folder / preview.with_suffix(".output").name
-    publish_frame(output, target, reference, preview if output != preview else None)
+    publish_frame(output, target, reference, preview if output != preview and preview.is_file() else None)
     output.unlink()
 
 
@@ -293,7 +301,7 @@ def process_frames(job, take_frame, blender, device, stopped, shutdown, broker=N
         if not valid_frame(output, output_format):
             raise ValueError(f"Frame {frame} did not produce valid {output_format} output")
         preview = output if output_format == "PNG" else work / filename
-        if output_format != "PNG":
+        if output_format != "PNG" and not hasattr(renderer, "thumbnail_command"):
             preview.unlink(missing_ok=True)
             with (folder / "render.log").open("ab") as log:
                 command = renderer.preview_command(blender, scene, output, preview)
@@ -348,7 +356,9 @@ def process_local_batches(job, blender, device, shutdown):
         attempt = begin_attempt(job["id"], batch, "Manager")
         with tempfile.TemporaryDirectory(prefix="batch-", dir=folder) as directory:
             work = Path(directory)
-            command = batch_args(blender, scene, work, batch, output_format, device, destination, test, **asset_options)
+            retain_preview = not hasattr(renderer, "thumbnail_command")
+            command = batch_args(blender, scene, work, batch, output_format, device, destination, test,
+                                 preview=retain_preview, **asset_options)
             next_index = 0
 
             def publish_ready():
@@ -361,7 +371,7 @@ def process_local_batches(job, blender, device, shutdown):
                         return
                     output = work / (stem + extension)
                     preview = work / (stem + ".png")
-                    if not valid_frame(output, output_format) or not valid_frame(preview, "PNG"):
+                    if not valid_frame(output, output_format) or (retain_preview and not valid_frame(preview, "PNG")):
                         raise ValueError(f"Frame {frame} did not produce valid output")
                     with database() as db:
                         db.execute("BEGIN IMMEDIATE")
@@ -673,6 +683,25 @@ def studio_destination(root, job_id, submitted_path):
     return str(folder / filename)
 
 
+def job_output_folder(job):
+    folder = ROOT / job["id"]
+    output = folder / "output.json"
+    if job["mode"] == "test" or not output.is_file():
+        return folder
+    configured = json.loads(output.read_text(encoding="utf-8"))
+    return Path(configured) if configured.endswith(("/", "\\")) else Path(configured).parent
+
+
+def desktop_opener():
+    if os.name == "nt":
+        return "windows"
+    if sys.platform == "darwin":
+        return "/usr/bin/open"
+    if os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY"):
+        return shutil.which("xdg-open")
+    return None
+
+
 class Handler(BaseHTTPRequestHandler):
     def respond(self, status, data, kind="application/json"):
         if kind == "application/json":
@@ -756,7 +785,9 @@ class Handler(BaseHTTPRequestHandler):
                                "lan_online": any(worker["online"] for worker in workers),
                                "workers": workers, "manager_version": self.server.blender_version,
                                "renderer_name": renderer.DISPLAY_NAME, "renderer_id": renderer.MODULE_ID,
-                               "strict_pairing": pairing.strict, "role": self.user()[1]})
+                               "strict_pairing": pairing.strict, "role": self.user()[1],
+                               "manager_name": os.environ.get("COMPUTERNAME") or socket.gethostname(),
+                               "can_open_folder": bool(desktop_opener()) and not self.server.gateway_key})
             return
         if path == "/jobs":
             for job in jobs:
@@ -767,6 +798,7 @@ class Handler(BaseHTTPRequestHandler):
                 output = folder / "output.json"
                 if output.is_file() and job["mode"] != "test":
                     job["output_path"] = json.loads(output.read_text(encoding="utf-8"))
+                job["output_folder"] = str(job_output_folder(job))
                 job["total"] = len(job_frames(job))
                 job["frames"] = sorted(frame_files(folder), key=lambda name: int(name[6:-4]))
             with database() as db:
@@ -776,17 +808,31 @@ class Handler(BaseHTTPRequestHandler):
             self.respond(200, jobs)
             return
         parts = path.strip("/").split("/")
-        if len(parts) == 3 and parts[0] == "files" and any(job["id"] == parts[1] for job in jobs):
-            filename = parts[2]
-            file = ROOT / parts[1] / filename
-            if not file.is_file() and filename.startswith("frame_") and filename.endswith(".png"):
-                reference = file.with_suffix(".output")
-                if reference.is_file():
-                    file = Path(reference.read_text(encoding="utf-8"))
-            if (filename == "render.log" or (filename.startswith("frame_") and filename.endswith(".png"))) and file.is_file():
-                kind = "text/plain; charset=utf-8" if filename == "render.log" else "image/png"
-                self.respond(200, file.read_bytes(), kind)
+        if len(parts) == 3 and parts[0] in ("files", "thumbs") and any(job["id"] == parts[1] for job in jobs):
+            kind, identifier, filename = parts
+            folder = ROOT / identifier
+            file = folder / filename
+            if kind == "files" and filename == "render.log" and file.is_file():
+                self.respond(200, file.read_bytes(), "text/plain; charset=utf-8")
                 return
+            if re.fullmatch(r"frame_[0-9]{4,6}\.png", filename):
+                if not file.is_file():
+                    reference = file.with_suffix(".output")
+                    if reference.is_file():
+                        file = Path(reference.read_text(encoding="utf-8"))
+                if file.is_file():
+                    try:
+                        if kind == "files" and file.suffix.lower() == ".png":
+                            contents = file.read_bytes()
+                        else:
+                            contents = image_bytes(file, folder / renderer.PROJECT_FILENAME,
+                                                   self.server.renderer_executable, renderer,
+                                                   ROOT / "preview-cache", 320 if kind == "thumbs" else 1280)
+                    except OSError:
+                        contents = None
+                    if contents is not None:
+                        self.respond(200, contents, "image/png")
+                        return
         self.respond(404, {"error": "Page not found"})
 
     def do_POST(self):
@@ -798,6 +844,31 @@ class Handler(BaseHTTPRequestHandler):
         admin_routes = {"/pair-worker", "/worker-settings", "/render-settings", "/scratch", "/revoke-worker", "/asset-mappings"}
         if url.path in admin_routes and user[1] != "admin":
             self.respond(403, {"error": "This action requires an administrator"})
+            return
+        if url.path == "/open-output" and self.headers.get("X-Queuetie-Action") == "folder":
+            identifier = parse_qs(url.query).get("id", [""])[0]
+            with database() as db:
+                job = db.execute("SELECT id, mode FROM jobs WHERE id = ?", (identifier,)).fetchone()
+            if not job:
+                self.respond(404, {"error": "Job not found"})
+                return
+            folder = job_output_folder(job)
+            opener = desktop_opener() if not self.server.gateway_key else None
+            if not opener:
+                self.respond(409, {"error": "The manager has no local desktop. Copy the folder path instead."})
+                return
+            if not folder.is_dir():
+                self.respond(409, {"error": "The output folder is unavailable or has not been created yet."})
+                return
+            try:
+                if opener == "windows":
+                    os.startfile(str(folder))
+                else:
+                    subprocess.Popen([opener, str(folder)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            except OSError as exc:
+                self.respond(500, {"error": str(exc)})
+                return
+            self.respond(200, {"ok": True})
             return
         if url.path == "/asset-mappings" and self.headers.get("X-Queuetie-Action") == "assets":
             try:
@@ -878,10 +949,19 @@ class Handler(BaseHTTPRequestHandler):
                     draining not in ("0", "1")):
                 self.respond(400, {"error": "Choose a known worker and enter a valid pool"})
                 return
+            alias = params.get("name", [None])[0]
+            if alias is None:
+                alias = broker.worker_aliases.get(identity, "")
+            alias = alias.strip()
+            if len(alias) > 80 or not all(char.isprintable() for char in alias):
+                self.respond(400, {"error": "Enter a worker name up to 80 characters"})
+                return
             with database() as db:
-                db.execute("INSERT OR REPLACE INTO worker_settings VALUES (?, ?, ?)", (identity, pool, int(draining)))
+                db.execute("INSERT OR REPLACE INTO worker_settings (id, pool, draining, alias) VALUES (?, ?, ?, ?)",
+                           (identity, pool, int(draining), alias))
             with broker.lock:
                 broker.worker_settings[identity] = (pool, draining == "1")
+                broker.worker_aliases[identity] = alias
             self.respond(200, {"ok": True})
             return
         if url.path == "/queue-action" and self.valid_host() and self.headers.get("X-Queuetie-Action") == "queue":
@@ -1154,6 +1234,7 @@ def serve_manager(options, blender, cycles_device, on_ready):
     if server.gateway_key and len(server.gateway_key) < 24:
         raise RuntimeError("QUEUETIE_GATEWAY_KEY must be at least 24 characters")
     server.blender_version = executable_version(blender)
+    server.renderer_executable = blender
     ROOT.mkdir(parents=True, exist_ok=True)
     with database() as db:
         db.execute("""CREATE TABLE IF NOT EXISTS jobs (
@@ -1179,6 +1260,9 @@ def serve_manager(options, blender, cycles_device, on_ready):
         db.execute("CREATE TABLE IF NOT EXISTS activity (actor TEXT, route TEXT, job_id TEXT, occurred REAL)")
         db.execute("CREATE TABLE IF NOT EXISTS worker_tokens (hash TEXT PRIMARY KEY, worker_id TEXT, expires REAL, revoked INTEGER)")
         db.execute("CREATE TABLE IF NOT EXISTS worker_settings (id TEXT PRIMARY KEY, pool TEXT NOT NULL, draining INTEGER NOT NULL)")
+        if "alias" not in {row["name"] for row in db.execute("PRAGMA table_info(worker_settings)")}:
+            db.execute("ALTER TABLE worker_settings ADD COLUMN alias TEXT NOT NULL DEFAULT ''")
+        pairing.broker.worker_aliases = {row["id"]: row["alias"] for row in db.execute("SELECT id, alias FROM worker_settings")}
         pairing.broker.worker_settings = {row["id"]: (row["pool"], bool(row["draining"]))
                                           for row in db.execute("SELECT * FROM worker_settings")}
         db.execute("""CREATE TABLE IF NOT EXISTS frame_measurements (
@@ -1200,6 +1284,9 @@ def serve_manager(options, blender, cycles_device, on_ready):
         db.execute("""UPDATE jobs SET state = 'Queued', worker_target = COALESCE(next_worker, worker_target),
                       next_worker = NULL WHERE state = 'Rendering'""")
     recover_outputs()
+    for preview in (ROOT / "preview-cache").glob("preview-*"):
+        if preview.is_dir() and not preview.is_symlink():
+            shutil.rmtree(preview, ignore_errors=True)
     if options.worker_bind or pairing.key_file.is_file():
         try:
             pairing.enable()

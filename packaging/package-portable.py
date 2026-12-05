@@ -22,7 +22,7 @@ def archive_zip(output, directory):
 def copy_runtime(suite, windows=False):
     runtime = suite / "Runtime"
     runtime.mkdir(parents=True)
-    for name in ("lan.py", "queuetie.py", "updates.py", "asset_paths.py", "submit.py", "dashboard.html"):
+    for name in ("lan.py", "queuetie.py", "updates.py", "thumbnails.py", "asset_paths.py", "submit.py", "dashboard.html"):
         shutil.copyfile(ROOT / name, runtime / name)
     for name in ("worker_start.py", "manager_start.py", "runtime_paths.py"):
         shutil.copyfile(PLATFORM / "portable" / name, runtime / name)

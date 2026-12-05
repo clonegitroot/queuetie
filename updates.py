@@ -8,11 +8,15 @@ import subprocess
 from urllib.error import HTTPError, URLError
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
-VERSION = "0.2.4"
+VERSION = "0.2.5"
 REPOSITORY = "clonegitroot/queuetie"
 RELEASES = f"https://github.com/{REPOSITORY}/releases"
 API = f"repos/{REPOSITORY}/releases/latest"
-ASSETS = {"macOS": "queuetie-macos.zip", "Windows": "queuetie-windows.zip", "Linux": "queuetie-linux.tar.gz"}
+ASSETS = {
+    "macOS": ("queuetie-macos.dmg", "queuetie-macos.zip"),
+    "Windows": ("queuetie-windows-setup.exe", "queuetie-windows.zip"),
+    "Linux": ("queuetie-linux.deb", "queuetie-linux.tar.gz"),
+}
 
 
 class NoRedirect(HTTPRedirectHandler):
@@ -33,12 +37,12 @@ def release_status(release):
         return {"state": "unavailable"}
     if latest <= version_tuple(VERSION):
         return {"state": "current"}
-    expected = {value: key for key, value in ASSETS.items()}
+    uploaded = {asset.get("name") for asset in release.get("assets", []) if asset.get("state") == "uploaded"}
     files = {}
-    for asset in release.get("assets", []):
-        name = asset.get("name")
-        if name in expected and asset.get("state") == "uploaded":
-            files[expected[name]] = f"{RELEASES}/download/{tag}/{name}"
+    for platform, names in ASSETS.items():
+        name = next((name for name in names if name in uploaded), None)
+        if name:
+            files[platform] = f"{RELEASES}/download/{tag}/{name}"
     if not files:
         return {"state": "unavailable"}
     return {"state": "available", "latest": tag.lstrip("v"), "downloads": files,

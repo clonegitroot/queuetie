@@ -39,6 +39,11 @@ private struct ManagerView: View {
                 }
                 .disabled(manager.starting || (manager.online && !manager.ownsProcess))
             }
+            HStack {
+                Button("Start Worker") { manager.startWorker() }
+                Button("Show Blender Extension") { manager.showExtension() }
+            }
+            .font(.callout)
             Divider()
             VStack(alignment: .leading, spacing: 8) {
                 LabeledContent("Blender", value: manager.blender?.path ?? "Choose Blender.app")
@@ -219,6 +224,18 @@ final class ManagerDelegate: NSObject, NSApplicationDelegate, ObservableObject {
         guard panel.runModal() == .OK, let selected = panel.url else { return }
         queue = selected
         defaults.set(selected, forKey: "queueFolder")
+    }
+
+    func startWorker() {
+        if let launcher = Bundle.main.url(forResource: "Start Worker", withExtension: "command") {
+            NSWorkspace.shared.open(launcher)
+        }
+    }
+
+    func showExtension() {
+        if let extensionZip = Bundle.main.url(forResource: "Install in Blender", withExtension: "zip") {
+            NSWorkspace.shared.activateFileViewerSelecting([extensionZip])
+        }
     }
 
     func openDashboard() { NSWorkspace.shared.open(dashboard) }

@@ -18,6 +18,18 @@ The Mac app is a local, ad hoc signed build. Windows and Linux use portable laun
 
 The manager stores its queue in `~/Library/Application Support/queuetie/Queue` on macOS, `%LOCALAPPDATA%/queuetie/Queue` on Windows, and `${XDG_DATA_HOME:-~/.local/share}/queuetie/Queue` on Linux. To keep an existing queue, stop the old manager first. On Mac, use **Choose Queue Folder** in the stopped app. In the portable launchers, set `QUEUETIE_DATA` to the existing folder before starting.
 
+## Native installers
+
+Build the 0.2.5 installers using the [release guide](RELEASING.md). The Mac DMG installs through the Applications folder. The Windows setup adds Manager and Worker to the Start menu and an uninstall entry to Windows Settings. The Debian package installs Manager and Worker desktop entries on Debian-based distributions. Other Linux distributions can use the portable tarball. The native installers keep queues and pairing settings in the existing per-user data folders.
+
+## Dashboard layout
+
+Use **Queue**, **Workers**, and **Settings** to switch between daily work and configuration. Filter or search jobs and choose **List** or **Board**. The browser remembers the layout, job filter, and preview preference. Expand **Job details** for assignment, priority, logs, requeue controls, batch size, and activity.
+
+Click **Open output folder** on a rendered job to reveal its destination on the manager’s desktop. For a headless or studio manager, use **Copy folder path** in Job details. Completed test jobs and jobs without a configured destination use the job’s queue folder.
+
+The Workers page uses the computer name by default and adds a suffix when names collide. To set a persistent display name, open a worker’s settings and choose **Rename**.
+
 ## Render a shot
 
 1. Save a packed scene in Blender and select **Output Properties → queuetie → Test Frames**. The extension flags referenced files outside the saved project so you can check them before submission.
@@ -26,11 +38,11 @@ The manager stores its queue in `~/Library/Application Support/queuetie/Queue` o
 
 **Pause** halts unfinished work and preserves published frames. **Resume** and **Retry remaining frames** pick up from those frames. **Mark finished** accepts the frames you have, and **Abort** ends the job. Queued jobs of equal priority run in submission order. A priority change affects the next job the manager starts.
 
-Use **Workers → Render settings → Frames per batch** to set the default for new jobs. Set it to **0** for Unlimited or enter an exact number. The manager and current LAN workers keep Blender open across a batch. Shared jobs cap batch sizes as the remaining frames run down. Older workers still support single-frame assignments. A queued, paused, or failed job can override the default under **Frames per batch**.
+Use **Settings → Render settings → Frames per batch** to set the default for new jobs. Set it to **0** for Unlimited or enter an exact number. The manager and current LAN workers keep Blender open across a batch. Shared jobs cap batch sizes as the remaining frames run down. Older workers still support single-frame assignments. A queued, paused, or failed job can override the default under **Frames per batch**.
 
 Use **All jobs** for the Kanban board. Completed renders enter **Review** until you choose **Accept render**. Use **Assign worker** to select Auto, Manager only, or a specific helper. Reassigning a running job lets in-flight frames finish by default. Choose **Reassign now** to interrupt them. Set a pool or drain a worker from the Workers panel. Updating a packaged helper gives it an identity that persists across launcher restarts.
 
-When a job has a configured destination, queuetie publishes one full-resolution file at that destination. The dashboard reads PNGs from their destination and keeps a separate PNG preview for OpenEXR. Jobs without a destination keep frames in the queue folder. Existing jobs and their output files are preserved as they are.
+When a job has a configured destination, queuetie publishes one full-resolution file at that destination. The dashboard produces previews on demand from the canonical PNG or OpenEXR. The cache is capped at 32 MiB and 192 images. Preview eviction preserves rendered originals. Earlier versions’ existing files are retained. Jobs without a destination keep frames in the queue folder. Existing jobs and their output files are preserved as they are.
 
 ## Pair workers
 
@@ -52,7 +64,7 @@ This release supports one active Blender scene per submission. External assets c
 
 ## Shared Blender assets
 
-In the dashboard, open **Workers → Shared asset folders → Add shared folder**. Each mapping describes the same physical folder as seen by Blender on each platform. Mount the share before starting the manager or worker.
+In the dashboard, open **Settings → Shared asset folders → Add shared folder**. Each mapping describes the same physical folder as seen by Blender on each platform. Mount the share before starting the manager or worker.
 
 ```json
 [
@@ -72,7 +84,7 @@ This covers external Blender data paths for images, linked libraries, movie clip
 
 ## Storage and performance
 
-Open **Scratch storage** to set a retention window and estimate how much space can be cleaned. Cleanup covers inactive jobs’ worker scratch directories. It preserves scene snapshots, logs, previews, and published output. Existing files from older releases are kept.
+Open **Settings → Scratch storage** to set a retention window and estimate how much space can be cleaned. Cleanup covers inactive jobs’ worker scratch directories. It preserves scene snapshots, logs, previews, and published output. Existing files from older releases are kept.
 
 Open **Worker performance** to see completed-frame timings by worker, version, and backend. A job with enough samples shows a suggested batch size. A promoted job can reuse samples from its exact test snapshot. Use the suggestion or keep a manual value.
 
@@ -102,7 +114,7 @@ Use the dashboard’s pairing link to add LAN workers running the same module. F
 
 ## Online updates
 
-Choose **Check for updates** in the shared dashboard. queuetie checks the latest stable GitHub release and links to the available platform packages. It uses an existing GitHub CLI login when available. Operators can set `QUEUETIE_UPDATE_TOKEN` to a read-only GitHub token with access to the private repository. Without API access, open **GitHub Releases** in a browser signed into GitHub.
+Choose **Settings → Check for updates** in the shared dashboard. queuetie checks the latest stable GitHub release and links to the available platform packages. It uses an existing GitHub CLI login when available. Operators can set `QUEUETIE_UPDATE_TOKEN` to a read-only GitHub token with access to the private repository. Without API access, open **GitHub Releases** in a browser signed into GitHub.
 
 Stop any active manager or worker before replacing its app or launcher files. Queue and worker pairing settings are stored outside the portable packages. Install the extension ZIP from the new package in Blender when the extension changes.
 

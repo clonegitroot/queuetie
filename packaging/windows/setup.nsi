@@ -1,0 +1,53 @@
+Unicode true
+!include "MUI2.nsh"
+
+Name "queuetie"
+OutFile "${OUTPUT_FILE}"
+InstallDir "$LOCALAPPDATA\Programs\queuetie"
+RequestExecutionLevel user
+BrandingText "queuetie · Blender render manager"
+VIProductVersion "${VERSION}.0"
+VIAddVersionKey "ProductName" "queuetie"
+VIAddVersionKey "FileDescription" "queuetie setup"
+VIAddVersionKey "FileVersion" "${VERSION}"
+VIAddVersionKey "LegalCopyright" "queuetie"
+
+!define MUI_ABORTWARNING
+!insertmacro MUI_PAGE_WELCOME
+!insertmacro MUI_PAGE_INSTFILES
+!insertmacro MUI_PAGE_FINISH
+!insertmacro MUI_UNPAGE_CONFIRM
+!insertmacro MUI_UNPAGE_INSTFILES
+!insertmacro MUI_LANGUAGE "English"
+
+Section "Install queuetie"
+  SetShellVarContext current
+  SetOutPath "$INSTDIR"
+  File /r "${SUITE_SOURCE}\*"
+  WriteUninstaller "$INSTDIR\Uninstall.exe"
+  CreateDirectory "$SMPROGRAMS\queuetie"
+  CreateShortcut "$SMPROGRAMS\queuetie\queuetie Manager.lnk" "$INSTDIR\Start-queuetie-manager.cmd"
+  CreateShortcut "$SMPROGRAMS\queuetie\queuetie Worker.lnk" "$INSTDIR\Start-queuetie-worker.cmd"
+  CreateShortcut "$SMPROGRAMS\queuetie\Setup Guide.lnk" "$INSTDIR\Read Me.txt"
+  WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\queuetie" "DisplayName" "queuetie"
+  WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\queuetie" "DisplayVersion" "${VERSION}"
+  WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\queuetie" "UninstallString" '"$INSTDIR\Uninstall.exe"'
+  WriteRegDWORD HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\queuetie" "NoModify" 1
+  WriteRegDWORD HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\queuetie" "NoRepair" 1
+SectionEnd
+
+Section "Uninstall"
+  SetShellVarContext current
+  Delete "$SMPROGRAMS\queuetie\queuetie Manager.lnk"
+  Delete "$SMPROGRAMS\queuetie\queuetie Worker.lnk"
+  Delete "$SMPROGRAMS\queuetie\Setup Guide.lnk"
+  RMDir "$SMPROGRAMS\queuetie"
+  RMDir /r "$INSTDIR\Runtime"
+  Delete "$INSTDIR\Start-queuetie-manager.cmd"
+  Delete "$INSTDIR\Start-queuetie-worker.cmd"
+  Delete "$INSTDIR\Read Me.txt"
+  Delete "$INSTDIR\Install in Blender.zip"
+  Delete "$INSTDIR\Uninstall.exe"
+  RMDir "$INSTDIR"
+  DeleteRegKey HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\queuetie"
+SectionEnd
