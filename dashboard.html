@@ -25,6 +25,8 @@ progress{width:100%;height:7px;display:block;margin:7px 0 9px;accent-color:var(-
 .error{overflow-wrap:anywhere;margin-top:8px}.actions{display:flex;flex-wrap:wrap;align-items:center;gap:7px;margin:9px 0 0}.actions button,.actions a{font-size:.86rem}
 .actions label,.range label{display:grid;gap:4px;font-size:.81rem;color:var(--muted)}.danger{color:#ffb5a7}
 .job-fold{padding:1px 8px;align-self:start}.job-fold+h3{flex:1;min-width:0}.frame-ranges{max-height:140px;overflow:auto;overflow-wrap:anywhere;margin-top:8px}.frames{display:flex;gap:8px;overflow:auto;margin-top:9px;padding-bottom:3px}.frames button{position:relative;flex:none;padding:0;border:0;text-align:left;background:transparent}
+.job-toolbar{display:flex;align-items:baseline;gap:6px 12px;flex-wrap:wrap}.job-toolbar>.actions:empty,.job-card>.error:empty{display:none}.job-toolbar>.job-details[open]{flex:1 1 100%}
+.job-previews{display:flex;align-items:center;gap:6px;min-width:0}.job-previews .frames{flex:0 1 auto;min-width:0}.more-frames{flex:none}
 .frames img{display:block;width:94px;height:53px;object-fit:contain;background:#111412;border-radius:6px}.frames small{display:block;margin-top:2px}
 details{margin-top:9px}summary{cursor:pointer;color:var(--muted)}.range{display:flex;gap:8px;flex-wrap:wrap;align-items:end;margin-top:8px}.range input{width:7em}
 .job-details[open]{border-top:1px solid var(--line);padding-top:8px}.job-output{display:block;overflow-wrap:anywhere;margin-top:8px}
@@ -32,10 +34,60 @@ dialog{background:var(--panel);color:inherit;max-width:min(95vw,1100px);border:1
 dialog::backdrop{background:#000c}dialog img{max-width:100%;max-height:76vh;display:block;margin:10px auto 0}
 .board{display:grid;grid-template-columns:repeat(5,minmax(210px,1fr));gap:9px;overflow-x:auto;padding-bottom:10px}
 .board-column{background:#151a16;border:1px solid #29342c;border-radius:10px;padding:8px;min-height:110px}.board-column>h2{font-size:.85rem;margin:0 0 8px}.board article{padding:9px}
+@media (min-width:800px){
+  :root{font-size:13px;line-height:1.35}
+  body{max-width:1700px;padding:12px clamp(18px,2.4vw,36px) 28px}
+  header,.line,.controls,.section-bar{gap:7px}
+  header{justify-content:flex-start;gap:16px;margin-bottom:12px;padding-bottom:8px}
+  header .tabs{margin-right:auto}.brand{font-size:18px;letter-spacing:-.04em}
+  #connection{font-size:11px}
+  h1{font-size:23px;letter-spacing:-.035em;margin:4px 0 9px}
+  h2{font-size:13px}h3{font-size:13px}small{font-size:11px}
+  button,input,select{min-height:26px;padding:3px 7px;border-radius:5px}
+  .toolbar{align-items:center;gap:6px;margin-bottom:7px}.toolbar .controls{flex-wrap:nowrap}
+  .toolbar input[type=search]{width:185px;min-width:0}
+  .filters button,.view-toggle button{padding:3px 7px}
+  article,.settings-card,.workers,.empty{border-radius:7px;padding:8px 10px;margin-bottom:5px}
+  .settings-grid{gap:7px;grid-template-columns:repeat(auto-fit,minmax(min(275px,100%),1fr))}
+  .settings-grid details[open] summary{margin-bottom:6px}
+  .worker-list{margin:4px 0 0}.worker-list li{padding:5px 0}
+  #workers>li{display:grid;grid-template-columns:minmax(135px,1fr) minmax(0,2fr) auto;align-items:baseline;gap:4px 12px}
+  #workers .worker-name{font-weight:600}#workers>li>details{margin:0}#workers>li>details[open]{grid-column:1/-1}
+  .pair input,.pair p,#pair-status,#pair-link{margin-top:5px}
+  details,.range,.error,.job-output{margin-top:5px}
+  .state{font-size:10px;padding:1px 5px}
+  .state[data-state="Rendering"]{background:#2d422b}
+  .state[data-state="Queued"],.state[data-state="Paused"]{color:var(--muted);border-color:var(--line)}
+  .actions{gap:4px;margin-top:5px}.actions button,.actions a{font-size:11px}
+  .job-fold{padding:0 5px;min-height:22px;align-self:center}
+  .job-overview{display:flex;flex-wrap:wrap;align-items:center;gap:3px 10px;min-width:0}
+  .job-heading{flex:1 1 210px;min-width:0;justify-content:flex-start}
+  .job-stats{display:flex;flex-wrap:wrap;align-items:center;gap:6px;font-variant-numeric:tabular-nums}
+  .job-stats progress{width:93px;height:4px;margin:0}
+  .job-toolbar{gap:4px 8px}
+  .job-toolbar>.actions,.job-toolbar>.job-details{margin-top:0}
+  .job-details[open]{padding-top:5px}
+  .job-previews .frames{gap:4px;margin:0;padding:0}
+  .frames img{width:58px;height:33px;border-radius:3px}.frames small{font-size:10px;margin-top:0}
+  .more-frames{font-size:11px}
+  .board{gap:5px;grid-template-columns:repeat(5,minmax(186px,1fr))}
+  .board-column{padding:5px;border-radius:7px}.board-column>h2{font-size:11px;margin:0 0 4px}.board article{padding:6px}
+  .board .job-heading{flex-basis:100%}.board .job-previews,.board .job-toolbar{margin-top:4px}
+}
+@media (min-width:980px){
+  #queue>article{display:grid;grid-template-columns:minmax(0,1fr) auto auto;column-gap:8px;row-gap:4px;align-items:center}
+  #queue>article>.job-overview{grid-column:1;grid-row:1}
+  #queue>article>.job-previews{grid-column:3;grid-row:1;width:max-content;max-width:250px;justify-self:end}
+  #queue>article>.job-toolbar{grid-column:2;grid-row:1;justify-self:end}
+  #queue>article>.job-toolbar:has(.job-details[open]){grid-column:1/-1;grid-row:2;justify-self:stretch}
+  #queue>article>.error{grid-column:1/-1;margin:0}
+}
+@media (max-width:799px){.job-stats progress{margin-top:4px}.job-toolbar>.job-details{margin-top:6px}}
 [hidden]{display:none!important}@media(max-width:680px){header{margin-bottom:18px}.toolbar{display:grid}.toolbar input[type=search]{width:100%}.board{grid-template-columns:repeat(5,minmax(190px,1fr))}}
 </style>
-<header><div class="brand">queuetie</div><div class="controls"><span id="connection" role="status">Connecting…</span>
-<nav class="tabs" aria-label="Dashboard sections"><button data-panel="queue">Queue</button><button data-panel="workers">Workers</button><button data-panel="settings">Settings</button></nav></div></header>
+<header><div class="brand">queuetie</div>
+<nav class="tabs" aria-label="Dashboard sections"><button data-panel="queue">Queue</button><button data-panel="workers">Workers</button><button data-panel="settings">Settings</button></nav>
+<span id="connection" role="status">Connecting…</span></header>
 <dialog id="updates"><div class="line"><strong>queuetie updates</strong>
 <form method="dialog"><button>Close</button></form></div>
 <p id="update-status" role="status"></p><div id="update-links" class="actions"></div></dialog>
@@ -647,9 +699,9 @@ function jobProgress(job) {
 }
 
 function jobCard(job) {
-  const card = element('article');
+  const card = element('article', '', 'job-card');
   card.dataset.job = job.id;
-  const heading = element('div', '', 'line');
+  const heading = element('div', '', 'line job-heading');
   const state = element('span', job.state, 'state');
   state.dataset.state = job.state;
   const collapsed = collapsedJobs.has(job.id);
@@ -681,9 +733,14 @@ function jobCard(job) {
       catch (error) { card.append(element('p', error.message, 'error')); }
     };
   }
-  card.append(heading);
+  const overview = element('div', '', 'job-overview');
+  overview.append(heading);
+  card.append(overview);
   if (collapsed) return card;
-  card.append(element('small', job.frames.length + ' of ' + job.total + ' frames · ' + (job.mode === 'test' ? 'PNG' : job.output_format === 'OPEN_EXR' ? 'OpenEXR' : (job.output_format || 'PNG'))), progress);
+  const stats = element('div', '', 'job-stats');
+  const format = job.mode === 'test' ? 'PNG' : job.output_format === 'OPEN_EXR' ? 'OpenEXR' : (job.output_format || 'PNG');
+  stats.append(element('small', job.frames.length + ' / ' + job.total + ' frames · ' + format), progress);
+  overview.append(stats);
   if (job.error) card.append(element('p', job.error, 'error'));
   if (showPreviews && job.frames.length) {
     const strip = element('div', '', 'frames');
@@ -700,14 +757,17 @@ function jobCard(job) {
       button.onclick = () => showFrame(job, filename);
       strip.append(button);
     }
-    card.append(strip);
+    const previews = element('div', '', 'job-previews');
+    previews.append(strip);
+    card.append(previews);
     if (job.frames.length > limit) {
-      const more = element('button', 'More frames');
+      const more = element('button', 'More', 'more-frames');
+      more.setAttribute('aria-label', 'More frames');
       more.onclick = () => {
         galleryLimits.set(job.id, limit + 12);
         renderJobs(true);
       };
-      strip.append(more);
+      previews.append(more);
     }
   }
   const status = element('p', '', 'error');
@@ -717,6 +777,8 @@ function jobCard(job) {
   secondary.append(element('summary', 'Job details'));
   const advanced = element('div', '', 'actions');
   secondary.append(jobProgress(job), advanced);
+  const toolbar = element('div', '', 'job-toolbar');
+  toolbar.append(actions, secondary);
   if (job.frames.length && job.output_folder && canOpenFolder && role !== 'viewer') {
     actions.append(actionButton('Open output folder', status, () => request('/open-output','folder',{id:job.id})));
   }
@@ -737,7 +799,7 @@ function jobCard(job) {
   }
   if (role === 'viewer') {
     secondary.append(jobActivity(job));
-    card.append(secondary, status);
+    card.append(toolbar, status);
     return card;
   }
   const change = (action, value) => request('/queue-action', 'queue', {id: job.id, action, value: value ?? ''});
@@ -802,7 +864,6 @@ function jobCard(job) {
       remember('collapsed-jobs', JSON.stringify([...collapsedJobs]));
     }, 'danger'));
   }
-  if (actions.children.length) card.append(actions);
   const completedTest = job.mode === 'test' && !activeStates.includes(job.state);
   const details = element('details');
   const requeue = element('form', '', 'range');
@@ -849,7 +910,7 @@ function jobCard(job) {
     secondary.append(batch);
   }
   secondary.append(details, jobActivity(job));
-  card.append(secondary, status);
+  card.append(toolbar, status);
   return card;
 }
 function renderJobs(force = false) {
@@ -918,10 +979,11 @@ function showWorkers(status) {
   const current = JSON.stringify(status);
   if (current === previousWorkers) return;
   previousWorkers = current;
-  const local = element('li', status.manager_name || 'Manager');
-  local.append(element('small', status.manager_version ? 'Manager · ' + (status.renderer_name || 'Blender') + ' ' + status.manager_version : 'Local renderer'));
+  const local = element('li');
+  local.append(element('span', status.manager_name || 'Manager', 'worker-name'), element('small', status.manager_version ? 'Manager · ' + (status.renderer_name || 'Blender') + ' ' + status.manager_version : 'Local renderer'));
   workersList.replaceChildren(local, ...helpers.map(worker => {
-    const item = element('li', worker.name);
+    const item = element('li');
+    item.append(element('span', worker.name, 'worker-name'));
     const version = worker.version ? (status.renderer_name || 'Blender') + ' ' + worker.version : 'Renderer version unknown';
     const compatible = !worker.version || !status.manager_version || worker.version === status.manager_version;
     const state = !worker.online ? 'Offline' : worker.draining ? 'Draining' : !compatible ? 'Version mismatch' : worker.frame == null ? 'Idle' : 'Frame ' + worker.frame;
