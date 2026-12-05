@@ -25,10 +25,7 @@ def valid_frame(file, output_format):
 
 
 def default_device():
-    system = platform.system()
-    if system == "Windows":
-        return "AUTO"
-    return "METAL" if system == "Darwin" and platform.machine() == "arm64" else "SCENE"
+    return "AUTO"
 
 
 def has_compute_device(blender, backend):
@@ -52,7 +49,7 @@ def has_compute_device(blender, backend):
 @lru_cache(maxsize=8)
 def automatic_device(blender, system):
     candidates = ("METAL",) if system == "Darwin" else ("OPTIX", "CUDA", "HIP", "ONEAPI")
-    return next((backend for backend in candidates if has_compute_device(blender, backend)), "CPU")
+    return next((backend for backend in candidates if has_compute_device(blender, backend)), "NONE")
 
 
 def resolve_device(blender, requested):
@@ -60,21 +57,47 @@ def resolve_device(blender, requested):
         return requested
     with DEVICE_PROBE_LOCK:
         device = automatic_device(blender, platform.system())
-    message = "no compatible GPU found; using CPU" if device == "CPU" else f"using {device} GPU"
+    message = "no compatible GPU found; only explicit CPU scenes can render" if device == "NONE" else f"{device} available"
     print(f"queuetie · Cycles Auto: {message}", flush=True)
-    return device
+    return f"AUTO:{device}"
+
+
+AUTO_DEVICE_SCRIPT = """
+import bpy
+
+scene = bpy.context.scene
+if scene.render.engine == "CYCLES":
+    import _cycles
+    cycles = scene.cycles
+    backend = "CPU" if cycles.device == "CPU" and cycles.is_property_set("device") else QUEUETIE_GPU
+    if backend == "NONE":
+        raise RuntimeError("No compatible Cycles GPU found. Use a GPU worker or explicitly set CPU in the Blender scene.")
+    if not _cycles.set_device_override(backend):
+        raise RuntimeError(f"Blender could not select the Cycles {backend} device.")
+    print(f"queuetie · Cycles render device: {backend}", flush=True)
+"""
+
+
+def device_options(device):
+    if not device or device == "SCENE":
+        return [], []
+    if device.startswith("AUTO:"):
+        backend = device.split(":", 1)[1]
+        setup = f"QUEUETIE_GPU = {backend!r}\n{AUTO_DEVICE_SCRIPT}"
+        return ["--python-exit-code", "1", "--python-expr", setup], []
+    return [], ["--", "--cycles-device", device]
 
 
 def render_args(blender, scene, output, frame, mode, device, before=(), output_format="PNG", assets=None):
-    arguments = [blender, "--background", "--factory-startup", "--disable-autoexec", str(scene), *blender_args(assets, output), *before]
+    setup, override = device_options(device)
+    arguments = [blender, "--background", "--factory-startup", "--disable-autoexec", str(scene),
+                 *blender_args(assets, output), *setup, *before]
     if mode == "test":
         arguments += ["--python-exit-code", "1", "--python-expr",
                       "import bpy; r = bpy.context.scene.render; r.resolution_percentage = max(1, r.resolution_percentage // 2)"]
     arguments += ["--render-output", str(output / "frame_####"), "--render-format", output_format,
                   "--use-extension", "1", "--render-frame", str(frame)]
-    if device and device != "SCENE":
-        arguments += ["--", "--cycles-device", device]
-    return arguments
+    return arguments + override
 
 
 def executable_version(blender):
@@ -135,11 +158,9 @@ def batch_args(blender, scene, folder, frames, output_format, device, destinatio
     config.write_text(json.dumps(dict(frames=frames, format=output_format, extension=FORMATS[output_format][0],
                                       destination=destination, test=test, preview=preview)), encoding="utf-8")
     expression = f"CONFIG = {str(config)!r}\n{LOCAL_BATCH_SCRIPT}"
-    command = [blender, "--background", "--factory-startup", "--disable-autoexec", str(scene), *blender_args(assets, folder),
-               "--python-exit-code", "1", "--python-expr", expression]
-    if device and device != "SCENE":
-        command += ["--", "--cycles-device", device]
-    return command
+    setup, override = device_options(device)
+    return [blender, "--background", "--factory-startup", "--disable-autoexec", str(scene),
+            *blender_args(assets, folder), *setup, "--python-exit-code", "1", "--python-expr", expression, *override]
 
 
 def validate_project(project):

@@ -24,8 +24,8 @@ class RenderDeviceTest(unittest.TestCase):
             self.assertEqual(blender.automatic_device("Blender", "Windows"), "CUDA")
         self.assertEqual([call.args[1] for call in probe.call_args_list], ["OPTIX", "CUDA"])
 
-    def test_auto_can_pick_amd_or_intel_and_falls_back_to_cpu(self):
-        for preferred in ("HIP", "ONEAPI", "CPU"):
+    def test_auto_can_pick_amd_or_intel_and_reports_no_gpu(self):
+        for preferred in ("HIP", "ONEAPI", "NONE"):
             with self.subTest(preferred=preferred):
                 blender.automatic_device.cache_clear()
                 with patch.object(blender, "has_compute_device", side_effect=lambda _, backend: backend == preferred):
@@ -36,6 +36,13 @@ class RenderDeviceTest(unittest.TestCase):
             self.assertFalse(blender.has_compute_device("Blender", "OPTIX"))
         with patch.object(blender.subprocess, "run", return_value=subprocess.CompletedProcess([], 0, "QUEUETIE_GPU=False")):
             self.assertFalse(blender.has_compute_device("Blender", "CUDA"))
+
+    def test_auto_policies_run_before_the_render_and_do_not_pass_an_unconditional_cpu_override(self):
+        setup, override = blender.device_options("AUTO:NONE")
+        self.assertIn("is_property_set", setup[-1])
+        self.assertIn("No compatible Cycles GPU", setup[-1])
+        self.assertEqual(override, [])
+        compile(setup[-1], "<Cycles device policy>", "exec")
 
     def test_explicit_cpu_and_scene_setting_skip_detection(self):
         with patch.object(blender, "automatic_device") as probe:
