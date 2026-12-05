@@ -12,7 +12,7 @@ Install Blender 4.5 or later, then extract the entire suite for your computer. E
 | [Windows](queuetie-windows.zip) | Double-click **Start-queuetie-manager.cmd** | Double-click **Start-queuetie-worker.cmd** |
 | [Linux](queuetie-linux.tar.gz) | Run **./Start-Manager.sh** | Run **./Start-Worker.sh** |
 
-In Blender, choose **Preferences → Get Extensions → Install from Disk** and select **Install in Blender.zip** from your suite. Enable Blender’s **Allow Online Access**. A [standalone copy of the extension](queuetie-0.2.1.zip) is also available.
+In Blender, choose **Preferences → Get Extensions → Install from Disk** and select **Install in Blender.zip** from your suite. Enable Blender’s **Allow Online Access**. A [standalone copy of the extension](queuetie-0.2.2.zip) is also available.
 
 The Mac app is a local, ad hoc signed build. Windows and Linux use portable launchers with the same browser dashboard. If Blender is installed in a custom location, select its executable when prompted or set `QUEUETIE_BLENDER`.
 
@@ -61,6 +61,12 @@ Open **Worker performance** to see completed-frame timings by worker, version, a
 The [studio deployment](deploy/studio/README.md) describes optional Kubernetes-based manager recovery and its storage requirements. It requires a working Kubernetes cluster and single-writer storage.
 
 The first bundled adapter lives in `render_modules/blender.py`. A trusted operator can install another API v1 adapter and set `QUEUETIE_RENDERER_MODULE` consistently on manager and workers. A queue is tied to one renderer. The bundled Blender extension remains the supported submitter. General third-party integration and a stable public SDK require a second real adapter.
+
+## Online updates
+
+Choose **Check for updates** in the shared dashboard. queuetie checks the latest stable GitHub release and links to the available platform packages. It uses an existing GitHub CLI login when available. Operators can set `QUEUETIE_UPDATE_TOKEN` to a read-only GitHub token with access to the private repository. Without API access, open **GitHub Releases** in a browser signed into GitHub.
+
+Stop any active manager or worker before replacing its app or launcher files. Queue and worker pairing settings are stored outside the portable packages. Install the extension ZIP from the new package in Blender when the extension changes.
 
 ## Build and verify
 

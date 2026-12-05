@@ -31,7 +31,11 @@ dialog::backdrop{background:#000c}dialog img{max-width:100%;max-height:76vh;disp
 .board{display:grid;grid-template-columns:repeat(5,minmax(245px,1fr));gap:10px;overflow-x:auto;padding-bottom:10px}
 .board-column{background:#141817;border-radius:12px;padding:10px;min-height:145px}.board-column>h2{font-size:.92rem;margin:0 0 10px}.board article{padding:12px}
 </style>
-<header><div class="brand">queuetie</div><span id="connection" role="status">Connecting…</span></header>
+<header><div class="brand">queuetie</div><div class="controls"><span id="connection" role="status">Connecting…</span>
+<button type="button" id="check-update">Check for updates</button></div></header>
+<dialog id="updates"><div class="line"><strong>queuetie updates</strong>
+<form method="dialog"><button>Close</button></form></div>
+<p id="update-status" role="status"></p><div id="update-links" class="actions"></div></dialog>
 <main><h1>Render queue</h1><div class="workspace">
 <section aria-label="Jobs"><nav class="filters" aria-label="Job filters">
 <button data-filter="active">In progress</button><button data-filter="history">History</button><button data-filter="all">All jobs</button>
@@ -187,6 +191,44 @@ async function loadProfiles() {
   } catch (error) { list.replaceChildren(element('li', error.message)); }
 }
 profiles.ontoggle = () => { if (profiles.open) loadProfiles(); };
+
+const updateButton = document.querySelector('#check-update');
+const updateDialog = document.querySelector('#updates');
+const updateStatus = document.querySelector('#update-status');
+const updateLinks = document.querySelector('#update-links');
+request('/update-version').then(({installed}) => {
+  updateButton.title = 'Installed version ' + installed;
+}).catch(() => {});
+updateButton.onclick = async () => {
+  updateButton.disabled = true;
+  updateStatus.textContent = 'Checking GitHub…';
+  updateLinks.replaceChildren();
+  updateDialog.showModal();
+  try {
+    const result = await request('/updates');
+    const messages = {
+      current: 'queuetie ' + result.installed + ' is up to date.',
+      available: 'queuetie ' + result.latest + ' is available. You have ' + result.installed + '. Stop the manager or worker before replacing its files.',
+      access: 'GitHub could not verify access or find a published release. Open Releases in your signed-in browser.',
+      unavailable: 'No compatible release package was found.',
+      unreachable: 'Could not reach GitHub. Try again later.'
+    };
+    updateStatus.textContent = messages[result.state];
+    const addLink = (label, url) => {
+      const link = element('a', label);
+      link.href = url;
+      link.target = '_blank';
+      link.rel = 'noopener noreferrer';
+      updateLinks.append(link);
+    };
+    for (const [platform, link] of Object.entries(result.downloads || {})) {
+      addLink('Download for ' + platform, link);
+    }
+    addLink('GitHub Releases', result.release);
+  } catch (error) {
+    updateStatus.textContent = error.message;
+  } finally { updateButton.disabled = false; }
+};
 
 function showFrame(job, filename) {
   const dialog = document.querySelector('#preview');

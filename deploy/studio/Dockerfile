@@ -3,7 +3,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends libgl1 libx11-6
 # Supply an extracted, official Blender Linux distribution matching your workers.
 COPY blender-linux/ /opt/blender/
 WORKDIR /app
-COPY queuetie.py lan.py dashboard.html /app/
+COPY queuetie.py lan.py updates.py dashboard.html /app/
 COPY render_modules/ /app/render_modules/
 ENV QUEUETIE_DATA=/queue
 ENTRYPOINT ["python3", "-u", "/app/queuetie.py"]

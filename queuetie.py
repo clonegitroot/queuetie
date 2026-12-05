@@ -24,6 +24,7 @@ from urllib.parse import parse_qs, quote, urlsplit
 from uuid import uuid4
 
 from lan import Broker, serve_workers
+from updates import VERSION, check_update
 from render_modules import renderer
 
 DEVICES, FORMATS = renderer.DEVICES, renderer.FORMATS
@@ -699,6 +700,12 @@ class Handler(BaseHTTPRequestHandler):
             self.respond(403, {"error": "Connect through the studio’s authorized gateway"})
             return
         path = urlsplit(self.path).path
+        if path == "/update-version":
+            self.respond(200, {"installed": VERSION})
+            return
+        if path == "/updates":
+            self.respond(200, check_update())
+            return
         if path == "/":
             self.respond(200, DASHBOARD.read_bytes(), "text/html; charset=utf-8")
             return
