@@ -22,7 +22,7 @@ def archive_zip(output, directory):
 def copy_runtime(suite, windows=False):
     runtime = suite / "Runtime"
     runtime.mkdir(parents=True)
-    for name in ("lan.py", "queuetie.py", "updates.py", "dashboard.html"):
+    for name in ("lan.py", "queuetie.py", "updates.py", "asset_paths.py", "dashboard.html"):
         shutil.copyfile(ROOT / name, runtime / name)
     for name in ("worker_start.py", "manager_start.py", "runtime_paths.py"):
         shutil.copyfile(PLATFORM / "portable" / name, runtime / name)
@@ -44,6 +44,7 @@ def package(stage):
     with ZipFile(extension, "w", ZIP_DEFLATED) as archive:
         for path in sorted((ROOT / "addon").glob("*.*")):
             archive.write(path, path.name)
+        archive.write(ROOT / "asset_paths.py", "asset_paths.py")
 
     windows = stage / "queuetie for Windows"
     copy_runtime(windows, windows=True)

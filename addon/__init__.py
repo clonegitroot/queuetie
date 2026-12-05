@@ -17,6 +17,12 @@ class NoRedirect(HTTPRedirectHandler):
 open_endpoint = build_opener(NoRedirect()).open
 
 
+try:
+    from .asset_paths import PLATFORMS, match, platform_name
+except ImportError:
+    from asset_paths import PLATFORMS, match, platform_name
+
+
 URL = "http://127.0.0.1:8765"
 
 
@@ -40,6 +46,33 @@ def external_dependencies():
     return sorted(path for path in paths if not any(path.is_relative_to(directory) for directory in bundled))
 
 
+def preflight(context):
+    paths = external_dependencies()
+    if not paths:
+        return [], set(PLATFORMS)
+    manager = manager_url(context)
+    address = urlsplit(manager)
+    mappings = []
+    if address.scheme == "https" or (address.scheme == "http" and address.hostname in ("127.0.0.1", "localhost")):
+        token = os.environ.get("QUEUETIE_SUBMIT_TOKEN")
+        headers = {"Authorization": f"Bearer {token}"} if token and address.scheme == "https" else {}
+        try:
+            with open_endpoint(Request(manager + "/asset-mappings", headers=headers), timeout=1.5) as response:
+                mappings = json.load(response)["mappings"]
+        except (OSError, ValueError, KeyError):
+            pass
+    system = platform_name()
+    available = set(PLATFORMS)
+    warnings = []
+    for path in paths:
+        matched = match(str(path), system, mappings)
+        if not matched:
+            warnings.append(path)
+        else:
+            available.intersection_update(matched[1])
+    return warnings, available
+
+
 class QUEUETIE_OT_submit(bpy.types.Operator):
     bl_idname = "queuetie.submit"
     bl_label = "Send to queuetie"
@@ -49,26 +82,26 @@ class QUEUETIE_OT_submit(bpy.types.Operator):
     def invoke(self, context, event):
         if not bpy.data.filepath or bpy.data.is_dirty:
             return self.execute(context)
-        self.dependencies = external_dependencies()
-        if self.dependencies:
-            return context.window_manager.invoke_props_dialog(self, width=520, title="External scene files",
-                                                              confirm_text="Submit Anyway")
+        self.warnings, self.available = preflight(context)
+        if self.warnings:
+            return context.window_manager.invoke_props_dialog(self, width=580, title="Files unavailable to LAN workers",
+                                                              confirm_text="Submit for Manager Only")
         return self.execute(context)
 
     def draw(self, context):
-        self.layout.label(text="These files are outside the saved .blend:")
-        for path in self.dependencies[:6]:
-            self.layout.label(text=f"{'External' if path.exists() else 'Check path'} · {path.name}")
-        if len(self.dependencies) > 6:
-            self.layout.label(text=f"{len(self.dependencies) - 6} more external files")
-        self.layout.label(text="Pack supported resources and save for consistent results across workers.")
+        self.layout.label(text="These external files are outside the configured shared folders:")
+        for path in self.warnings[:6]:
+            self.layout.label(text=str(path))
+        if len(self.warnings) > 6:
+            self.layout.label(text=f"{len(self.warnings) - 6} more external files")
+        self.layout.label(text="Move them to a mapped share or pack them to use LAN workers.")
 
     def execute(self, context):
         if not bpy.app.online_access:
             self.report({"ERROR"}, "Enable Allow Online Access in Blender Preferences")
             return {"CANCELLED"}
         if not bpy.data.filepath or bpy.data.is_dirty:
-            self.report({"ERROR"}, "Pack Resources and save the scene before submitting")
+            self.report({"ERROR"}, "Save the scene before submitting")
             return {"CANCELLED"}
         manager = manager_url(context)
         address = urlsplit(manager)
@@ -79,13 +112,18 @@ class QUEUETIE_OT_submit(bpy.types.Operator):
             return {"CANCELLED"}
         scene = context.scene
         path = Path(bpy.data.filepath)
-        params = urlencode(dict(
+        arguments = dict(
             name=path.stem, start=scene.frame_start, end=scene.frame_end,
             output=bpy.path.abspath(scene.render.filepath) if scene.render.filepath else "",
             mode="test" if self.test_frames else "full",
             blender_version=".".join(map(str, bpy.app.version)), step=scene.frame_step,
-            output_format=scene.render.image_settings.file_format,
-        ))
+            output_format=scene.render.image_settings.file_format, source_system=platform_name(),
+        )
+        if external_dependencies():
+            warnings, available = (self.warnings, self.available) if hasattr(self, "warnings") else preflight(context)
+            arguments.update(source_file=str(path), source_system=platform_name(),
+                             local_assets=int(bool(warnings)), asset_platforms=",".join(sorted(available)))
+        params = urlencode(arguments)
         panel = QUEUETIE_PT_queue
         panel.status = "Uploading scene…"
         panel.uploading = True
@@ -133,7 +171,7 @@ class QUEUETIE_PT_queue(bpy.types.Panel):
 
     def draw(self, context):
         layout = self.layout
-        layout.label(text="Pack Resources and save before sending")
+        layout.label(text="Save the scene before sending")
         row = layout.row()
         row.enabled = not self.uploading
         row.operator("queuetie.submit", text="Test Frames", icon="RENDER_STILL").test_frames = True

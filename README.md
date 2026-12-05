@@ -12,7 +12,7 @@ Install Blender 4.5 or later, then extract the entire suite for your computer. E
 | [Windows](queuetie-windows.zip) | Double-click **Start-queuetie-manager.cmd** | Double-click **Start-queuetie-worker.cmd** |
 | [Linux](queuetie-linux.tar.gz) | Run **./Start-Manager.sh** | Run **./Start-Worker.sh** |
 
-In Blender, choose **Preferences → Get Extensions → Install from Disk** and select **Install in Blender.zip** from your suite. Enable Blender’s **Allow Online Access**. A [standalone copy of the extension](queuetie-0.2.2.zip) is also available.
+In Blender, choose **Preferences → Get Extensions → Install from Disk** and select **Install in Blender.zip** from your suite. Enable Blender’s **Allow Online Access**. A [standalone copy of the extension](queuetie-0.2.3.zip) is also available.
 
 The Mac app is a local, ad hoc signed build. Windows and Linux use portable launchers with the same browser dashboard. If Blender is installed in a custom location, select its executable when prompted or set `QUEUETIE_BLENDER`.
 
@@ -48,7 +48,27 @@ On Windows or Linux, supply the platform’s Blender executable. The dashboard a
 
 Use `--worker-bind <LAN IP>` to choose a network interface. Advanced workers can run `python3 lan.py <worker endpoint> --blender <path>` with `QUEUETIE_WORKER_KEY` set in the environment. `--cycles-device` accepts `METAL`, `OPTIX`, `CUDA`, `HIP`, `ONEAPI`, `CPU` or `SCENE`. The manager defaults to Metal on Apple silicon. The packaged worker defaults to Metal on Apple silicon and to the scene setting elsewhere. Set `QUEUETIE_CYCLES_DEVICE` to choose another backend in a portable launcher.
 
-This release supports packed, self-contained scenes with one active scene. External assets are flagged before submission and must be packed or independently available where Blender expects them. External asset collection, other render engines’ applications, and an iPhone companion are outside this release.
+This release supports one active Blender scene per submission. External assets can be packed or referenced through shared-folder mappings. Other render engines’ applications and an iPhone companion are outside this release.
+
+## Shared Blender assets
+
+In the dashboard, open **Workers → Shared asset folders → Add shared folder**. Each mapping describes the same physical folder as seen by Blender on each platform. Mount the share before starting the manager or worker.
+
+```json
+[
+  {
+    "macos": "/Volumes/Studio",
+    "windows": "\\fileserver\Studio",
+    "linux": "/mnt/studio"
+  }
+]
+```
+
+A Windows drive mapping such as `"S:\\"` also works if the worker can see that drive. UNC paths avoid relying on a particular user session’s drive letters. Add a separate mapping for each shared root, then submit from the updated Blender extension. Both absolute references and Blender-relative paths such as `//textures/logo.png` are resolved against the original project and translated for the renderer. Jobs retain the mappings captured at submission. If Blender submits from a different OS than the manager, put the output destination under a mapped root too. The manager publishes to its own path for that root.
+
+If a scene references an external file outside the configured roots, Blender lists the affected paths and offers **Submit for Manager Only**. Use that option when the manager can read those files locally. To use LAN workers, move the files to a mapped mount or pack them. The manager only schedules shared-asset jobs on workers with a compatible mapped platform. A mapping describes where the files should be. It cannot grant permissions or mount the share.
+
+This covers external Blender data paths for images, linked libraries, movie clips, sounds, fonts, cache files, and volumes exposed through Blender. Test renderer-specific caches and third-party add-on dependencies with Test Frames before queuing the full sequence.
 
 ## Storage and performance
 

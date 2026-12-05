@@ -18,6 +18,7 @@ jobs:
         with:
           python-version: '3.12'
       - run: python -m compileall -q queuetie.py lan.py render_modules addon packaging
+      - run: python tests/test_asset_paths.py -v
       - run: python tests/test_farm.py -v
 
   windows-launchers:

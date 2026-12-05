@@ -2,6 +2,7 @@
 import json
 import platform
 import subprocess
+from asset_paths import blender_args
 
 MODULE_ID = "blender"
 API_VERSION = 1
@@ -20,8 +21,8 @@ def default_device():
     return "METAL" if platform.system() == "Darwin" and platform.machine() == "arm64" else "SCENE"
 
 
-def render_args(blender, scene, output, frame, mode, device, before=(), output_format="PNG"):
-    arguments = [blender, "--background", "--factory-startup", "--disable-autoexec", str(scene), *before]
+def render_args(blender, scene, output, frame, mode, device, before=(), output_format="PNG", assets=None):
+    arguments = [blender, "--background", "--factory-startup", "--disable-autoexec", str(scene), *blender_args(assets, output), *before]
     if mode == "test":
         arguments += ["--python-exit-code", "1", "--python-expr",
                       "import bpy; r = bpy.context.scene.render; r.resolution_percentage = max(1, r.resolution_percentage // 2)"]
@@ -84,12 +85,12 @@ for frame in settings["frames"]:
 
 
 
-def batch_args(blender, scene, folder, frames, output_format, device, destination="", test=False, preview=True):
+def batch_args(blender, scene, folder, frames, output_format, device, destination="", test=False, preview=True, assets=None):
     config = folder / "batch.json"
     config.write_text(json.dumps(dict(frames=frames, format=output_format, extension=FORMATS[output_format][0],
                                       destination=destination, test=test, preview=preview)), encoding="utf-8")
     expression = f"CONFIG = {str(config)!r}\n{LOCAL_BATCH_SCRIPT}"
-    command = [blender, "--background", "--factory-startup", "--disable-autoexec", str(scene),
+    command = [blender, "--background", "--factory-startup", "--disable-autoexec", str(scene), *blender_args(assets, folder),
                "--python-exit-code", "1", "--python-expr", expression]
     if device and device != "SCENE":
         command += ["--", "--cycles-device", device]

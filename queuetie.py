@@ -7,6 +7,7 @@ import hmac
 import ipaddress
 import json
 import os
+import re
 from pathlib import Path, PureWindowsPath
 import secrets
 from queue import Empty, Queue
@@ -24,6 +25,7 @@ from urllib.parse import parse_qs, quote, urlsplit
 from uuid import uuid4
 
 from lan import Broker, serve_workers
+from asset_paths import PLATFORMS, absolute, mapped_path, platform_name, validate_mappings
 from updates import VERSION, check_update
 from render_modules import renderer
 
@@ -212,9 +214,20 @@ def begin_attempt(job_id, frames, executor):
 def finish_attempt(db, identifier, state):
     db.execute("UPDATE attempts SET state = ? WHERE id = ?", (state, identifier))
 
+
+def asset_settings(folder):
+    config = folder / "assets.json"
+    return json.loads(config.read_text(encoding="utf-8")) if config.is_file() else None
+
+
+def configured_mappings(db):
+    return json.loads(db.execute("SELECT asset_mappings FROM render_settings WHERE id = 1").fetchone()[0])
+
 def process_frames(job, take_frame, blender, device, stopped, shutdown, broker=None, lane=0, uploaded=None):
     folder = ROOT / job["id"]
     scene = folder / "scene.blend"
+    assets = asset_settings(folder)
+    asset_options = {"assets": assets} if assets else {}
     settings = folder / "output.json"
     destination = json.loads(settings.read_text(encoding="utf-8")) if settings.exists() else ""
     if job["mode"] == "test":
@@ -261,9 +274,9 @@ def process_frames(job, take_frame, blender, device, stopped, shutdown, broker=N
         started = monotonic()
         remote = uploaded[0] if uploaded else None
         target_worker = job["worker_target"]
-        attempted_remote = broker and compatible_workers(broker, job["blender_version"], output_format, target_worker)
+        attempted_remote = broker and compatible_workers(broker, job["blender_version"], output_format, target_worker, assets)
         if attempted_remote and not uploaded:
-            remote = broker.render(scene, output, frame, job["mode"], active, job["blender_version"], output_format, target_worker)
+            remote = broker.render(scene, output, frame, job["mode"], active, job["blender_version"], output_format, target_worker, assets)
         if not active():
             return
         if target_worker not in ("", "local") and not remote:
@@ -277,7 +290,7 @@ def process_frames(job, take_frame, blender, device, stopped, shutdown, broker=N
                 if attempted_remote:
                     log.write(f"queuetie · frame {frame} · LAN attempt ended; retrying on the manager\n".encode())
                 log.write(f"queuetie · frame {frame} · local Cycles device request: {device or 'scene default'}\n".encode())
-                command = render_args(blender, scene, work, frame, job["mode"], device, output_arguments, output_format)
+                command = render_args(blender, scene, work, frame, job["mode"], device, output_arguments, output_format, **asset_options)
             if command:
                 # A fallback frame shares the manager's local render slot.
                 with (nullcontext() if remote else LOCAL_RENDER):
@@ -318,6 +331,8 @@ def process_frames(job, take_frame, blender, device, stopped, shutdown, broker=N
 def process_local_batches(job, blender, device, shutdown):
     folder = ROOT / job["id"]
     scene = folder / "scene.blend"
+    assets = asset_settings(folder)
+    asset_options = {"assets": assets} if assets else {}
     settings = folder / "output.json"
     test = job["mode"] == "test"
     destination = json.loads(settings.read_text(encoding="utf-8")) if settings.exists() and not test else ""
@@ -344,7 +359,7 @@ def process_local_batches(job, blender, device, shutdown):
         attempt = begin_attempt(job["id"], batch, "Manager")
         with tempfile.TemporaryDirectory(prefix="batch-", dir=folder) as directory:
             work = Path(directory)
-            command = batch_args(blender, scene, work, batch, output_format, device, destination, test)
+            command = batch_args(blender, scene, work, batch, output_format, device, destination, test, **asset_options)
             next_index = 0
 
             def publish_ready():
@@ -389,6 +404,7 @@ def process_remote_batches(job, frames, blender, device, stopped, shutdown, brok
     folder = ROOT / job["id"]
     output_format = "PNG" if job["mode"] == "test" else job["output_format"]
     target = job["worker_target"]
+    assets = asset_settings(folder)
 
     accepted = False
 
@@ -400,7 +416,7 @@ def process_remote_batches(job, frames, blender, device, stopped, shutdown, brok
 
     while active() and not reassignment_pending(job["id"]):
         accepted = False
-        compatible = compatible_workers(broker, job["blender_version"], output_format, target)
+        compatible = compatible_workers(broker, job["blender_version"], output_format, target, assets)
         if not any(worker["batched"] for worker in compatible):
             return process_frames(job, frames.get_nowait, blender, device, stopped, shutdown, broker, lane)
         size = job["batch_size"] or (frames.qsize() if target and not target.startswith("pool:") else 8)
@@ -428,7 +444,7 @@ def process_remote_batches(job, frames, blender, device, stopped, shutdown, brok
                 accepted = True
 
             received = broker.render_batch(folder / "scene.blend", Path(directory), selected, job["mode"],
-                                           active, accept, job["blender_version"], output_format, target)
+                                           active, accept, job["blender_version"], output_format, target, assets)
         with database() as db:
             finish_attempt(db, attempt, "Published" if len(received) == len(selected) else "Interrupted")
         remaining = Queue()
@@ -439,8 +455,9 @@ def process_remote_batches(job, frames, blender, device, stopped, shutdown, brok
             process_frames(job, remaining.get_nowait, blender, device, stopped, shutdown,
                            broker if target else None, lane)
 
-def compatible_workers(broker, version, output_format, target=""):
+def compatible_workers(broker, version, output_format, target="", assets=None):
     return [worker for worker in broker.snapshot() if worker["online"] and not worker["draining"]
+            and (not assets or (not assets["local_only"] and worker.get("platform") in assets["platforms"]))
             and (not target or target in (worker["id"], f"pool:{worker['pool']}"))
             and output_format in worker["formats"] and (not version or not worker["version"] or worker["version"] == version)]
 
@@ -465,7 +482,7 @@ def render_loop(blender, cycles_device, pairing, version, shutdown):
                 target = candidate["worker_target"]
                 format_name = "PNG" if candidate["mode"] == "test" else candidate["output_format"]
                 if target not in ("", "local") and (
-                    not broker or not compatible_workers(broker, candidate["blender_version"] or version, format_name, target)
+                    not broker or not compatible_workers(broker, candidate["blender_version"] or version, format_name, target, asset_settings(ROOT / candidate["id"]))
                 ):
                     reason = "Waiting for the assigned worker or pool to come online with a compatible renderer."
                     if candidate["error"] != reason:
@@ -489,15 +506,16 @@ def render_loop(blender, cycles_device, pairing, version, shutdown):
             stopped = threading.Event()
             output_format = "PNG" if job["mode"] == "test" else job["output_format"]
             target = job["worker_target"]
+            assets = asset_settings(ROOT / job["id"])
             if target not in ("", "local"):
-                if not broker or not compatible_workers(broker, job["blender_version"], output_format, target):
+                if not broker or not compatible_workers(broker, job["blender_version"], output_format, target, assets):
                     raise ValueError("Assigned worker is unavailable or incompatible. Choose another worker or Auto.")
                 if job["batch_size"] != 1:
                     process_remote_batches(job, frames, blender, cycles_device, stopped, shutdown, broker, 1, 0)
                 else:
                     process_frames(job, frames.get_nowait, blender, cycles_device, stopped, shutdown, broker, 1)
             else:
-                helpers = min(16, frames.qsize() - 1, len(compatible_workers(broker, job["blender_version"], output_format))) if broker and not target else 0
+                helpers = min(16, frames.qsize() - 1, len(compatible_workers(broker, job["blender_version"], output_format, assets=assets))) if broker and not target else 0
                 if not helpers and job["batch_size"] != 1:
                     process_local_batches(job, blender, cycles_device, shutdown)
                 else:
@@ -700,6 +718,10 @@ class Handler(BaseHTTPRequestHandler):
             self.respond(403, {"error": "Connect through the studio’s authorized gateway"})
             return
         path = urlsplit(self.path).path
+        if path == "/asset-mappings":
+            with database() as db:
+                self.respond(200, {"mappings": configured_mappings(db)})
+            return
         if path == "/update-version":
             self.respond(200, {"installed": VERSION})
             return
@@ -749,6 +771,8 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/jobs":
             for job in jobs:
                 folder = ROOT / job["id"]
+                assets = asset_settings(folder)
+                job["local_assets"] = bool(assets and assets["local_only"])
                 job["has_log"] = (folder / "render.log").is_file()
                 output = folder / "output.json"
                 if output.is_file() and job["mode"] != "test":
@@ -781,9 +805,23 @@ class Handler(BaseHTTPRequestHandler):
         if not self.valid_host() or not user or user[1] == "viewer":
             self.respond(403, {"error": "This action requires an authorized artist or administrator"})
             return
-        admin_routes = {"/pair-worker", "/worker-settings", "/render-settings", "/scratch", "/revoke-worker"}
+        admin_routes = {"/pair-worker", "/worker-settings", "/render-settings", "/scratch", "/revoke-worker", "/asset-mappings"}
         if url.path in admin_routes and user[1] != "admin":
             self.respond(403, {"error": "This action requires an administrator"})
+            return
+        if url.path == "/asset-mappings" and self.headers.get("X-Queuetie-Action") == "assets":
+            try:
+                size = int(self.headers.get("Content-Length", "0"))
+                if not 0 < size <= 25000:
+                    raise ValueError("Invalid shared-folder configuration size")
+                self.connection.settimeout(5)
+                mappings = validate_mappings(json.loads(self.rfile.read(size)))
+                with database() as db:
+                    db.execute("UPDATE render_settings SET asset_mappings = ? WHERE id = 1", (json.dumps(mappings),))
+            except (ValueError, OSError) as exc:
+                self.respond(400, {"error": str(exc)})
+                return
+            self.respond(200, {"mappings": mappings})
             return
         if url.path == "/revoke-worker" and self.headers.get("X-Queuetie-Action") == "worker":
             identity = parse_qs(url.query).get("id", [""])[0]
@@ -895,6 +933,14 @@ class Handler(BaseHTTPRequestHandler):
             mode = params.get("mode", ["full"])[0]
             version = params.get("blender_version", [""])[0]
             output_format = params.get("output_format", ["PNG"])[0]
+            source_file = params.get("source_file", [""])[0]
+            source_system = params.get("source_system", [""])[0]
+            local_only = params.get("local_assets", ["0"])[0] == "1"
+            platforms = params.get("asset_platforms", [""])[0].split(",")
+            if source_file and (renderer.MODULE_ID != "blender" or source_system not in PLATFORMS
+                                or not absolute(source_file, source_system)
+                                or any(system not in PLATFORMS for system in platforms)):
+                raise ValueError("Invalid external asset source")
             if output_format not in FORMATS:
                 raise ValueError("Choose PNG or OpenEXR in Blender’s Output Properties")
             step = int(params.get("step", ["1"])[0])
@@ -904,8 +950,17 @@ class Handler(BaseHTTPRequestHandler):
                 raise ValueError("Invalid Blender version")
             if mode not in ("test", "full"):
                 raise ValueError("Unknown render mode")
-            if destination and not self.server.output_root and not Path(destination).is_absolute():
-                raise ValueError("The Blender output path must resolve to an absolute path")
+            if destination and not self.server.output_root:
+                if source_system and source_system != platform_name():
+                    if source_system not in PLATFORMS or not absolute(destination, source_system):
+                        raise ValueError("Invalid Blender output path")
+                    with database() as db:
+                        translated = mapped_path(destination, source_system, platform_name(), configured_mappings(db))
+                    if not translated:
+                        raise ValueError("Map the Blender output folder to a shared folder the manager can access")
+                    destination = translated + (os.sep if destination.endswith(("/", "\\")) else "")
+                if not Path(destination).is_absolute():
+                    raise ValueError("The Blender output path must resolve to an absolute path")
             if not name or len(name) > 160 or not 1 <= start <= end <= 999999 or end - start >= 10000:
                 raise ValueError("Enter a job name and a valid range of up to 10,000 frames")
             if not 0 < length <= 2 * 1024**3:
@@ -930,6 +985,10 @@ class Handler(BaseHTTPRequestHandler):
             if destination:
                 (folder / "output.json").write_text(json.dumps(destination), encoding="utf-8")
             with database() as db:
+                if source_file:
+                    assets = dict(source_file=source_file, platform=source_system, local_only=local_only,
+                                  platforms=platforms, mappings=configured_mappings(db))
+                    (folder / "assets.json").write_text(json.dumps(assets), encoding="utf-8")
                 db.execute("""INSERT INTO jobs (id, name, start, end, state, error, mode, blender_version,
                                                   frame_step, output_format, batch_size)
                               VALUES (?, ?, ?, ?, 'Queued', '', ?, ?, ?, ?,
@@ -961,6 +1020,10 @@ class Handler(BaseHTTPRequestHandler):
                 known = {worker["id"] for worker in workers} | {f"pool:{worker['pool']}" for worker in workers if worker["pool"]}
                 if target not in known | {"auto", "local"}:
                     self.respond(400, {"error": "Choose a worker listed in the dashboard"})
+                    return
+                assets = asset_settings(ROOT / identifier) if re.fullmatch(r"[a-f0-9]{32}", identifier) else None
+                if assets and assets["local_only"] and target not in ("auto", "local"):
+                    self.respond(409, {"error": "External files outside mapped shares restrict this job to the manager"})
                     return
                 value = "" if target == "auto" else target
                 if action == "assign_after":
@@ -1035,6 +1098,8 @@ class Handler(BaseHTTPRequestHandler):
         try:
             original_folder = ROOT / identifier
             os.link(original_folder / "scene.blend", folder / "scene.blend")
+            if (original_folder / "assets.json").is_file():
+                shutil.copyfile(original_folder / "assets.json", folder / "assets.json")
             if (original_folder / "output.json").exists():
                 if self.server.output_root:
                     previous = json.loads((original_folder / "output.json").read_text(encoding="utf-8"))
@@ -1103,6 +1168,8 @@ def serve_manager(options, blender, cycles_device, on_ready):
         db.execute("CREATE TABLE IF NOT EXISTS render_settings (id INTEGER PRIMARY KEY, batch_size INTEGER NOT NULL)")
         db.execute("INSERT OR IGNORE INTO render_settings (id, batch_size) VALUES (1, 1)")
         settings_columns = {column["name"] for column in db.execute("PRAGMA table_info(render_settings)")}
+        if "asset_mappings" not in settings_columns:
+            db.execute("ALTER TABLE render_settings ADD COLUMN asset_mappings TEXT NOT NULL DEFAULT '[]'")
         if "renderer_id" not in settings_columns:
             db.execute("ALTER TABLE render_settings ADD COLUMN renderer_id TEXT NOT NULL DEFAULT ''")
         saved_renderer = db.execute("SELECT renderer_id FROM render_settings WHERE id = 1").fetchone()[0]

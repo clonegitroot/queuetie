@@ -18,6 +18,7 @@ from uuid import uuid4
 
 
 from render_modules import renderer
+from asset_paths import platform_name
 
 DEVICES, FORMATS = renderer.DEVICES, renderer.FORMATS
 default_device = renderer.default_device
@@ -42,6 +43,7 @@ class Assignment:
     output_format: str
     token: str = field(default_factory=lambda: uuid4().hex)
     target: str = ""
+    assets: dict | None = None
     worker: str | None = None
     worker_name: str = ""
     worker_device: str = "Unknown"
@@ -60,6 +62,7 @@ class Broker:
         self.workers = {}
         self.worker_settings = {}
         self.batch_workers = set()
+        self.worker_platforms = {}
 
     def snapshot(self):
         with self.lock:
@@ -71,12 +74,12 @@ class Broker:
                  "online": now - seen < 10, "frame": busy.get(identity),
                  "pool": self.worker_settings.get(identity, ("", False))[0],
                  "draining": self.worker_settings.get(identity, ("", False))[1],
-                 "batched": identity in self.batch_workers}
+                 "batched": identity in self.batch_workers, "platform": self.worker_platforms.get(identity)}
                 for identity, (label, device, version, formats, seen) in self.workers.items()
             ]
 
-    def render(self, scene, output, frame, mode, active, required_version="", output_format="PNG", target=""):
-        assignment = Assignment(scene, output, frame, mode, output_format, target=target)
+    def render(self, scene, output, frame, mode, active, required_version="", output_format="PNG", target="", assets=None):
+        assignment = Assignment(scene, output, frame, mode, output_format, target=target, assets=assets)
         with self.lock:
             self.assignments[assignment.token] = (assignment, required_version)
         try:
@@ -93,8 +96,8 @@ class Broker:
                 self.assignments.pop(assignment.token, None)
 
 
-    def render_batch(self, scene, folder, frames, mode, active, on_frame, required_version, output_format, target):
-        assignment = Assignment(scene, folder, frames[0], mode, output_format, target=target, batch=tuple(frames))
+    def render_batch(self, scene, folder, frames, mode, active, on_frame, required_version, output_format, target, assets=None):
+        assignment = Assignment(scene, folder, frames[0], mode, output_format, target=target, assets=assets, batch=tuple(frames))
         received = set()
         with self.lock:
             self.assignments[assignment.token] = (assignment, required_version)
@@ -170,19 +173,24 @@ class WorkerHandler(BaseHTTPRequestHandler):
                     self.reply(400)
                     return
                 broker.workers[identity] = (label, device, version, formats, now)
+                system = metadata.get("platform")
+                broker.worker_platforms[identity] = system
                 if batching:
                     broker.batch_workers.add(identity)
                 else:
                     broker.batch_workers.discard(identity)
                 broker.workers = {key: value for key, value in broker.workers.items() if now - value[4] < 3600}
                 broker.batch_workers.intersection_update(broker.workers)
+                broker.worker_platforms = {key: value for key, value in broker.worker_platforms.items() if key in broker.workers}
                 busy = any(task.worker == identity and self.current(task.token)
                            for task, _ in broker.assignments.values())
                 pool, draining = broker.worker_settings.get(identity, ("", False))
                 if not busy and not draining:
                     for task, required in broker.assignments.values():
                         if (task.worker or (task.target and task.target not in (identity, f"pool:{pool}"))
-                                or (task.batch and not batching) or task.expires <= now or task.output_format not in formats
+                                or (task.batch and not batching)
+                                or (task.assets and (task.assets["local_only"] or system not in task.assets["platforms"]))
+                                or task.expires <= now or task.output_format not in formats
                                 or (required and version and required != version)):
                             continue
                         task.worker = identity
@@ -193,6 +201,8 @@ class WorkerHandler(BaseHTTPRequestHandler):
                                        scene=task.scene.parent.name, format=task.output_format)
                         if task.batch:
                             payload["frames"] = task.batch
+                        if task.assets:
+                            payload["assets"] = task.assets
                         self.reply(200, payload)
                         return
                 self.reply(204)
@@ -303,7 +313,7 @@ def serve_workers(address, port, secret, broker, authorize=None, tls=None):
 
 def worker_loop(url, secret, blender, device, version="", identity=None):
     identity = identity or uuid4().hex
-    metadata = json.dumps({"name": socket.gethostname(), "device": device, "version": version, "formats": list(FORMATS), "batch": True, "renderer": renderer.MODULE_ID})
+    metadata = json.dumps({"name": socket.gethostname(), "device": device, "version": version, "formats": list(FORMATS), "batch": True, "renderer": renderer.MODULE_ID, "platform": platform_name()})
     def connect(path, data=None, length=None, seconds=None):
         headers = {"Authorization": f"Bearer {secret}", "X-Queuetie-Worker": identity,
                    "X-Queuetie-Metadata": metadata}
@@ -353,6 +363,7 @@ def worker_loop(url, secret, blender, device, version="", identity=None):
             thread = threading.Thread(target=heartbeat, daemon=True)
             thread.start()
             output_format = task.get("format", "PNG")
+            asset_options = {"assets": task["assets"]} if task.get("assets") else {}
             extension, _ = FORMATS[output_format]
             output = folder / f"frame_{task['frame']:04d}{extension}"
             try:
@@ -368,7 +379,7 @@ def worker_loop(url, secret, blender, device, version="", identity=None):
                     with tempfile.TemporaryDirectory(prefix="batch-", dir=folder) as directory:
                         work = Path(directory)
                         command = batch_args(blender, scene, work, task["frames"], output_format, device,
-                                             test=task["mode"] == "test", preview=False)
+                                             test=task["mode"] == "test", preview=False, **asset_options)
                         with subprocess.Popen(command) as process:
                             try:
                                 for frame in task["frames"]:
@@ -388,7 +399,7 @@ def worker_loop(url, secret, blender, device, version="", identity=None):
                     continue
                 started = time.monotonic()
                 print(f"Rendering frame {task['frame']}", flush=True)
-                with subprocess.Popen(render_args(blender, scene, folder, task["frame"], task["mode"], device, output_format=output_format)) as process:
+                with subprocess.Popen(render_args(blender, scene, folder, task["frame"], task["mode"], device, output_format=output_format, **asset_options)) as process:
                     while process.poll() is None:
                         if revoked.wait(.25):
                             process.kill()

@@ -1,0 +1,32 @@
+from pathlib import Path
+import sys
+import unittest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from asset_paths import blender_absolute, mapped_path, validate_mappings
+
+
+class AssetPathTest(unittest.TestCase):
+    def setUp(self):
+        self.mappings = validate_mappings([
+            {"windows": r"\\server\Studio", "macos": "/Volumes/Studio", "linux": "/mnt/studio"},
+            {"windows": r"S:\Media", "macos": "/Volumes/Media"},
+        ])
+
+    def test_unc_root_case_and_spacing(self):
+        self.assertEqual(mapped_path(r"\\SERVER\studio\Shot 01\tile.exr", "windows", "macos", self.mappings),
+                         "/Volumes/Studio/Shot 01/tile.exr")
+        self.assertEqual(mapped_path("/Volumes/Studio/Shot 01/tile.exr", "macos", "windows", self.mappings),
+                         r"\\server\Studio\Shot 01\tile.exr")
+
+    def test_drive_path_and_missing_mount(self):
+        path = blender_absolute("//../Media/a.png", r"S:\Shots\scene.blend", "windows")
+        self.assertEqual(mapped_path(path, "windows", "macos", self.mappings), "/Volumes/Media/a.png")
+        self.assertIsNone(mapped_path(path, "windows", "linux", self.mappings))
+
+    def test_sibling_is_not_shared(self):
+        self.assertIsNone(mapped_path("/Volumes/Studio2/file.png", "macos", "windows", self.mappings))
+
+
+if __name__ == "__main__":
+    unittest.main()

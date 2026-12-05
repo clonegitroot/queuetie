@@ -44,6 +44,10 @@ dialog::backdrop{background:#000c}dialog img{max-width:100%;max-height:76vh;disp
 <div class="pair"><button class="primary" type="button" id="pair-worker">Pair worker</button>
 <p id="pair-status" role="status" hidden></p><input id="pair-link" aria-label="Worker pairing link" readonly hidden></div>
 <details><summary>Render settings</summary><div id="default-batch"></div><p><small>Default for new jobs. Multi-worker jobs may use smaller batches.</small></p></details>
+<details id="shared-folders"><summary>Shared asset folders</summary>
+<div id="asset-mappings"></div>
+<div class="actions"><button type="button" id="add-asset">Add shared folder</button>
+<button type="button" id="save-assets">Save mappings</button></div><p id="asset-status" role="status"></p></details>
 <details id="scratch-settings"><summary>Scratch storage</summary><div id="scratch-form"></div></details>
 <details id="profiles"><summary>Worker performance</summary><ul id="profile-list" class="worker-list"></ul></details></aside>
 </div></main>
@@ -192,6 +196,58 @@ async function loadProfiles() {
 }
 profiles.ontoggle = () => { if (profiles.open) loadProfiles(); };
 
+const sharedFolders = document.querySelector('#shared-folders');
+const mappingInput = document.querySelector('#asset-mappings');
+const mappingStatus = document.querySelector('#asset-status');
+function appendMapping(mapping = {}) {
+  const group = element('fieldset');
+  group.style.cssText = 'min-width:0;margin:10px 0;border:1px solid var(--line);border-radius:8px';
+  group.append(element('legend', 'Shared folder'));
+  for (const [platform, label, example] of [
+    ['macos','macOS','/Volumes/Studio'],
+    ['windows','Windows',String.raw`\\fileserver\Studio`],
+    ['linux','Linux','/mnt/studio']
+  ]) {
+    const wrapper = element('label', label);
+    const input = element('input');
+    input.type = 'text';
+    input.dataset.platform = platform;
+    input.value = mapping[platform] || '';
+    input.placeholder = example;
+    input.style.cssText = 'width:100%;margin-bottom:6px';
+    wrapper.append(input);
+    group.append(wrapper);
+  }
+  const remove = element('button', 'Remove');
+  remove.type = 'button';
+  remove.onclick = () => group.remove();
+  group.append(remove);
+  mappingInput.append(group);
+}
+sharedFolders.ontoggle = async () => {
+  if (!sharedFolders.open || mappingInput.dataset.loaded) return;
+  try {
+    const {mappings} = await request('/asset-mappings');
+    mappingInput.replaceChildren();
+    for (const mapping of mappings) appendMapping(mapping);
+    mappingInput.dataset.loaded = 'true';
+  } catch (error) { mappingStatus.textContent = error.message; }
+};
+document.querySelector('#add-asset').onclick = () => appendMapping();
+document.querySelector('#save-assets').onclick = async () => {
+  try {
+    if (!mappingInput.dataset.loaded) throw Error('Could not load the saved mappings. Reopen this section to retry.');
+    const mappings = [...mappingInput.querySelectorAll('fieldset')].map(group =>
+      Object.fromEntries([...group.querySelectorAll('input')].filter(input => input.value.trim())
+        .map(input => [input.dataset.platform, input.value.trim()])));
+    const response = await fetch('/asset-mappings', {method:'POST',
+      headers:{'X-Queuetie-Action':'assets', 'Content-Type':'application/json'}, body:JSON.stringify(mappings)});
+    const result = await response.json();
+    if (!response.ok) throw Error(result.error);
+    mappingStatus.textContent = 'Saved for new submissions.';
+  } catch (error) { mappingStatus.textContent = error.message; }
+};
+
 const updateButton = document.querySelector('#check-update');
 const updateDialog = document.querySelector('#updates');
 const updateStatus = document.querySelector('#update-status');
@@ -308,6 +364,7 @@ function jobCard(job) {
   }
   card.append(heading, element('small', job.frames.length + ' of ' + job.total + ' frames · ' + (job.mode === 'test' || job.output_format !== 'OPEN_EXR' ? 'PNG' : 'OpenEXR')), progress);
   if (job.error) card.append(element('p', job.error, 'error'));
+  if (job.local_assets) card.append(element('p', 'Manager only · external files outside shared folders', 'muted'));
   if (job.frames.length) {
     const strip = element('div', '', 'frames');
     strip.dataset.job = job.id;
@@ -353,6 +410,7 @@ function jobCard(job) {
       options.push([job.worker_target, 'Previously assigned worker']);
     }
     for (const [value, label] of options) {
+      if (job.local_assets && value !== '' && value !== 'local') continue;
       const option = element('option', label);
       option.value = value;
       assign.append(option);
@@ -546,6 +604,7 @@ async function poll() {
     strictPairing = status.strict_pairing;
     pairButton.hidden = role !== 'admin';
     scratch.hidden = role !== 'admin';
+    sharedFolders.hidden = role !== 'admin';
     document.querySelector('#default-batch').closest('details').hidden = role !== 'admin';
     workerOptions = (status.workers || []).map(({id, name, online, pool, draining}) => ({id, name, online, pool, draining}));
     showWorkers(status);
