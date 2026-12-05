@@ -1,9 +1,10 @@
 from pathlib import Path
 import sys
+import tempfile
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from asset_paths import blender_absolute, mapped_path, validate_mappings
+from asset_paths import blender_args, blender_absolute, mapped_path, validate_mappings
 
 
 class AssetPathTest(unittest.TestCase):
@@ -23,6 +24,11 @@ class AssetPathTest(unittest.TestCase):
         path = blender_absolute("//../Media/a.png", r"S:\Shots\scene.blend", "windows")
         self.assertEqual(mapped_path(path, "windows", "macos", self.mappings), "/Volumes/Media/a.png")
         self.assertIsNone(mapped_path(path, "windows", "linux", self.mappings))
+
+    def test_blender_command_uses_valid_python(self):
+        with tempfile.TemporaryDirectory() as folder:
+            command = blender_args({"mappings": self.mappings}, Path(folder))
+            compile(command[-1], "<blender asset remapping>", "exec")
 
     def test_sibling_is_not_shared(self):
         self.assertIsNone(mapped_path("/Volumes/Studio2/file.png", "macos", "windows", self.mappings))

@@ -138,6 +138,9 @@ def blender_args(settings, folder):
     source = str(Path(__file__).resolve())
     config = folder / "asset-paths.json"
     config.write_text(json.dumps(settings), encoding="utf-8")
-    script = (f"import json, runpy; from pathlib import Path; "
-              f"runpy.run_path({source!r})['remap_blender'](json.loads(Path({str(config)!r}).read_text(encoding='utf-8'))")
+    script = (
+        "import json, runpy; from pathlib import Path; "
+        f"config = json.loads(Path({str(config)!r}).read_text(encoding='utf-8')); "
+        f"runpy.run_path({source!r})['remap_blender'](config)"
+    )
     return ["--python-exit-code", "1", "--python-expr", script]
