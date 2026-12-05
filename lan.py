@@ -94,7 +94,7 @@ class Broker:
             return [
                 {"id": identity, "name": names[identity], "hostname": label,
                  "alias": self.worker_aliases.get(identity, ""), "device": device, "version": version, "formats": formats,
-                 "online": now - seen < 10, "frame": busy.get(identity),
+                 "online": identity in busy or now - seen < 20, "frame": busy.get(identity),
                  "pool": self.worker_settings.get(identity, ("", False))[0],
                  "draining": self.worker_settings.get(identity, ("", False))[1],
                  "batched": identity in self.batch_workers, "platform": self.worker_platforms.get(identity)}

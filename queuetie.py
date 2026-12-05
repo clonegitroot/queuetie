@@ -1009,7 +1009,7 @@ class Handler(BaseHTTPRequestHandler):
             source_file = params.get("source_file", [""])[0]
             source_system = params.get("source_system", [""])[0]
             local_only = params.get("local_assets", ["0"])[0] == "1"
-            platforms = params.get("asset_platforms", [""])[0].split(",")
+            platforms = [system for system in params.get("asset_platforms", [""])[0].split(",") if system]
             if source_file and (not renderer.SUPPORTS_SHARED_ASSETS or source_system not in PLATFORMS
                                 or not absolute(source_file, source_system)
                                 or any(system not in PLATFORMS for system in platforms)):
@@ -1034,7 +1034,7 @@ class Handler(BaseHTTPRequestHandler):
                     destination = translated + (os.sep if destination.endswith(("/", "\\")) else "")
                 if not Path(destination).is_absolute():
                     raise ValueError("The Blender output path must resolve to an absolute path")
-            if not name or len(name) > 160 or not 1 <= start <= end <= 999999 or end - start >= 10000:
+            if not name or len(name) > 160 or not 0 <= start <= end <= 999999 or end - start >= 10000:
                 raise ValueError("Enter a job name and a valid range of up to 10,000 frames")
             if not 0 < length <= 2 * 1024**3:
                 raise ValueError("Scene must be between 1 byte and 2 GiB")
@@ -1156,8 +1156,8 @@ class Handler(BaseHTTPRequestHandler):
             if mode not in (None, "full"):
                 raise ValueError("Unknown requeue mode")
             start, end = int(params["start"][0]), int(params["end"][0])
-            if not 1 <= start <= end <= 999999 or end - start >= 10000:
-                raise ValueError("Choose a positive frame range of up to 10,000 frames")
+            if not 0 <= start <= end <= 999999 or end - start >= 10000:
+                raise ValueError("Choose a frame range starting at 0 or later with up to 10,000 frames")
             with database() as db:
                 original = db.execute("SELECT * FROM jobs WHERE id = ?", (identifier,)).fetchone()
             if original is None:

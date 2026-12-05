@@ -99,8 +99,8 @@ class FarmTest(unittest.TestCase):
         with urlopen(Request(url, data=body, headers=headers), timeout=5) as response:
             return json.load(response)
 
-    def submit(self, name, end=4, step=1):
-        return self.request("/jobs", "submit", name=name, start=1, end=end, step=step)["id"]
+    def submit(self, name, end=4, step=1, start=1):
+        return self.request("/jobs", "submit", name=name, start=start, end=end, step=step)["id"]
 
     def job(self, identifier):
         return next(job for job in self.request("/jobs") if job["id"] == identifier)
@@ -154,9 +154,9 @@ class FarmTest(unittest.TestCase):
             self.process("lan.py", self.worker_url, "--blender", self.blender,
                          extra_env={"QUEUETIE_WORKER_KEY": self.key})
         self.until(lambda: len(self.request("/workers")["workers"]) == 2)
-        job = self.submit("distributed", end=9, step=2)
+        job = self.submit("distributed", start=0, end=8, step=2)
         self.until(lambda: self.job(job)["state"] == "Complete")
-        self.assertEqual(self.job(job)["frames"], [f"frame_{frame:04d}.png" for frame in range(1, 10, 2)])
+        self.assertEqual(self.job(job)["frames"], [f"frame_{frame:04d}.png" for frame in range(0, 9, 2)])
         log = (self.root / "queue" / job / "render.log").read_text()
         self.assertGreaterEqual(log.count("rendered by LAN worker"), 2)
         self.assertIn("local Cycles device request", log)

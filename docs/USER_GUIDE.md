@@ -20,7 +20,7 @@ The manager stores its queue in `~/Library/Application Support/queuetie/Queue` o
 
 ## Native installers
 
-Build the 0.2.5 installers using the [release guide](RELEASING.md). The Mac DMG installs through the Applications folder. The Windows setup adds Manager and Worker to the Start menu and an uninstall entry to Windows Settings. The Debian package installs Manager and Worker desktop entries on Debian-based distributions. Other Linux distributions can use the portable tarball. The native installers keep queues and pairing settings in the existing per-user data folders.
+Build the 0.2.6 installers using the [release guide](RELEASING.md). The Mac DMG installs through the Applications folder. The Windows setup adds Manager and Worker to the Start menu and an uninstall entry to Windows Settings. The Debian package installs Manager and Worker desktop entries on Debian-based distributions. Other Linux distributions can use the portable tarball. The native installers keep queues and pairing settings in the existing per-user data folders.
 
 ## Dashboard layout
 

@@ -40,9 +40,9 @@ Download the package for the machine that will host your queue. Each suite inclu
 
 | Platform | Download | Start the manager |
 | --- | --- | --- |
-| macOS | [macOS disk image](https://github.com/clonegitroot/queuetie/releases/download/v0.2.5/queuetie-macos.dmg) | Drag **queuetie.app** into Applications and open it |
-| Windows | [Windows setup](https://github.com/clonegitroot/queuetie/releases/download/v0.2.5/queuetie-windows-setup.exe) | Open **queuetie Manager** from Start |
-| Linux | [Debian/Ubuntu package](https://github.com/clonegitroot/queuetie/releases/download/v0.2.5/queuetie-linux.deb) · [Portable archive](https://github.com/clonegitroot/queuetie/releases/download/v0.2.5/queuetie-linux.tar.gz) | Open **queuetie Manager** from the app menu or run **./Start-Manager.sh** from the archive |
+| macOS | [macOS disk image](https://github.com/clonegitroot/queuetie/releases/download/v0.2.6/queuetie-macos.dmg) | Drag **queuetie.app** into Applications and open it |
+| Windows | [Windows setup](https://github.com/clonegitroot/queuetie/releases/download/v0.2.6/queuetie-windows-setup.exe) | Open **queuetie Manager** from Start |
+| Linux | [Debian/Ubuntu package](https://github.com/clonegitroot/queuetie/releases/download/v0.2.6/queuetie-linux.deb) · [Portable archive](https://github.com/clonegitroot/queuetie/releases/download/v0.2.6/queuetie-linux.tar.gz) | Open **queuetie Manager** from the app menu or run **./Start-Manager.sh** from the archive |
 
 Install Blender 4.5 or later. Open **Preferences → Get Extensions → Install from Disk**, choose **Install in Blender.zip** from the suite, and enable Blender’s **Allow Online Access**. Save a scene, then choose **Output Properties → queuetie → Test Frames**.
 
@@ -67,4 +67,4 @@ Blender is the default renderer. **Color Bars** is a bundled reference module th
 - [Studio deployment](deploy/studio/README.md) for authenticated multi-user access, worker TLS, and the optional Kubernetes recovery deployment.
 - [Build and release guide](docs/RELEASING.md) for validation, packaging, GitHub releases, and the Vibes project.
 
-[Release notes and all downloads](https://github.com/clonegitroot/queuetie/releases/tag/v0.2.5)
+[Release notes and all downloads](https://github.com/clonegitroot/queuetie/releases/tag/v0.2.6)
