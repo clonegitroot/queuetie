@@ -149,6 +149,36 @@ class FarmTest(unittest.TestCase):
         with urlopen(self.base + f"/files/{job}/frame_0001.png", timeout=5) as response:
             self.assertEqual(response.read(), first)
 
+    def test_progress_and_delete_preserve_external_outputs(self):
+        self.stop_process(self.manager)
+        self.environment.update(QUEUETIE_RENDERER_MODULE="render_modules.colorbars",
+                                QUEUETIE_DATA=str(self.root / "delivery-queue"))
+        self.blender = sys.executable
+        self.manager = self.start_manager()
+        paused = self.request("/workstation?action=pause", "workstation")
+        self.assertTrue(paused["paused"])
+        destination = self.root / "delivered" / "frame_####.png"
+        project = self.root / "bars.json"
+        project.write_text('{"width": 64, "height": 36}', encoding="utf-8")
+        submitted = subprocess.run([sys.executable, PROJECT / "submit.py", project, "--manager", self.base,
+                                    "--start", "0", "--end", "2", "--output", destination],
+                                   env=self.environment, check=True, text=True, capture_output=True, timeout=8)
+        job = submitted.stdout.strip()
+        before = self.request("/job-progress", id=job)
+        self.assertEqual(before["waiting"], [0, 1, 2])
+        self.assertEqual(before["completed"], 0)
+        self.request("/workstation?action=resume", "workstation")
+        self.until(lambda: self.job(job)["state"] == "Complete")
+        after = self.request("/job-progress", id=job)
+        self.assertEqual(after["waiting"], [])
+        self.assertEqual(after["machines"][0]["completed"], 3)
+        output = destination.parent / "frame_0000.png"
+        self.assertTrue(output.is_file())
+        self.assertTrue(self.request("/delete-job", "delete", id=job)["ok"])
+        self.assertFalse((self.root / "delivery-queue" / job).exists())
+        self.assertFalse(self.request("/jobs"))
+        self.assertTrue(output.is_file())
+
     def test_multiple_workers_and_unique_frames(self):
         for _ in range(2):
             self.process("lan.py", self.worker_url, "--blender", self.blender,

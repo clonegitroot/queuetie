@@ -24,7 +24,7 @@ progress{width:100%;height:7px;display:block;margin:7px 0 9px;accent-color:var(-
 .state{color:var(--green);font-size:.77rem;white-space:nowrap;border:1px solid #495a49;border-radius:999px;padding:2px 8px}.state[data-state="Failed"],.state[data-state="Aborted"],.error{color:var(--orange)}
 .error{overflow-wrap:anywhere;margin-top:8px}.actions{display:flex;flex-wrap:wrap;align-items:center;gap:7px;margin:9px 0 0}.actions button,.actions a{font-size:.86rem}
 .actions label,.range label{display:grid;gap:4px;font-size:.81rem;color:var(--muted)}.danger{color:#ffb5a7}
-.frames{display:flex;gap:8px;overflow:auto;margin-top:9px;padding-bottom:3px}.frames button{position:relative;flex:none;padding:0;border:0;text-align:left;background:transparent}
+.job-fold{padding:1px 8px;align-self:start}.job-fold+h3{flex:1;min-width:0}.frame-ranges{max-height:140px;overflow:auto;overflow-wrap:anywhere;margin-top:8px}.frames{display:flex;gap:8px;overflow:auto;margin-top:9px;padding-bottom:3px}.frames button{position:relative;flex:none;padding:0;border:0;text-align:left;background:transparent}
 .frames img{display:block;width:94px;height:53px;object-fit:contain;background:#111412;border-radius:6px}.frames small{display:block;margin-top:2px}
 details{margin-top:9px}summary{cursor:pointer;color:var(--muted)}.range{display:flex;gap:8px;flex-wrap:wrap;align-items:end;margin-top:8px}.range input{width:7em}
 .job-details[open]{border-top:1px solid var(--line);padding-top:8px}.job-output{display:block;overflow-wrap:anywhere;margin-top:8px}
@@ -155,6 +155,8 @@ let strictPairing = false;
 let previous = '';
 let previousWorkers = '';
 const galleryLimits = new Map();
+let collapsedJobs = new Set();
+try { collapsedJobs = new Set(JSON.parse(preference('collapsed-jobs', '[]'))); } catch {}
 
 function element(tag, value = '', className = '') {
   const node = document.createElement(tag);
@@ -569,13 +571,71 @@ function jobActivity(job) {
   };
   return panel;
 }
+function frameRanges(frames) {
+  const ranges = [];
+  let start, end;
+  for (const frame of frames) {
+    if (start === undefined) start = end = frame;
+    else if (frame === end + 1) end = frame;
+    else { ranges.push(start === end ? String(start) : start + '–' + end); start = end = frame; }
+  }
+  if (start !== undefined) ranges.push(start === end ? String(start) : start + '–' + end);
+  return ranges.join(', ');
+}
+
+function jobProgress(job) {
+  const panel = element('details');
+  const summary = element('p', '', 'muted');
+  const pending = element('details');
+  const waiting = element('div', '', 'frame-ranges');
+  pending.append(element('summary', 'Waiting frames'), waiting);
+  const machines = element('ul', '', 'worker-list');
+  panel.append(element('summary', 'Task progress'), summary, pending, machines);
+  let timer;
+  async function update() {
+    if (!panel.open || !panel.isConnected) return;
+    try {
+      const result = await request('/job-progress', null, {id:job.id});
+      if (!panel.open || !panel.isConnected) return;
+      const active = result.machines.reduce((total, worker) => total + (worker.active?.length || 0), 0);
+      summary.textContent = result.completed + ' of ' + result.total + ' complete · ' + active + ' assigned · ' + result.waiting.length + ' waiting';
+      waiting.textContent = frameRanges(result.waiting) || 'No waiting frames.';
+      machines.replaceChildren(...result.machines.map(worker => {
+        const row = element('li', worker.worker);
+        const timing = worker.average_seconds == null ? '' : ' · ' + worker.average_seconds.toFixed(1) + ' s/frame';
+        row.append(element('small', worker.completed + ' complete' + timing));
+        if (worker.active?.length) row.append(element('small', 'Assigned frames ' + frameRanges(worker.active)));
+        return row;
+      }));
+      if (!result.machines.length) machines.append(element('li', 'No worker activity yet.'));
+    } catch (error) {
+      summary.textContent = error.message;
+    } finally {
+      if (panel.open && panel.isConnected) timer = setTimeout(update, 2500);
+    }
+  }
+  panel.ontoggle = () => { clearTimeout(timer); if (panel.open) update(); };
+  return panel;
+}
+
 function jobCard(job) {
   const card = element('article');
   card.dataset.job = job.id;
   const heading = element('div', '', 'line');
   const state = element('span', job.state, 'state');
   state.dataset.state = job.state;
-  heading.append(element('h3', job.name + (job.mode === 'test' ? ' · Test frames' : '')), state);
+  const collapsed = collapsedJobs.has(job.id);
+  const fold = element('button', collapsed ? '▸' : '▾', 'job-fold');
+  fold.type = 'button';
+  fold.setAttribute('aria-expanded', String(!collapsed));
+  fold.setAttribute('aria-label', (collapsed ? 'Expand ' : 'Collapse ') + job.name);
+  fold.onclick = () => {
+    if (collapsed) collapsedJobs.delete(job.id); else collapsedJobs.add(job.id);
+    remember('collapsed-jobs', JSON.stringify([...collapsedJobs]));
+    renderJobs(true);
+    queue.querySelector('[data-job="' + job.id + '"] .job-fold')?.focus();
+  };
+  heading.append(fold, element('h3', job.name + (job.mode === 'test' ? ' · Test frames' : '')), state);
   const progress = element('progress');
   progress.max = job.total;
   progress.value = job.frames.length;
@@ -593,7 +653,9 @@ function jobCard(job) {
       catch (error) { card.append(element('p', error.message, 'error')); }
     };
   }
-  card.append(heading, element('small', job.frames.length + ' of ' + job.total + ' frames · ' + (job.mode === 'test' ? 'PNG' : job.output_format === 'OPEN_EXR' ? 'OpenEXR' : (job.output_format || 'PNG'))), progress);
+  card.append(heading);
+  if (collapsed) return card;
+  card.append(element('small', job.frames.length + ' of ' + job.total + ' frames · ' + (job.mode === 'test' ? 'PNG' : job.output_format === 'OPEN_EXR' ? 'OpenEXR' : (job.output_format || 'PNG'))), progress);
   if (job.error) card.append(element('p', job.error, 'error'));
   if (job.local_assets) card.append(element('p', 'Manager only · external files outside shared folders', 'muted'));
   if (showPreviews && job.frames.length) {
@@ -627,7 +689,7 @@ function jobCard(job) {
   const secondary = element('details', '', 'job-details');
   secondary.append(element('summary', 'Job details'));
   const advanced = element('div', '', 'actions');
-  secondary.append(advanced);
+  secondary.append(jobProgress(job), advanced);
   if (job.frames.length && job.output_folder && canOpenFolder && role !== 'viewer') {
     actions.append(actionButton('Open output folder', status, () => request('/open-output','folder',{id:job.id})));
   }
@@ -706,6 +768,14 @@ function jobCard(job) {
       advanced.append(actionButton(label, status, stop, target === 'Aborted' ? 'danger' : ''));
     }
   }
+  if (job.state !== 'Rendering') {
+    advanced.append(actionButton('Delete job', status, async () => {
+      if (!confirm('Delete this job, its uploaded scene, logs, and queue history? Files delivered to an external output folder will be kept.')) return;
+      await request('/delete-job', 'delete', {id:job.id});
+      collapsedJobs.delete(job.id);
+      remember('collapsed-jobs', JSON.stringify([...collapsedJobs]));
+    }, 'danger'));
+  }
   if (actions.children.length) card.append(actions);
   const completedTest = job.mode === 'test' && !activeStates.includes(job.state);
   const details = element('details');
@@ -716,7 +786,7 @@ function jobCard(job) {
     const wrapper = element('label', label);
     const input = element('input');
     input.type = 'number';
-    input.min = 1;
+    input.min = 0;
     input.max = 999999;
     input.required = true;
     input.value = index && completedTest ? job.end : job.start;

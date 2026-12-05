@@ -69,6 +69,17 @@ Open **queuetie** from Start. If Blender is unavailable, choose your
 the queue. The desktop window also opens the Blender extension, queue folder,
 and manager log. Closing a window that started queuetie stops that process.
 
+### Compact jobs and task progress
+
+Use the arrow beside a job title to collapse its card to the title and status.
+Open **Job details → Task progress** to see waiting frame ranges, assigned
+frames, completed counts per machine, and average frame times as they arrive.
+
+Choose **Delete job** under **Job details** to remove a job from the queue.
+Pause or abort a rendering job and let current work stop first. Deleting a
+job permanently removes its uploaded scene, internal copies, logs, and queue
+history. Files delivered to an external output folder stay in place.
+
 ## Shared Blender assets
 
 In the dashboard, open **Settings → Shared asset folders → Add shared folder**. Each mapping describes the same physical folder as seen by Blender on each platform. Mount the share before starting the manager or worker. Use **Browse folders** to choose the folder on this computer and **Check this folder** to confirm queuetie can open it. Enter the equivalent path for each other operating system. Checks on this computer cover its own mount. Workers check their mapped paths when they render.

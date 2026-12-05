@@ -54,7 +54,7 @@ The Mac package is ad hoc signed and the Windows installer is unsigned. [Install
 - **Review** gives completed test and production frames a place to wait for approval.
 - **Done and Needs Attention** distinguish accepted work from paused, failed, and aborted jobs.
 
-Open a job to view frames, render logs, and activity. Use the Workers panel to pair machines, manage pools, and check performance. Open **Settings → Shared asset folders** to browse the local mount and map it to its equivalent paths on other computers. The same browser dashboard runs on all three platforms.
+Collapse a job to its title and status, or open **Job details → Task progress** to see waiting frames, work assigned to each machine, and completed frames. Delete queue records from **Job details** while keeping files already delivered to an external output folder. Use the Workers panel to pair machines, manage pools, and check performance. Open **Settings → Shared asset folders** to browse the local mount and map it to its equivalent paths on other computers. The same browser dashboard runs on all three platforms.
 
 ## Render modules
 

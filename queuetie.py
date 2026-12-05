@@ -592,6 +592,7 @@ def render_loop(blender, cycles_device, pairing, version, shutdown, workstation)
                 job = dict(candidate)
                 job["_allow_local"] = allow_local
                 db.execute("UPDATE jobs SET state = 'Rendering', error = '' WHERE id = ?", (job["id"],))
+                pairing.active_job = job["id"]
                 break
         if not job:
             shutdown.wait(.5)
@@ -648,6 +649,7 @@ def render_loop(blender, cycles_device, pairing, version, shutdown, workstation)
                                  (job["id"],)).rowcount
             if not updated:
                 db.execute("UPDATE jobs SET state = ?, error = ? WHERE id = ? AND state = 'Rendering'", (state, error, job["id"]))
+            pairing.active_job = None
 
 
 
@@ -712,6 +714,7 @@ class Pairing:
             self.tls.load_cert_chain(cert, key)
         self.key_file = ROOT / "worker-key"
         self.broker = Broker()
+        self.active_job = None
         self.listener = None
         self.lock = threading.Lock()
 
@@ -783,6 +786,78 @@ def studio_destination(root, job_id, submitted_path):
     if filename in ("", ".", ".."):
         raise ValueError("Invalid output filename")
     return str(folder / filename)
+
+
+def job_progress(identifier, pairing):
+    with database() as db:
+        job = db.execute("SELECT * FROM jobs WHERE id = ?", (identifier,)).fetchone()
+        if job is None:
+            return None
+        measured = db.execute("""SELECT worker, COUNT(*) AS completed, AVG(seconds) AS average_seconds
+                                 FROM frame_measurements WHERE job_id = ? GROUP BY worker ORDER BY worker""",
+                              (identifier,)).fetchall()
+        local = db.execute("SELECT frames FROM attempts WHERE job_id = ? AND state = 'Running' AND executor = 'Manager'",
+                           (identifier,)).fetchall()
+    completed = {int(name[6:-4]) for name in frame_files(ROOT / identifier)}
+    active = {}
+    if job["state"] == "Rendering":
+        for row in local:
+            active.setdefault("Manager", set()).update(json.loads(row["frames"]))
+        with pairing.broker.lock:
+            for task, _ in pairing.broker.assignments.values():
+                if (task.scene.parent.name == identifier and task.worker and not task.done
+                        and not task.failed and task.expires > monotonic()):
+                    active.setdefault(task.worker_name, set()).update(task.batch or (task.frame,))
+    assigned = set().union(*active.values()) if active else set()
+    machines = {row["worker"]: dict(row) for row in measured}
+    for name, frames in active.items():
+        machine = machines.setdefault(name, {"worker": name, "completed": 0, "average_seconds": None})
+        machine["active"] = sorted(frames - completed)
+    planned = job_frames(job)
+    return {"total": len(planned), "completed": len(completed),
+            "waiting": [frame for frame in planned if frame not in completed and frame not in assigned],
+            "machines": list(machines.values())}
+
+
+def delete_job(identifier, pairing):
+    if not re.fullmatch(r"[a-f0-9]{32}", identifier):
+        return 404, {"error": "Job not found"}
+    folder = ROOT / identifier
+    retired = ROOT / ".deleted-jobs" / identifier
+    moved = False
+    try:
+        with database() as db:
+            db.execute("BEGIN IMMEDIATE")
+            row = db.execute("SELECT state FROM jobs WHERE id = ?", (identifier,)).fetchone()
+            if row is None:
+                return 404, {"error": "Job not found"}
+            if row["state"] == "Rendering" or pairing.active_job == identifier:
+                return 409, {"error": "Pause or abort the job and wait for its current work to stop before deleting."}
+            if folder.exists():
+                retired.parent.mkdir(exist_ok=True)
+                folder.replace(retired)
+                moved = True
+            for table, field in (("jobs", "id"), ("attempts", "job_id"), ("activity", "job_id"), ("frame_measurements", "job_id")):
+                db.execute(f"DELETE FROM {table} WHERE {field} = ?", (identifier,))
+    except (OSError, sqlite3.Error):
+        if moved:
+            retired.replace(folder)
+        raise
+    if moved:
+        shutil.rmtree(retired, ignore_errors=True)
+    return 200, {"ok": True}
+
+
+def recover_deleted_jobs():
+    with database() as db:
+        for folder in (ROOT / ".deleted-jobs").glob("*"):
+            if not re.fullmatch(r"[a-f0-9]{32}", folder.name):
+                continue
+            if db.execute("SELECT 1 FROM jobs WHERE id = ?", (folder.name,)).fetchone():
+                if not (ROOT / folder.name).exists():
+                    folder.replace(ROOT / folder.name)
+            else:
+                shutil.rmtree(folder, ignore_errors=True)
 
 
 def job_output_folder(job):
@@ -936,8 +1011,8 @@ class Handler(BaseHTTPRequestHandler):
     def forward_team_queue(self, url):
         if self.team_client() or self.server.gateway_key:
             return False
-        reads = {"/jobs", "/workers", "/asset-mappings", "/render-settings", "/attempts", "/activity", "/profiles"}
-        writes = {"/jobs", "/queue-action", "/requeue", "/stop", "/worker-settings", "/revoke-worker",
+        reads = {"/jobs", "/workers", "/asset-mappings", "/render-settings", "/attempts", "/activity", "/profiles", "/job-progress"}
+        writes = {"/delete-job", "/jobs", "/queue-action", "/requeue", "/stop", "/worker-settings", "/revoke-worker",
                   "/render-settings", "/scratch", "/asset-mappings"}
         allowed = (url.path in reads or url.path.startswith(("/files/", "/thumbs/"))) if self.command == "GET" else url.path in writes
         queue = self.server.workstation.queue() if allowed else None
@@ -1025,6 +1100,11 @@ class Handler(BaseHTTPRequestHandler):
                 settings = dict(db.execute("SELECT batch_size, scratch_days FROM render_settings WHERE id = 1").fetchone())
                 settings["reclaimable_bytes"] = tidy_scratch(db, settings["scratch_days"])
             self.respond(200, settings)
+            return
+        if path == "/job-progress":
+            identifier = parse_qs(url.query).get("id", [""])[0]
+            progress = job_progress(identifier, self.server.pairing)
+            self.respond(200 if progress is not None else 404, progress or {"error": "Job not found"})
             return
         if path == "/attempts":
             identifier = parse_qs(urlsplit(self.path).query).get("id", [""])[0]
@@ -1201,6 +1281,16 @@ class Handler(BaseHTTPRequestHandler):
         admin_routes = {"/pair-worker", "/worker-settings", "/render-settings", "/scratch", "/revoke-worker", "/asset-mappings"}
         if url.path in admin_routes and user[1] != "admin":
             self.respond(403, {"error": "This action requires an administrator"})
+            return
+        if url.path == "/delete-job" and self.headers.get("X-Queuetie-Action") == "delete":
+            identifier = parse_qs(url.query).get("id", [""])[0]
+            try:
+                status, result = delete_job(identifier, self.server.pairing)
+            except (OSError, sqlite3.Error):
+                status, result = 500, {"error": "Could not delete the job. See the manager log."}
+                import traceback
+                traceback.print_exc()
+            self.respond(status, result)
             return
         if url.path == "/open-output" and self.headers.get("X-Queuetie-Action") == "folder":
             identifier = parse_qs(url.query).get("id", [""])[0]
@@ -1646,6 +1736,7 @@ def serve_manager(options, blender, cycles_device, on_ready):
                 db.execute(f"ALTER TABLE jobs ADD COLUMN {name} {declaration}")
         db.execute("""UPDATE jobs SET state = 'Queued', worker_target = COALESCE(next_worker, worker_target),
                       next_worker = NULL WHERE state = 'Rendering'""")
+    recover_deleted_jobs()
     recover_outputs()
     for preview in (ROOT / "preview-cache").glob("preview-*"):
         if preview.is_dir() and not preview.is_symlink():

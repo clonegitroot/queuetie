@@ -88,7 +88,8 @@ jobs:
           $icon = Join-Path $desktop 'queuetie.ico'
           python packaging/windows/make-icon.py docs/app-icon.png $icon
           $compiler = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
-          & $compiler /nologo /target:winexe /optimize+ "/out:$app" "/win32icon:$icon" /reference:System.Windows.Forms.dll /reference:System.Drawing.dll packaging/windows/Workstation.cs
+          $source = (Resolve-Path packaging/windows/Workstation.cs).Path
+          & $compiler /nologo /target:winexe /optimize+ "/out:$app" "/win32icon:$icon" /reference:System.Windows.Forms.dll /reference:System.Drawing.dll $source
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $preview = Join-Path $desktop 'windows-preview.png'
           $process = Start-Process $app -ArgumentList ('--preview "' + $preview + '"') -Wait -PassThru
