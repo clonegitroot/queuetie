@@ -1,7 +1,9 @@
 """Bundled Blender renderer. Entry points are shared by the manager and workers."""
+from functools import lru_cache
 import json
 import platform
 import subprocess
+import threading
 from asset_paths import blender_args
 
 MODULE_ID = "blender"
@@ -11,8 +13,9 @@ PROJECT_FILENAME = "scene.blend"
 DEFAULT_EXECUTABLE = "blender"
 SUPPORTS_SHARED_ASSETS = True
 
-DEVICES = ("METAL", "CPU", "CUDA", "OPTIX", "HIP", "ONEAPI", "SCENE")
+DEVICES = ("METAL", "CPU", "CUDA", "OPTIX", "HIP", "ONEAPI", "SCENE", "AUTO")
 FORMATS = {"PNG": (".png", b"\x89PNG\r\n\x1a\n"), "OPEN_EXR": (".exr", b"v/1\x01")}
+DEVICE_PROBE_LOCK = threading.Lock()
 
 
 def valid_frame(file, output_format):
@@ -22,7 +25,44 @@ def valid_frame(file, output_format):
 
 
 def default_device():
-    return "METAL" if platform.system() == "Darwin" and platform.machine() == "arm64" else "SCENE"
+    system = platform.system()
+    if system == "Windows":
+        return "AUTO"
+    return "METAL" if system == "Darwin" and platform.machine() == "arm64" else "SCENE"
+
+
+def has_compute_device(blender, backend):
+    # Isolate each driver query so a hung or crashing backend can be skipped.
+    expression = (
+        "import _cycles; "
+        f"print('QUEUETIE_GPU=' + str(any(device[1] == {backend!r} "
+        f"for device in _cycles.available_devices({backend!r}))), flush=True)"
+    )
+    try:
+        result = subprocess.run(
+            [blender, "--background", "--factory-startup", "--disable-autoexec",
+             "--python-exit-code", "1", "--python-expr", expression],
+            capture_output=True, text=True, errors="replace", timeout=8, check=True,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return "QUEUETIE_GPU=True" in result.stdout.splitlines()
+
+
+@lru_cache(maxsize=8)
+def automatic_device(blender, system):
+    candidates = ("METAL",) if system == "Darwin" else ("OPTIX", "CUDA", "HIP", "ONEAPI")
+    return next((backend for backend in candidates if has_compute_device(blender, backend)), "CPU")
+
+
+def resolve_device(blender, requested):
+    if requested != "AUTO":
+        return requested
+    with DEVICE_PROBE_LOCK:
+        device = automatic_device(blender, platform.system())
+    message = "no compatible GPU found; using CPU" if device == "CPU" else f"using {device} GPU"
+    print(f"queuetie · Cycles Auto: {message}", flush=True)
+    return device
 
 
 def render_args(blender, scene, output, frame, mode, device, before=(), output_format="PNG", assets=None):
@@ -48,6 +88,7 @@ def executable_version(blender):
 
 LOCAL_BATCH_SCRIPT = """
 import bpy
+from functools import lru_cache
 import json
 from pathlib import Path
 from time import monotonic

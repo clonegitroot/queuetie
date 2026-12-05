@@ -19,6 +19,7 @@ jobs:
           python-version: '3.12'
       - run: python -m compileall -q queuetie.py lan.py render_modules addon packaging
       - run: python tests/test_asset_paths.py -v
+      - run: python tests/test_render_devices.py -v
       - run: python tests/test_thumbnails.py -v
       - run: python tests/test_farm.py -v
 

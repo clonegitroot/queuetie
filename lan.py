@@ -21,7 +21,7 @@ from urllib.request import HTTPRedirectHandler, Request, build_opener
 from uuid import uuid4
 
 
-from render_modules import renderer
+from render_modules import renderer, resolve_device
 from asset_paths import platform_name
 
 DEVICES, FORMATS = renderer.DEVICES, renderer.FORMATS
@@ -96,7 +96,7 @@ class Broker:
             names = self.display_names()
             return [
                 {"id": identity, "name": names[identity], "hostname": label,
-                 "alias": self.worker_aliases.get(identity, ""), "device": device, "version": version, "formats": formats,
+                 "alias": self.worker_aliases.get(identity, ""), "device": device or "SCENE", "version": version, "formats": formats,
                  "online": identity in busy or now - seen < 20, "frame": busy.get(identity),
                  "pool": self.worker_settings.get(identity, ("", False))[0],
                  "draining": self.worker_settings.get(identity, ("", False))[1],
@@ -360,6 +360,9 @@ def pairing_details(value):
 def worker_loop(url, secret, blender, device, version="", identity=None, shutdown=None, on_contact=None, can_claim=None):
     identity = identity or uuid4().hex
     shutdown = shutdown or threading.Event()
+    device = resolve_device(blender, device)
+    if shutdown.is_set():
+        return
     metadata = json.dumps({"name": (os.environ.get("COMPUTERNAME") or socket.gethostname()), "device": device, "version": version, "formats": list(FORMATS), "batch": True, "renderer": renderer.MODULE_ID, "platform": platform_name()})
     def connect(path, data=None, length=None, seconds=None):
         headers = {"Authorization": f"Bearer {secret}", "X-Queuetie-Worker": identity,

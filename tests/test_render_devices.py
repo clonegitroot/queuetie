@@ -1,0 +1,48 @@
+"""Regression checks for Blender device selection on a worker."""
+from pathlib import Path
+import subprocess
+import sys
+import unittest
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from render_modules import blender
+
+
+class RenderDeviceTest(unittest.TestCase):
+    def setUp(self):
+        blender.automatic_device.cache_clear()
+        self.addCleanup(blender.automatic_device.cache_clear)
+
+    def test_windows_defaults_to_auto(self):
+        with patch.object(blender.platform, "system", return_value="Windows"):
+            self.assertEqual(blender.default_device(), "AUTO")
+
+    def test_auto_tries_optix_then_cuda_and_caches_detection(self):
+        with patch.object(blender, "has_compute_device", side_effect=[False, True]) as probe:
+            self.assertEqual(blender.automatic_device("Blender", "Windows"), "CUDA")
+            self.assertEqual(blender.automatic_device("Blender", "Windows"), "CUDA")
+        self.assertEqual([call.args[1] for call in probe.call_args_list], ["OPTIX", "CUDA"])
+
+    def test_auto_can_pick_amd_or_intel_and_falls_back_to_cpu(self):
+        for preferred in ("HIP", "ONEAPI", "CPU"):
+            with self.subTest(preferred=preferred):
+                blender.automatic_device.cache_clear()
+                with patch.object(blender, "has_compute_device", side_effect=lambda _, backend: backend == preferred):
+                    self.assertEqual(blender.automatic_device("Blender", "Windows"), preferred)
+
+    def test_unavailable_or_broken_backend_does_not_count_as_gpu(self):
+        with patch.object(blender.subprocess, "run", side_effect=subprocess.TimeoutExpired("blender", 8)):
+            self.assertFalse(blender.has_compute_device("Blender", "OPTIX"))
+        with patch.object(blender.subprocess, "run", return_value=subprocess.CompletedProcess([], 0, "QUEUETIE_GPU=False")):
+            self.assertFalse(blender.has_compute_device("Blender", "CUDA"))
+
+    def test_explicit_cpu_and_scene_setting_skip_detection(self):
+        with patch.object(blender, "automatic_device") as probe:
+            self.assertEqual(blender.resolve_device("Blender", "CPU"), "CPU")
+            self.assertEqual(blender.resolve_device("Blender", "SCENE"), "SCENE")
+        probe.assert_not_called()
+
+
+if __name__ == "__main__":
+    unittest.main()

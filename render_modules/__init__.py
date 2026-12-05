@@ -19,3 +19,8 @@ if not isinstance(filename, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]
     raise RuntimeError(f"Invalid project filename in renderer module: {name}")
 if renderer.FORMATS.get("PNG", (None,))[0] != ".png":
     raise RuntimeError(f"Renderer modules must support PNG previews: {name}")
+
+
+def resolve_device(executable, requested):
+    resolve = getattr(renderer, "resolve_device", None)
+    return resolve(executable, requested) if resolve is not None else requested

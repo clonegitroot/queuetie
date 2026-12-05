@@ -32,7 +32,7 @@ from lan import Broker, RenderHTTPServer, open_endpoint, pairing_details, serve_
 from asset_paths import PLATFORMS, absolute, mapped_path, platform_name, validate_mappings
 from thumbnails import image_bytes
 from updates import VERSION, check_update
-from render_modules import renderer
+from render_modules import renderer, resolve_device
 
 DEVICES, FORMATS = renderer.DEVICES, renderer.FORMATS
 default_device, executable_version = renderer.default_device, renderer.executable_version
@@ -556,6 +556,7 @@ class Workstation:
 
 
 def render_loop(blender, cycles_device, pairing, version, shutdown, workstation):
+    cycles_device = resolve_device(blender, cycles_device)
     next_cleanup = 0
     while not shutdown.is_set():
         if monotonic() >= next_cleanup:

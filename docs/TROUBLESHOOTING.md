@@ -23,3 +23,13 @@ Verify that the new manager uses the same queue folder. Use **Choose Queue Folde
 ## Check for updates cannot see a release
 
 The checker reads stable releases. Validation previews are listed on GitHub Releases. Private downloads require repository access. Use an existing GitHub CLI login, a read-only token supplied through `QUEUETIE_UPDATE_TOKEN`, or open GitHub Releases in a signed-in browser.
+
+
+## Windows renders on the CPU
+
+Auto mode asks Blender which GPU backends are available on the Windows
+machine. In the Workers tab or manager log, look for OptiX or CUDA on NVIDIA,
+HIP on AMD, or oneAPI on Intel. If the log reports no compatible GPU, check
+that Blender detects the card in **Preferences → System → Cycles Render
+Devices** on that computer. Explicit choices such as `CPU` and `SCENE`
+can be set with `QUEUETIE_CYCLES_DEVICE` before starting queuetie.
