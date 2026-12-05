@@ -614,7 +614,6 @@ function jobProgress(job) {
       waiting.textContent = frameRanges(result.waiting) || 'No waiting frames.';
       const tasks = result.tasks || [];
       taskPanel.hidden = !tasks.length;
-      taskSummary.textContent = tasks.length + ' frame tasks';
       const limit = taskListLimits.get(job.id) || 100;
       moreTasks.hidden = tasks.length <= limit;
       taskList.replaceChildren(...tasks.slice(0, limit).map(task => {

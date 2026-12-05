@@ -433,6 +433,8 @@ def worker_loop(url, secret, blender, device, version="", identity=None, shutdow
                             raise ValueError("Incomplete scene download")
                     cached = task["scene"]
                 if task.get("frames"):
+                    frames = task["frames"]
+                    print(f"Rendering task {frames[0]}–{frames[-1]} ({len(frames)} frames)", flush=True)
                     with tempfile.TemporaryDirectory(prefix="batch-", dir=folder) as directory:
                         work = Path(directory)
                         command = batch_args(blender, scene, work, task["frames"], output_format, device,
