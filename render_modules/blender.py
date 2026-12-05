@@ -178,6 +178,15 @@ def destination_args(destination, output_format, frame, record):
     return ["--python-exit-code", "1", "--python-expr", expression]
 
 
+def task_destination_args(destination, output_format, frames, record):
+    expression = (
+        "import bpy, json; from pathlib import Path; r = bpy.context.scene.render; "
+        f"r.filepath = {destination!r}; r.image_settings.file_format = {output_format!r}; r.use_file_extension = True; "
+        f"Path({str(record)!r}).write_text(json.dumps({{f: r.frame_path(frame=f) for f in {frames!r}}}), encoding='utf-8')"
+    )
+    return ["--python-exit-code", "1", "--python-expr", expression]
+
+
 def inspection_command(executable, project, arguments):
     return [executable, "--background", "--factory-startup", "--disable-autoexec", str(project), *arguments]
 

@@ -76,7 +76,7 @@ dialog::backdrop{background:#000c}dialog img{max-width:100%;max-height:76vh;disp
 <p id="team-status" role="status"></p><input id="team-link" aria-label="Team invite link" readonly hidden>
 <button type="button" id="team-stop">Disconnect all teammates</button>
 </details>
-<details class="settings-card"><summary>Render settings</summary><div id="default-batch"></div><p><small>Default for new jobs. Multi-worker jobs may use smaller batches.</small></p></details>
+<details class="settings-card"><summary>Render settings</summary><div id="default-batch"></div><p><small>Default for new jobs. Each task loads the Blender scene once.</small></p></details>
 <details class="settings-card" id="shared-folders"><summary>Shared asset folders</summary>
 <p>Set one mapping for each shared folder. Start with the folder on this computer, then add where that same folder appears on your other machines.</p>
 <div id="asset-mappings"></div><div class="actions"><button type="button" id="add-asset">Add shared folder</button>
@@ -155,6 +155,7 @@ let strictPairing = false;
 let previous = '';
 let previousWorkers = '';
 const galleryLimits = new Map();
+const taskListLimits = new Map();
 let collapsedJobs = new Set();
 try { collapsedJobs = new Set(JSON.parse(preference('collapsed-jobs', '[]'))); } catch {}
 
@@ -307,7 +308,7 @@ function batchControl(label, value, save) {
 }
 
 request('/render-settings').then(settings => {
-  document.querySelector('#default-batch').append(batchControl('Frames per batch', settings.batch_size,
+  document.querySelector('#default-batch').append(batchControl('Frames per task', settings.batch_size,
     value => request('/render-settings', 'settings', {value})));
 }).catch(error => {
   document.querySelector('#default-batch').textContent = error.message;
@@ -594,7 +595,14 @@ function jobProgress(job) {
   const waiting = element('div', '', 'frame-ranges');
   pending.append(element('summary', 'Waiting frames'), waiting);
   const machines = element('ul', '', 'worker-list');
-  panel.append(element('summary', 'Task progress'), summary, pending, machines);
+  const taskPanel = element('details');
+  const taskSummary = element('summary', 'Frame tasks');
+  const taskList = element('ul', '', 'worker-list frame-ranges');
+  const moreTasks = element('button', 'Show more tasks');
+  moreTasks.type = 'button';
+  taskPanel.append(taskSummary, taskList, moreTasks);
+  taskPanel.hidden = true;
+  panel.append(element('summary', 'Task progress'), summary, taskPanel, pending, machines);
   let timer;
   async function update() {
     if (!panel.open || !panel.isConnected) return;
@@ -604,6 +612,18 @@ function jobProgress(job) {
       const active = result.machines.reduce((total, worker) => total + (worker.active?.length || 0), 0);
       summary.textContent = result.completed + ' of ' + result.total + ' complete · ' + active + ' assigned · ' + result.waiting.length + ' waiting';
       waiting.textContent = frameRanges(result.waiting) || 'No waiting frames.';
+      const tasks = result.tasks || [];
+      taskPanel.hidden = !tasks.length;
+      taskSummary.textContent = tasks.length + ' frame tasks';
+      const limit = taskListLimits.get(job.id) || 100;
+      moreTasks.hidden = tasks.length <= limit;
+      taskList.replaceChildren(...tasks.slice(0, limit).map(task => {
+        const frames = task.start === task.end ? String(task.start) : task.start + '–' + task.end;
+        const row = element('li', 'Frames ' + frames);
+        const state = task.workers.length ? task.workers.join(', ') : task.completed === task.total ? 'Complete' : 'Waiting';
+        row.append(element('small', task.completed + ' of ' + task.total + ' complete · ' + state));
+        return row;
+      }));
       machines.replaceChildren(...result.machines.map(worker => {
         const row = element('li', worker.worker);
         const timing = worker.average_seconds == null ? '' : ' · ' + worker.average_seconds.toFixed(1) + ' s/frame';
@@ -618,6 +638,11 @@ function jobProgress(job) {
       if (panel.open && panel.isConnected) timer = setTimeout(update, 2500);
     }
   }
+  moreTasks.onclick = () => {
+    taskListLimits.set(job.id, (taskListLimits.get(job.id) || 100) + 100);
+    clearTimeout(timer);
+    update();
+  };
   panel.ontoggle = () => { clearTimeout(timer); if (panel.open) update(); };
   return panel;
 }
@@ -815,10 +840,10 @@ function jobCard(job) {
   };
   if (['Queued', 'Paused', 'Failed'].includes(job.state)) {
     const batch = element('details');
-    batch.append(element('summary', 'Frames per batch'),
-      batchControl('Frames per batch', job.batch_size, value => change('batch', value)));
+    batch.append(element('summary', 'Frames per task'),
+      batchControl('Frames per task', job.batch_size, value => change('batch', value)));
     const suggestion = job.recommended_batch;
-    batch.append(element('small', suggestion == null ? 'Learning from completed frames.' : 'Suggested batch: ' + suggestion));
+    batch.append(element('small', suggestion == null ? 'Learning from completed frames.' : 'Suggested frames per task: ' + suggestion));
     if (suggestion != null) {
       batch.append(actionButton('Use suggestion', status, () => change('batch', suggestion)));
     }

@@ -161,6 +161,34 @@ class FarmTest(unittest.TestCase):
         with urlopen(self.base + f"/files/{job}/frame_0001.png", timeout=5) as response:
             self.assertEqual(response.read(), first)
 
+    def test_distributed_job_keeps_fixed_task_sizes_on_manager_and_worker(self):
+        self.stop_process(self.manager)
+        self.environment.update(QUEUETIE_RENDERER_MODULE="render_modules.colorbars",
+                                QUEUETIE_DATA=str(self.root / "fixed-tasks"))
+        self.blender = sys.executable
+        self.manager = self.start_manager()
+        self.process("lan.py", self.worker_url, "--renderer-executable", sys.executable,
+                     extra_env={"QUEUETIE_WORKER_KEY": self.key})
+        self.until(lambda: self.request("/workers")["lan_online"])
+        self.request("/render-settings", "settings", value=20)
+        scene = self.root / "fixed.json"
+        scene.write_text('{"width": 16, "height": 16}', encoding="utf-8")
+        submitted = subprocess.run([sys.executable, PROJECT / "submit.py", scene, "--manager", self.base,
+                                    "--start", "0", "--end", "42"], env=self.environment,
+                                   check=True, text=True, capture_output=True, timeout=8)
+        job = submitted.stdout.strip()
+        self.until(lambda: self.job(job)["state"] == "Complete", timeout=22)
+        progress = self.request("/job-progress", id=job)
+        self.assertEqual([(task["start"], task["end"], task["completed"]) for task in progress["tasks"]],
+                         [(0, 19, 20), (20, 39, 20), (40, 42, 3)])
+        attempts = self.request("/attempts", id=job)
+        packages = [json.loads(row["frames"]) for row in attempts if len(json.loads(row["frames"])) > 1]
+        self.assertEqual(sorted(packages), [list(range(20)), list(range(20, 40)), list(range(40, 43))])
+        local_batches = [row for row in attempts if row["executor"] == "Manager"]
+        self.assertTrue(local_batches)
+        self.assertTrue(all(len(json.loads(row["frames"])) > 1 for row in local_batches))
+        self.assertEqual(len(progress["machines"]), 2)
+
     def test_progress_and_delete_preserve_external_outputs(self):
         self.stop_process(self.manager)
         self.environment.update(QUEUETIE_RENDERER_MODULE="render_modules.colorbars",
