@@ -1,0 +1,222 @@
+"""Integration checks with a synthetic Blender executable and a disposable queue."""
+import json
+import os
+from pathlib import Path
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+from urllib.error import HTTPError
+from urllib.parse import urlencode
+from urllib.request import Request, urlopen
+
+PROJECT = Path(__file__).resolve().parents[1]
+FAKE_BLENDER = r"""
+import pathlib
+import struct
+import sys
+import time
+import zlib
+
+args = sys.argv
+if "--version" in args:
+    print("Blender 5.2.3")
+    sys.exit(0)
+
+values = lambda option: args[args.index(option) + 1]
+frame = int(values("--render-frame"))
+path = pathlib.Path(values("--render-output").replace("####", f"{frame:04d}") + ".png")
+time.sleep(0.65)
+def chunk(kind, data):
+    payload = kind + data
+    return struct.pack(">I", len(data)) + payload + struct.pack(">I", zlib.crc32(payload))
+image = b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", 1, 1, 8, 2, 0, 0, 0))
+image += chunk(b"IDAT", zlib.compress(b"\x00\x82\x92\xa2")) + chunk(b"IEND", b"")
+path.write_bytes(image)
+"""
+
+
+class FarmTest(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name)
+        blender = self.root / "blender"
+        blender.write_text(f"#!{sys.executable}\n" + FAKE_BLENDER, encoding="utf-8")
+        blender.chmod(0o755)
+        self.blender = str(blender)
+        self.environment = {**os.environ, "QUEUETIE_DATA": str(self.root / "queue")}
+        self.log = (self.root / "test.log").open("w+", encoding="utf-8")
+        self.addCleanup(self.log.close)
+        self.manager = self.start_manager()
+
+    def start_manager(self):
+        manager = self.process("queuetie.py", "--blender", self.blender, "--port", "0",
+                               "--worker-bind", "127.0.0.1", "--worker-port", "0")
+        line = manager.stdout.readline().strip()
+        if not line:
+            self.log.seek(0)
+            self.fail(self.log.read()[-4000:])
+        self.base = line.split()[-1]
+        link = self.request("/pair-worker", "pair")["link"]
+        self.worker_url, self.key = link.split("/#", 1)
+        return manager
+
+    def process(self, script, *args, extra_env=None):
+        process = subprocess.Popen(
+            [sys.executable, PROJECT / script, *args],
+            stdout=subprocess.PIPE if script == "queuetie.py" else self.log,
+            stderr=self.log, env={**self.environment, **(extra_env or {})}, text=True,
+        )
+        self.addCleanup(self.stop_process, process)
+        return process
+
+    @staticmethod
+    def stop_process(process):
+        if process.poll() is None:
+            process.send_signal(signal.SIGINT)
+            try:
+                process.wait(timeout=8)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait()
+        if process.stdout:
+            process.stdout.close()
+
+    def request(self, path, command=None, **params):
+        headers = {"X-Queuetie-Action": command} if command else {}
+        body = b"" if command else None
+        if command == "submit":
+            headers = {"Content-Type": "application/octet-stream"}
+            body = b"disposable test scene"
+        url = self.base + path + ("?" + urlencode(params) if params else "")
+        with urlopen(Request(url, data=body, headers=headers), timeout=5) as response:
+            return json.load(response)
+
+    def submit(self, name, end=4, step=1):
+        return self.request("/jobs", "submit", name=name, start=1, end=end, step=step)["id"]
+
+    def job(self, identifier):
+        return next(job for job in self.request("/jobs") if job["id"] == identifier)
+
+    def until(self, condition, timeout=12):
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            value = condition()
+            if value:
+                return value
+            time.sleep(.15)
+        self.log.seek(0)
+        self.fail(self.log.read()[-4000:])
+
+    def test_multiple_workers_and_unique_frames(self):
+        for _ in range(2):
+            self.process("lan.py", self.worker_url, "--blender", self.blender,
+                         extra_env={"QUEUETIE_WORKER_KEY": self.key})
+        self.until(lambda: len(self.request("/workers")["workers"]) == 2)
+        job = self.submit("distributed", end=9, step=2)
+        self.until(lambda: self.job(job)["state"] == "Complete")
+        self.assertEqual(self.job(job)["frames"], [f"frame_{frame:04d}.png" for frame in range(1, 10, 2)])
+        log = (self.root / "queue" / job / "render.log").read_text()
+        self.assertGreaterEqual(log.count("rendered by LAN worker"), 2)
+        self.assertIn("local Cycles device request", log)
+
+    def test_disconnected_worker_falls_back_to_manager(self):
+        class WorkerClient:
+            def claim(client):
+                request = Request(self.worker_url + "/claim", headers={"Authorization": "Bearer " + self.key})
+                with urlopen(request, timeout=5) as response:
+                    return json.load(response) if response.status == 200 else None
+
+        worker = WorkerClient()
+        self.assertIsNone(worker.claim())
+        job = self.submit("recover", end=2)
+        assignment = self.until(worker.claim)
+        self.until(lambda: self.job(job)["state"] == "Complete", timeout=28)
+        self.assertEqual(len(self.job(job)["frames"]), 2)
+        late_result = Request(self.worker_url + "/frame/" + assignment["token"], data=b"late",
+                              headers={"Authorization": "Bearer " + self.key})
+        with self.assertRaises(HTTPError) as rejected:
+            urlopen(late_result, timeout=5)
+        self.assertEqual(rejected.exception.code, 410)
+        rejected.exception.close()
+
+    def test_reassign_preserves_published_frames(self):
+        for _ in range(2):
+            self.process("lan.py", self.worker_url, "--blender", self.blender,
+                         extra_env={"QUEUETIE_WORKER_KEY": self.key})
+        self.until(lambda: len(self.request("/workers")["workers"]) == 2)
+        worker = self.request("/workers")["workers"][0]["id"]
+        job = self.submit("reassign", end=10)
+        before = self.until(lambda: self.job(job)["frames"])
+        self.request("/queue-action", "queue", id=job, action="assign", value=worker)
+        self.until(lambda: self.job(job)["state"] == "Complete", timeout=25)
+        result = self.job(job)
+        self.assertEqual(result["worker_target"], worker)
+        self.assertTrue(set(before).issubset(result["frames"]))
+        self.assertEqual(len(result["frames"]), 10)
+
+    def test_manager_restart_and_scratch_retention(self):
+        job = self.submit("restart", end=6)
+        self.until(lambda: self.job(job)["frames"])
+        folder = self.root / "queue" / job
+        frame = folder / self.job(job)["frames"][0]
+        before = frame.stat().st_mtime_ns
+        duplicate = self.process("queuetie.py", "--blender", self.blender, "--port", "0")
+        self.assertEqual(duplicate.wait(timeout=5), 1)
+        self.manager.kill()
+        self.manager.wait()
+        self.manager = self.start_manager()
+        self.until(lambda: self.job(job)["state"] == "Complete")
+        self.assertEqual(frame.stat().st_mtime_ns, before)
+        work = folder / "work-old"
+        work.mkdir()
+        scratch = work / "stale.bin"
+        scratch.write_bytes(b"scratch")
+        old = time.time() - 3 * 86400
+        os.utime(scratch, (old, old))
+        os.utime(work, (old, old))
+        self.assertEqual(self.request("/scratch", "scratch", days=1, clean=1)["bytes"], 7)
+        self.assertFalse(scratch.exists())
+        self.assertTrue(frame.exists())
+        self.assertTrue(self.request("/profiles"))
+        self.assertIsNotNone(self.job(job)["recommended_batch"])
+
+    def test_deferred_reassignment_finishes_current_frame(self):
+        worker = self.process("lan.py", self.worker_url, "--blender", self.blender,
+                              extra_env={"QUEUETIE_WORKER_KEY": self.key})
+        worker_id = self.until(lambda: next((row["id"] for row in self.request("/workers")["workers"]), None))
+        self.request("/worker-settings", "worker", id=worker_id, pool="Fast", drain=0)
+        job = self.submit("deferred", end=5)
+        self.until(lambda: self.job(job)["state"] == "Rendering")
+        self.request("/queue-action", "queue", id=job, action="assign_after", value="pool:Fast")
+        self.until(lambda: self.job(job)["state"] == "Complete", timeout=20)
+        result = self.job(job)
+        self.assertEqual(result["worker_target"], "pool:Fast")
+        self.assertIsNone(result["next_worker"])
+        self.assertEqual(len(result["frames"]), 5)
+
+    def test_paused_frames_and_queue_priority(self):
+        current = self.submit("in progress", end=18)
+        self.until(lambda: self.job(current)["frames"])
+        lower = self.submit("low", end=5)
+        higher = self.submit("high", end=5)
+        self.request("/queue-action", "queue", id=higher, action="priority", value=1)
+        self.request("/queue-action", "queue", id=current, action="pause")
+        self.until(lambda: self.job(higher)["state"] == "Rendering")
+        self.assertEqual(self.job(lower)["state"], "Queued")
+        saved = self.job(current)["frames"]
+        self.assertTrue(saved)
+        self.request("/stop", "stop", id=higher, state="Aborted")
+        self.request("/stop", "stop", id=lower, state="Aborted")
+        self.request("/queue-action", "queue", id=current, action="resume")
+        self.until(lambda: self.job(current)["state"] == "Rendering")
+        self.assertTrue(set(saved).issubset(self.job(current)["frames"]))
+        self.request("/stop", "stop", id=current, state="Finished")
+        self.assertEqual(self.job(current)["state"], "Finished")
+
+
+if __name__ == "__main__":
+    unittest.main()

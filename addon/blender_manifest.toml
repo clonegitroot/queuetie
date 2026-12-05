@@ -1,0 +1,13 @@
+schema_version = "1.0.0"
+id = "queuety"
+version = "0.2.0"
+name = "queuetie"
+tagline = "Send packed scenes to queuetie"
+maintainer = "queuetie"
+type = "add-on"
+blender_version_min = "4.5.0"
+license = ["SPDX:GPL-3.0-or-later"]
+
+[permissions]
+network = "Submit scenes to the local queuetie manager"
+files = "Read the saved Blender project for submission"

@@ -1,0 +1,459 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>queuetie · Render queue</title>
+<style>
+:root{color-scheme:dark;font:15px/1.5 system-ui,sans-serif;background:#101313;color:#eef2ec;--panel:#1a1e1e;--line:#333b37;--muted:#a9b5ad;--green:#caf29c;--orange:#ffd6a4}
+*{box-sizing:border-box}body{max-width:1180px;margin:auto;padding:24px clamp(16px,5vw,56px)}
+header,.line,.controls{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
+header{padding-bottom:18px;border-bottom:1px solid var(--line)}.brand{font-weight:750;font-size:1.55rem;letter-spacing:-.08em}
+header span,.muted,p,small{color:var(--muted)}h1{font-size:clamp(2.6rem,7vw,5rem);line-height:1;letter-spacing:-.08em;margin:40px 0 16px}
+h2,h3,p{margin:0}h2{font-size:1.17rem}h3{font-size:1.1rem;overflow-wrap:anywhere}code{overflow-wrap:anywhere}
+button,input,select{font:inherit;border:1px solid #536059;background:#222824;color:inherit;padding:7px 10px;border-radius:8px}
+button{cursor:pointer}button:disabled{opacity:.55;cursor:default}button.active,.primary{background:var(--green);color:#15200f;border-color:var(--green)}
+a{color:var(--green)}button:focus-visible,a:focus-visible,input:focus-visible,select:focus-visible,summary:focus-visible{outline:2px solid var(--green);outline-offset:3px}
+.workspace{display:grid;grid-template-columns:minmax(0,1fr) minmax(205px,.35fr);gap:24px;align-items:start}
+.filters{display:flex;gap:5px;margin:6px 0 14px}.filters button{padding:5px 10px}
+article,.workers,.empty{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:17px;margin-bottom:12px}
+.workers{margin-top:6px}.workers .primary{margin-top:14px}.worker-list{list-style:none;padding:0;margin:12px 0 0}.worker-list li{padding:9px 0;border-top:1px solid var(--line);overflow-wrap:anywhere}
+.worker-list small{display:block}.pair input{display:block;width:100%;margin-top:8px}.pair p{margin-top:8px}
+progress{width:100%;height:8px;display:block;margin:10px 0 13px;accent-color:var(--green)}
+.state{color:var(--green);font-size:.83rem}.state[data-state="Failed"],.state[data-state="Aborted"],.error{color:var(--orange)}
+.error{overflow-wrap:anywhere;margin-top:8px}.actions{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin:12px 0 0}.actions button,.actions a{font-size:.88rem}
+.actions label,.range label{display:grid;gap:4px;font-size:.81rem;color:var(--muted)}.danger{color:#ffb5a7}
+.frames{display:flex;gap:9px;overflow:auto;margin-top:14px;padding-bottom:5px}.frames button{position:relative;flex:none;padding:0;border:0;text-align:left;background:transparent}
+.frames img{display:block;width:138px;height:80px;object-fit:contain;background:#101313;border-radius:6px}.frames small{display:block;margin-top:4px}
+details{margin-top:12px}summary{cursor:pointer;color:var(--muted)}.range{display:flex;gap:8px;flex-wrap:wrap;align-items:end;margin-top:10px}.range input{width:7em}
+dialog{background:var(--panel);color:inherit;max-width:min(95vw,1100px);border:1px solid var(--line);border-radius:14px;padding:12px}
+dialog::backdrop{background:#000c}dialog img{max-width:100%;max-height:76vh;display:block;margin:10px auto 0}
+[hidden]{display:none!important}@media(max-width:680px){.workspace{display:flex;flex-direction:column-reverse;gap:10px}.workspace>*{width:100%}.workers{margin-bottom:0}h1{margin-top:25px}}
+.board{display:grid;grid-template-columns:repeat(5,minmax(245px,1fr));gap:10px;overflow-x:auto;padding-bottom:10px}
+.board-column{background:#141817;border-radius:12px;padding:10px;min-height:145px}.board-column>h2{font-size:.92rem;margin:0 0 10px}.board article{padding:12px}
+</style>
+<header><div class="brand">queuetie</div><span id="connection" role="status">Connecting…</span></header>
+<main><h1>Render queue</h1><div class="workspace">
+<section aria-label="Jobs"><nav class="filters" aria-label="Job filters">
+<button data-filter="active">In progress</button><button data-filter="history">History</button><button data-filter="all">All jobs</button>
+</nav><div id="queue"></div></section>
+<aside class="workers"><h2>Workers</h2><ul class="worker-list" id="workers"></ul>
+<div class="pair"><button class="primary" type="button" id="pair-worker">Pair worker</button>
+<p id="pair-status" role="status" hidden></p><input id="pair-link" aria-label="Worker pairing link" readonly hidden></div>
+<details><summary>Render settings</summary><div id="default-batch"></div><p><small>Default for new jobs. Multi-worker jobs may use smaller batches.</small></p></details>
+<details id="scratch-settings"><summary>Scratch storage</summary><div id="scratch-form"></div></details>
+<details id="profiles"><summary>Worker performance</summary><ul id="profile-list" class="worker-list"></ul></details></aside>
+</div></main>
+<dialog id="preview"><div class="line"><strong id="preview-title"></strong><form method="dialog"><button>Close</button></form></div><img id="preview-image" alt=""></dialog>
+<script>
+const queue = document.querySelector('#queue');
+const connection = document.querySelector('#connection');
+const workersList = document.querySelector('#workers');
+const pairButton = document.querySelector('#pair-worker');
+const pairStatus = document.querySelector('#pair-status');
+const pairLink = document.querySelector('#pair-link');
+const filters = [...document.querySelectorAll('[data-filter]')];
+const activeStates = ['Queued', 'Rendering', 'Paused'];
+const filterNames = {active:'In progress', history:'History', all:'All jobs'};
+let filter = 'all';
+let jobs = [];
+let workerOptions = [];
+let previous = '';
+let previousWorkers = '';
+const galleryLimits = new Map();
+
+function element(tag, value = '', className = '') {
+  const node = document.createElement(tag);
+  node.textContent = value;
+  node.className = className;
+  return node;
+}
+async function request(path, action, values) {
+  const query = values ? '?' + new URLSearchParams(values) : '';
+  const response = await fetch(path + query, {
+    method: action ? 'POST' : 'GET',
+    headers: action ? {'X-Queuetie-Action': action} : {},
+    cache: 'no-store'
+  });
+  const result = await response.json();
+  if (!response.ok) throw Error(result.error || 'Request failed');
+  return result;
+}
+pairButton.onclick = async () => {
+  pairButton.disabled = true;
+  pairStatus.hidden = false;
+  pairStatus.textContent = 'Preparing pairing link…';
+  try {
+    const {link} = await request('/pair-worker', 'pair');
+    try {
+      await navigator.clipboard.writeText(link);
+      pairLink.hidden = true;
+      pairStatus.textContent = 'Link copied. Paste it into the worker launcher.';
+    } catch {
+      pairLink.value = link;
+      pairLink.hidden = false;
+      pairLink.select();
+      pairStatus.textContent = 'Copy this link and paste it into the worker launcher.';
+    }
+  } catch (error) {
+    pairStatus.textContent = error.message;
+  } finally {
+    pairButton.disabled = false;
+  }
+};
+function batchControl(label, value, save) {
+  const box = element('form', '', 'range');
+  const wrapper = element('label', label);
+  const input = element('input');
+  input.type = 'number';
+  input.min = 0;
+  input.max = 10000;
+  input.value = value;
+  input.required = true;
+  wrapper.append(input, element('small', '0 = Unlimited'));
+  const button = element('button', 'Save');
+  const message = element('small');
+  message.setAttribute('role', 'status');
+  box.append(wrapper, button, message);
+  box.onsubmit = async event => {
+    event.preventDefault();
+    button.disabled = true;
+    try {
+      await save(input.value);
+      message.textContent = 'Saved';
+    } catch (error) {
+      message.textContent = error.message;
+    } finally {
+      button.disabled = false;
+    }
+  };
+  return box;
+}
+
+request('/render-settings').then(settings => {
+  document.querySelector('#default-batch').append(batchControl('Frames per batch', settings.batch_size,
+    value => request('/render-settings', 'settings', {value})));
+}).catch(error => {
+  document.querySelector('#default-batch').textContent = error.message;
+});
+
+const scratch = document.querySelector('#scratch-settings');
+scratch.ontoggle = async () => {
+  const panel = document.querySelector('#scratch-form');
+  if (!scratch.open || panel.children.length) return;
+  try {
+    const settings = await request('/render-settings');
+    const form = element('form', '', 'range');
+    const label = element('label', 'Keep scratch for (days)');
+    const field = element('input');
+    field.type = 'number';
+    field.min = 0;
+    field.max = 365;
+    field.required = true;
+    field.value = settings.scratch_days;
+    label.append(field, element('small', '0 = Keep indefinitely'));
+    const status = element('p', settings.reclaimable_bytes ? formatBytes(settings.reclaimable_bytes) + ' reclaimable' : '', 'muted');
+    status.setAttribute('role', 'status');
+    const save = element('button', 'Save');
+    const clean = element('button', 'Clean now');
+    clean.value = 'clean';
+    form.append(label, save, clean);
+    form.onsubmit = async event => {
+      event.preventDefault();
+      try {
+        const remove = event.submitter === clean;
+        if (remove && !confirm('Remove expired scratch files from inactive jobs?')) return;
+        const result = await request('/scratch', 'scratch', {days: field.value, clean: remove ? '1' : '0'});
+        status.textContent = remove ? formatBytes(result.bytes) + ' reclaimed' : 'Saved · ' + formatBytes(result.bytes) + ' reclaimable';
+      } catch (error) { status.textContent = error.message; }
+    };
+    panel.replaceChildren(form, status);
+  } catch (error) { panel.textContent = error.message; }
+};
+function formatBytes(bytes) {
+  return bytes >= 1048576 ? (bytes / 1048576).toFixed(1) + ' MB' : (bytes / 1024).toFixed(1) + ' KB';
+}
+const profiles = document.querySelector('#profiles');
+async function loadProfiles() {
+  const list = document.querySelector('#profile-list');
+  try {
+    const data = await request('/profiles');
+    list.replaceChildren(...(data.length ? data.map(profile => {
+      const row = element('li', profile.worker);
+      row.append(element('small', profile.device + ' · ' + profile.seconds.toFixed(1) + ' s/frame · ' + profile.frames + ' samples'));
+      return row;
+    }) : [element('li', 'Learning from completed frames…')]));
+  } catch (error) { list.replaceChildren(element('li', error.message)); }
+}
+profiles.ontoggle = () => { if (profiles.open) loadProfiles(); };
+
+function showFrame(job, filename) {
+  const dialog = document.querySelector('#preview');
+  const label = job.name + ' · Frame ' + Number(filename.slice(6, -4));
+  document.querySelector('#preview-title').textContent = label;
+  const image = document.querySelector('#preview-image');
+  image.alt = label;
+  image.src = '/files/' + job.id + '/' + filename;
+  dialog.showModal();
+}
+function actionButton(label, status, perform, className = '') {
+  const button = element('button', label, className);
+  button.type = 'button';
+  button.onclick = async () => {
+    button.disabled = true;
+    try {
+      await perform();
+      button.blur();
+      await refreshJobs(true);
+    } catch (error) {
+      status.textContent = error.message;
+    } finally {
+      button.disabled = false;
+    }
+  };
+  return button;
+}
+function jobCard(job) {
+  const card = element('article');
+  card.dataset.job = job.id;
+  const heading = element('div', '', 'line');
+  const state = element('span', job.state, 'state');
+  state.dataset.state = job.state;
+  heading.append(element('h3', job.name + (job.mode === 'test' ? ' · Test frames' : '')), state);
+  const progress = element('progress');
+  progress.max = job.total;
+  progress.value = job.frames.length;
+  progress.setAttribute('aria-label', 'Frames rendered');
+  card.append(heading, element('small', job.frames.length + ' of ' + job.total + ' frames · ' + (job.mode === 'test' || job.output_format !== 'OPEN_EXR' ? 'PNG' : 'OpenEXR')), progress);
+  if (job.error) card.append(element('p', job.error, 'error'));
+  if (job.frames.length) {
+    const strip = element('div', '', 'frames');
+    strip.dataset.job = job.id;
+    const limit = galleryLimits.get(job.id) || 24;
+    for (const filename of job.frames.slice(Math.max(0, job.frames.length - limit))) {
+      const button = element('button');
+      const label = 'Frame ' + Number(filename.slice(6, -4));
+      const thumbnail = element('img');
+      thumbnail.src = '/files/' + job.id + '/' + filename;
+      thumbnail.alt = '';
+      thumbnail.loading = 'lazy';
+      button.append(thumbnail, element('small', label));
+      button.onclick = () => showFrame(job, filename);
+      strip.append(button);
+    }
+    card.append(strip);
+    if (job.frames.length > limit) {
+      const more = element('button', 'Show earlier frames');
+      more.onclick = () => {
+        galleryLimits.set(job.id, limit + 24);
+        renderJobs(true);
+      };
+      card.append(more);
+    }
+  }
+  const status = element('p', '', 'error');
+  status.setAttribute('role', 'status');
+  const actions = element('div', '', 'actions');
+  const change = (action, value) => request('/queue-action', 'queue', {id: job.id, action, value: value ?? ''});
+  if (['Queued', 'Rendering'].includes(job.state)) actions.append(actionButton('Pause', status, () => change('pause')));
+  if (job.state === 'Paused') actions.append(actionButton('Resume', status, () => change('resume'), 'primary'));
+  if (['Queued', 'Rendering', 'Paused', 'Failed'].includes(job.state)) {
+    const assign = element('select');
+    assign.setAttribute('aria-label', 'Assign worker');
+    const options = [['','Auto assign'], ['local','Manager only'],
+      ...[...new Set(workerOptions.map(worker => worker.pool).filter(Boolean))].map(pool => ['pool:' + pool, 'Pool · ' + pool]),
+      ...workerOptions.map(worker => [worker.id, worker.name + (worker.online ? worker.draining ? ' · draining' : '' : ' · offline')])];
+    if (job.worker_target && !options.some(([value]) => value === job.worker_target)) {
+      options.push([job.worker_target, 'Previously assigned worker']);
+    }
+    for (const [value, label] of options) {
+      const option = element('option', label);
+      option.value = value;
+      assign.append(option);
+    }
+    assign.value = job.worker_target;
+    assign.onchange = async () => {
+      const action = job.state === 'Rendering' ? 'assign_after' : 'assign';
+      try { await change(action, assign.value || 'auto'); assign.blur(); await refreshJobs(true); }
+      catch (error) { assign.value = job.worker_target; status.textContent = error.message; }
+    };
+    actions.append(assign);
+    if (job.state === 'Rendering' && job.next_worker != null) {
+      actions.append(element('small', 'Reassigning after current frames'));
+      actions.append(actionButton('Reassign now', status, () => {
+        if (confirm('Stop the current frames and reassign the remaining work?')) {
+          return change('assign', job.next_worker || 'auto');
+        }
+      }));
+    }
+  }
+  if (job.state === 'Complete') actions.append(actionButton('Accept render', status, () => change('accept')));
+  if (job.state === 'Failed') actions.append(actionButton('Retry remaining frames', status, () => change('resume'), 'primary'));
+  if (activeStates.includes(job.state)) {
+    const select = element('select');
+    select.setAttribute('aria-label', 'Queue priority');
+    for (const [value, label] of [[1,'High priority'], [0,'Normal priority'], [-1,'Low priority']]) {
+      const option = element('option', label);
+      option.value = value;
+      select.append(option);
+    }
+    select.value = job.priority;
+    select.onchange = async () => {
+      try { await change('priority', select.value); select.blur(); await refreshJobs(true); }
+      catch (error) { select.value = job.priority; status.textContent = error.message; }
+    };
+    actions.append(select);
+    for (const [label, target] of [['Mark finished','Finished'], ['Abort','Aborted']]) {
+      const stop = () => request('/stop', 'stop', {id: job.id, state: target});
+      actions.append(actionButton(label, status, stop, target === 'Aborted' ? 'danger' : ''));
+    }
+  }
+  if (job.has_log) {
+    const log = element('a', 'Render log');
+    log.href = '/files/' + job.id + '/render.log';
+    log.target = '_blank';
+    actions.append(log);
+  }
+  if (actions.children.length) card.append(actions);
+  const completedTest = job.mode === 'test' && !activeStates.includes(job.state);
+  const details = element('details');
+  const requeue = element('form', '', 'range');
+  if (job.output_path) requeue.append(element('small', job.output_path));
+  details.append(element('summary', completedTest ? 'Queue full render' : 'Requeue a frame range'), requeue);
+  const inputs = ['First frame', 'Last frame'].map((label, index) => {
+    const wrapper = element('label', label);
+    const input = element('input');
+    input.type = 'number';
+    input.min = 1;
+    input.max = 999999;
+    input.required = true;
+    input.value = index && completedTest ? job.end : job.start;
+    wrapper.append(input);
+    requeue.append(wrapper);
+    return input;
+  });
+  const submit = element('button', completedTest ? 'Queue full render' : activeStates.includes(job.state) ? 'Stop & requeue' : 'Requeue');
+  requeue.append(submit);
+  requeue.onsubmit = async event => {
+    event.preventDefault();
+    submit.disabled = true;
+    try {
+      const values = {id: job.id, start: inputs[0].value, end: inputs[1].value};
+      if (completedTest) values.mode = 'full';
+      await request('/requeue', 'requeue', values);
+      filter = 'active';
+      await refreshJobs(true);
+    } catch (error) {
+      status.textContent = error.message;
+    } finally {
+      submit.disabled = false;
+    }
+  };
+  if (['Queued', 'Paused', 'Failed'].includes(job.state)) {
+    const batch = element('details');
+    batch.append(element('summary', 'Frames per batch'),
+      batchControl('Frames per batch', job.batch_size, value => change('batch', value)));
+    const suggestion = job.recommended_batch;
+    batch.append(element('small', suggestion == null ? 'Learning from completed frames.' : 'Suggested batch: ' + suggestion));
+    if (suggestion != null) {
+      batch.append(actionButton('Use suggestion', status, () => change('batch', suggestion)));
+    }
+    card.append(batch);
+  }
+  card.append(details, status);
+  return card;
+}
+function renderJobs(force = false) {
+  if (!force && queue.contains(document.activeElement) &&
+      document.activeElement.matches('select, input, summary')) return;
+  const active = jobs.filter(job => activeStates.includes(job.state));
+  const history = jobs.filter(job => !activeStates.includes(job.state));
+  const rank = {Rendering:0, Queued:1, Paused:2};
+  active.sort((a,b) => rank[a.state] - rank[b.state] || b.priority - a.priority || b.position - a.position);
+  const current = JSON.stringify([filter, jobs, workerOptions]);
+  if (!force && previous === current) return;
+  previous = current;
+  for (const button of filters) {
+    const key = button.dataset.filter;
+    button.classList.toggle('active', key === filter);
+    button.setAttribute('aria-pressed', String(key === filter));
+    button.textContent = filterNames[key] + ' ' + ({active:active.length, history:history.length, all:jobs.length})[key];
+  }
+  const visible = filter === 'active' ? active : filter === 'history' ? history : [...active, ...history];
+  const scroll = new Map([...queue.querySelectorAll('.frames')].map(strip => [strip.dataset.job, strip.scrollLeft]));
+  const opened = new Map([...queue.querySelectorAll('article')].map(card => [card.dataset.job,
+    [...card.querySelectorAll('details')].filter(item => item.open).map(item => item.querySelector('summary').textContent)]));
+  if (filter === 'all' && visible.length) {
+    const board = element('div', '', 'board');
+    for (const [label, states] of [['Queued',['Queued']], ['Rendering',['Rendering']],
+      ['Review',['Complete']], ['Done',['Finished']], ['Needs Attention',['Paused','Failed','Canceled','Aborted']]]) {
+      const column = element('section', '', 'board-column');
+      const cards = visible.filter(job => states.includes(job.state));
+      column.append(element('h2', label + ' · ' + cards.length), ...cards.map(jobCard));
+      board.append(column);
+    }
+    queue.replaceChildren(board);
+  } else {
+    queue.replaceChildren(...(visible.length ? visible.map(jobCard) : [element('p',
+      jobs.length ? 'No jobs in this view.' : 'Send a saved scene from Output Properties → queuetie in Blender.', 'empty')]));
+  }
+  for (const strip of queue.querySelectorAll('.frames')) strip.scrollLeft = scroll.get(strip.dataset.job) || 0;
+  for (const card of queue.querySelectorAll('article')) {
+    for (const item of card.querySelectorAll('details')) {
+      item.open = (opened.get(card.dataset.job) || []).includes(item.querySelector('summary').textContent);
+    }
+  }
+}
+async function refreshJobs(force = false) {
+  jobs = (await request('/jobs')).map((job, position) => ({...job, position}));
+  renderJobs(force);
+}
+function showWorkers(status) {
+  const helpers = status.workers || [];
+  const count = helpers.filter(worker => worker.online).length;
+  connection.textContent = count ? 'Local manager · ' + count + ' LAN online' : 'Local manager online';
+  const current = JSON.stringify(status);
+  if (current === previousWorkers) return;
+  previousWorkers = current;
+  const local = element('li', 'Manager');
+  local.append(element('small', status.manager_version ? 'Blender ' + status.manager_version : 'Local renderer'));
+  workersList.replaceChildren(local, ...helpers.map(worker => {
+    const item = element('li', worker.name);
+    const version = worker.version ? 'Blender ' + worker.version : 'Blender version unknown';
+    const compatible = !worker.version || !status.manager_version || worker.version === status.manager_version;
+    const state = !worker.online ? 'Offline' : worker.draining ? 'Draining' : !compatible ? 'Version mismatch' : worker.frame == null ? 'Idle' : 'Frame ' + worker.frame;
+    item.append(element('small', [state, worker.device, version, worker.pool].filter(Boolean).join(' · ')));
+    const actions = element('div', '', 'actions');
+    const status = element('small');
+    const save = (pool, draining) => request('/worker-settings', 'worker', {id: worker.id, pool, drain: draining ? '1' : '0'});
+    const poolButton = element('button', 'Set pool');
+    poolButton.onclick = async () => {
+      const pool = prompt('Worker pool name. Leave blank to clear it.', worker.pool);
+      if (pool === null) return;
+      try { await save(pool, worker.draining); } catch (error) { status.textContent = error.message; }
+    };
+    const drainButton = element('button', worker.draining ? 'Allow jobs' : 'Drain worker');
+    drainButton.onclick = async () => {
+      try { await save(worker.pool, !worker.draining); } catch (error) { status.textContent = error.message; }
+    };
+    actions.append(poolButton, drainButton);
+    item.append(actions, status);
+    return item;
+  }));
+}
+for (const button of filters) button.onclick = () => { filter = button.dataset.filter; renderJobs(true); };
+renderJobs(true);
+async function poll() {
+  try {
+    const status = await request('/workers');
+    workerOptions = (status.workers || []).map(({id, name, online, pool, draining}) => ({id, name, online, pool, draining}));
+    showWorkers(status);
+    await refreshJobs();
+  } catch {
+    connection.textContent = 'Manager disconnected';
+  } finally {
+    setTimeout(poll, 1200);
+  }
+}
+poll();
+</script>
+</html>

@@ -1,0 +1,237 @@
+import AppKit
+import SwiftUI
+import UniformTypeIdentifiers
+
+@main
+struct QueuetieManager: App {
+    @NSApplicationDelegateAdaptor(ManagerDelegate.self) private var manager
+
+    var body: some Scene {
+        WindowGroup("queuetie") {
+            ManagerView(manager: manager)
+        }
+        .defaultSize(width: 520, height: 300)
+        .windowResizability(.contentSize)
+    }
+}
+
+private struct ManagerView: View {
+    @ObservedObject var manager: ManagerDelegate
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            HStack(alignment: .firstTextBaseline) {
+                Text("queuetie").font(.system(size: 42, weight: .semibold)).tracking(-3)
+                Spacer()
+                Text(manager.status)
+                    .font(.subheadline)
+                    .foregroundStyle(manager.online ? Color.green : Color.secondary)
+            }
+            if let error = manager.error {
+                Text(error).font(.callout).foregroundStyle(.secondary).textSelection(.enabled)
+            }
+            HStack {
+                Button("Open Dashboard") { manager.openDashboard() }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(!manager.online)
+                Button(manager.ownsProcess ? "Stop Manager" : "Start Manager") {
+                    manager.ownsProcess ? manager.stop() : manager.start()
+                }
+                .disabled(manager.starting || (manager.online && !manager.ownsProcess))
+            }
+            Divider()
+            VStack(alignment: .leading, spacing: 8) {
+                LabeledContent("Blender", value: manager.blender?.path ?? "Choose Blender.app")
+                LabeledContent("Queue folder", value: manager.queue.path)
+            }
+            .font(.caption)
+            .foregroundStyle(.secondary)
+            .lineLimit(1)
+            .truncationMode(.middle)
+            HStack {
+                Button("Choose Blender…") { manager.chooseBlender() }
+                Button("Choose Queue Folder…") { manager.chooseQueue() }
+                Spacer()
+                Button("Open Log") { manager.openLog() }
+                    .disabled(!FileManager.default.fileExists(atPath: manager.log.path))
+            }
+            .font(.callout)
+            .disabled(manager.ownsProcess || manager.starting)
+        }
+        .padding(24)
+        .frame(width: 520)
+    }
+}
+
+@MainActor
+final class ManagerDelegate: NSObject, NSApplicationDelegate, ObservableObject {
+    @Published private(set) var blender: URL?
+    @Published private(set) var queue: URL
+    @Published private(set) var online = false
+    @Published private(set) var starting = false
+    @Published private(set) var ownsProcess = false
+    @Published private(set) var error: String?
+
+    private var child: Process?
+    private var probe: Task<Void, Never>?
+    private var deferredTermination = false
+    private let defaults = UserDefaults.standard
+    private let dashboard = URL(string: "http://127.0.0.1:8765")!
+    private let support: URL
+    var log: URL { support.appendingPathComponent("manager.log") }
+    var status: String { online ? "Manager online" : starting ? "Starting…" : ownsProcess ? "Stopping…" : "Manager stopped" }
+
+    override init() {
+        let home = FileManager.default.homeDirectoryForCurrentUser
+        support = home.appendingPathComponent("Library/Application Support/queuetie", isDirectory: true)
+        let defaults = UserDefaults.standard
+        queue = defaults.url(forKey: "queueFolder") ?? support.appendingPathComponent("Queue", isDirectory: true)
+        blender = defaults.url(forKey: "blenderApp") ??
+            [URL(fileURLWithPath: "/Applications/Blender.app"), home.appendingPathComponent("Applications/Blender.app")]
+            .first { FileManager.default.isExecutableFile(atPath: $0.appendingPathComponent("Contents/MacOS/Blender").path) }
+        super.init()
+    }
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        start()
+    }
+
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
+
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        guard let child, child.isRunning else { return .terminateNow }
+        deferredTermination = true
+        stop()
+        return .terminateLater
+    }
+
+    private func detectManager() async -> Bool {
+        var request = URLRequest(url: dashboard.appendingPathComponent("workers"))
+        request.timeoutInterval = 1
+        guard let (data, response) = try? await URLSession.shared.data(for: request),
+              (response as? HTTPURLResponse)?.statusCode == 200,
+              let info = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return false }
+        return info["lan_enabled"] is Bool
+    }
+
+    private func bundledPython(in app: URL) -> URL? {
+        let root = app.appendingPathComponent("Contents/Resources")
+        let versions = (try? FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)) ?? []
+        for version in versions.sorted(by: { $0.lastPathComponent.compare($1.lastPathComponent, options: .numeric) == .orderedDescending }) {
+            let bin = version.appendingPathComponent("python/bin")
+            let executables = (try? FileManager.default.contentsOfDirectory(at: bin, includingPropertiesForKeys: nil)) ?? []
+            if let python = executables.first(where: { $0.lastPathComponent.range(of: #"^python3\.\d+$"#, options: .regularExpression) != nil
+                && FileManager.default.isExecutableFile(atPath: $0.path) }) { return python }
+        }
+        return nil
+    }
+
+    func start() {
+        guard !starting, child == nil else { return }
+        starting = true
+        error = nil
+        probe = Task {
+            if await detectManager() {
+                online = true
+                starting = false
+                openDashboard()
+                return
+            }
+            do {
+                try launch()
+            } catch {
+                starting = false
+                self.error = error.localizedDescription
+                return
+            }
+            for _ in 0..<65 {
+                guard !Task.isCancelled, child?.isRunning == true else { return }
+                if await detectManager() {
+                    guard !Task.isCancelled, child?.isRunning == true else { return }
+                    online = true
+                    starting = false
+                    openDashboard()
+                    return
+                }
+                try? await Task.sleep(for: .milliseconds(300))
+            }
+            starting = false
+            error = "The manager did not respond. Open the log for details."
+        }
+    }
+
+    private func launch() throws {
+        guard let blender, let python = bundledPython(in: blender) else {
+            throw LaunchIssue.blender
+        }
+        guard let program = Bundle.main.url(forResource: "queuetie", withExtension: "py") else { throw LaunchIssue.resources }
+        try FileManager.default.createDirectory(at: support, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: queue, withIntermediateDirectories: true)
+        if !FileManager.default.fileExists(atPath: log.path) {
+            FileManager.default.createFile(atPath: log.path, contents: nil)
+        }
+        let output = try FileHandle(forWritingTo: log)
+        try output.truncate(atOffset: 0)
+        let process = Process()
+        process.executableURL = python
+        process.arguments = ["-u", program.path, "--blender", blender.appendingPathComponent("Contents/MacOS/Blender").path]
+        process.environment = ProcessInfo.processInfo.environment.merging(["QUEUETIE_DATA": queue.path]) { _, value in value }
+        process.standardOutput = output
+        process.standardError = output
+        process.terminationHandler = { [weak self] task in
+            try? output.close()
+            Task { @MainActor in
+                guard let self, self.child === task else { return }
+                self.child = nil
+                self.ownsProcess = false
+                self.online = false
+                self.starting = false
+                if task.terminationStatus != 0 { self.error = "The manager stopped. Open the log for details." }
+                if self.deferredTermination { NSApp.reply(toApplicationShouldTerminate: true) }
+            }
+        }
+        try process.run()
+        child = process
+        ownsProcess = true
+    }
+
+    func stop() {
+        probe?.cancel()
+        starting = false
+        child?.interrupt()
+    }
+
+    func chooseBlender() {
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [.applicationBundle]
+        panel.directoryURL = URL(fileURLWithPath: "/Applications", isDirectory: true)
+        guard panel.runModal() == .OK, let selected = panel.url else { return }
+        blender = selected
+        defaults.set(selected, forKey: "blenderApp")
+    }
+
+    func chooseQueue() {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
+        panel.canCreateDirectories = true
+        panel.directoryURL = queue.deletingLastPathComponent()
+        guard panel.runModal() == .OK, let selected = panel.url else { return }
+        queue = selected
+        defaults.set(selected, forKey: "queueFolder")
+    }
+
+    func openDashboard() { NSWorkspace.shared.open(dashboard) }
+    func openLog() { NSWorkspace.shared.open(log) }
+}
+
+private enum LaunchIssue: LocalizedError {
+    case blender, resources
+
+    var errorDescription: String? {
+        switch self {
+        case .blender: "Choose an installed Blender 4.5 or later app and start the manager."
+        case .resources: "The manager files are missing from this copy of queuetie."
+        }
+    }
+}

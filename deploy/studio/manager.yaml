@@ -1,0 +1,87 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: queuetie-manager
+spec:
+  clusterIP: None
+  selector:
+    app: queuetie-manager
+  ports:
+    - name: workers
+      port: 8766
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: queuetie-workers
+spec:
+  selector:
+    app: queuetie-manager
+  ports:
+    - name: workers
+      port: 8766
+      targetPort: workers
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: queuetie-manager
+spec:
+  serviceName: queuetie-manager
+  replicas: 1
+  selector:
+    matchLabels:
+      app: queuetie-manager
+  template:
+    metadata:
+      labels:
+        app: queuetie-manager
+    spec:
+      terminationGracePeriodSeconds: 30
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: manager
+          image: queuetie-studio:local
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+          env:
+            - name: QUEUETIE_WORKER_HOST
+              value: queuetie-workers
+            - name: QUEUETIE_OUTPUT_ROOT
+              value: /queue/outputs
+            - name: HOME
+              value: /tmp
+          ports:
+            - name: workers
+              containerPort: 8766
+          startupProbe:
+            tcpSocket:
+              port: workers
+            periodSeconds: 2
+            failureThreshold: 40
+          readinessProbe:
+            tcpSocket:
+              port: workers
+          livenessProbe:
+            tcpSocket:
+              port: workers
+            failureThreshold: 5
+          volumeMounts:
+            - name: queue
+              mountPath: /queue
+  volumeClaimTemplates:
+    - metadata:
+        name: queue
+      spec:
+        accessModes: [ReadWriteOncePod]
+        resources:
+          requests:
+            storage: 100Gi

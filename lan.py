@@ -1,0 +1,415 @@
+"""Private LAN worker transport and worker command."""
+import argparse
+from dataclasses import dataclass, field
+import hmac
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import json
+import os
+from pathlib import Path
+import shutil
+import socket
+import subprocess
+import tempfile
+import threading
+import time
+from urllib.error import HTTPError, URLError
+from urllib.request import Request, urlopen
+from uuid import uuid4
+
+
+from render_modules import renderer
+
+DEVICES, FORMATS = renderer.DEVICES, renderer.FORMATS
+default_device = renderer.default_device
+blender_version = renderer.blender_version
+render_args, batch_args, valid_frame = renderer.render_args, renderer.batch_args, renderer.valid_frame
+
+
+@dataclass
+class Assignment:
+    scene: Path
+    output: Path
+    frame: int
+    mode: str
+    output_format: str
+    token: str = field(default_factory=lambda: uuid4().hex)
+    target: str = ""
+    worker: str | None = None
+    worker_name: str = ""
+    worker_device: str = "Unknown"
+    seconds: float = 0
+    expires: float = field(default_factory=lambda: time.monotonic() + 5)
+    done: bool = False
+    failed: bool = False
+    batch: tuple = ()
+    ready: dict = field(default_factory=dict)
+
+
+class Broker:
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.assignments = {}
+        self.workers = {}
+        self.worker_settings = {}
+        self.batch_workers = set()
+
+    def snapshot(self):
+        with self.lock:
+            now = time.monotonic()
+            busy = {task.worker: task.frame for task, _ in self.assignments.values()
+                    if task.worker and not task.done and not task.failed and task.expires > now}
+            return [
+                {"id": identity, "name": label, "device": device, "version": version, "formats": formats,
+                 "online": now - seen < 10, "frame": busy.get(identity),
+                 "pool": self.worker_settings.get(identity, ("", False))[0],
+                 "draining": self.worker_settings.get(identity, ("", False))[1],
+                 "batched": identity in self.batch_workers}
+                for identity, (label, device, version, formats, seen) in self.workers.items()
+            ]
+
+    def render(self, scene, output, frame, mode, active, required_version="", output_format="PNG", target=""):
+        assignment = Assignment(scene, output, frame, mode, output_format, target=target)
+        with self.lock:
+            self.assignments[assignment.token] = (assignment, required_version)
+        try:
+            while active():
+                with self.lock:
+                    if assignment.done:
+                        return assignment
+                    if assignment.failed or time.monotonic() >= assignment.expires:
+                        return None
+                time.sleep(.25)
+            return None
+        finally:
+            with self.lock:
+                self.assignments.pop(assignment.token, None)
+
+
+    def render_batch(self, scene, folder, frames, mode, active, on_frame, required_version, output_format, target):
+        assignment = Assignment(scene, folder, frames[0], mode, output_format, target=target, batch=tuple(frames))
+        received = set()
+        with self.lock:
+            self.assignments[assignment.token] = (assignment, required_version)
+        try:
+            while active():
+                with self.lock:
+                    ready = list(assignment.ready.items())
+                    ended = assignment.done or assignment.failed or time.monotonic() >= assignment.expires
+                for frame, seconds in ready:
+                    if frame not in received and active():
+                        on_frame(frame, assignment, seconds)
+                        received.add(frame)
+                if ended:
+                    break
+                time.sleep(.25)
+            return received
+        finally:
+            with self.lock:
+                self.assignments.pop(assignment.token, None)
+
+
+class WorkerHandler(BaseHTTPRequestHandler):
+    def reply(self, status, data=None):
+        body = json.dumps(data).encode() if data is not None else b""
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        if body:
+            self.wfile.write(body)
+
+    def authorized(self):
+        expected = ("Bearer " + self.server.secret).encode()
+        if hmac.compare_digest(self.headers.get("Authorization", "").encode(), expected):
+            return True
+        self.reply(403)
+        return False
+
+    def identity(self):
+        return self.headers.get("X-Queuetie-Worker", self.client_address[0])[:100]
+
+    def current(self, token):
+        task, _ = self.server.broker.assignments.get(token, (None, ""))
+        if task and task.worker == self.identity() and not task.failed and not task.done:
+            if time.monotonic() < task.expires:
+                return task
+        return None
+
+    def do_GET(self):
+        if not self.authorized():
+            return
+        kind, _, token = self.path.lstrip("/").partition("/")
+        broker = self.server.broker
+        identity = self.identity()
+        with broker.lock:
+            now = time.monotonic()
+            if kind == "claim":
+                try:
+                    metadata = json.loads(self.headers.get("X-Queuetie-Metadata", "{}"))
+                    label = str(metadata.get("name", self.client_address[0]))[:80]
+                    device = str(metadata.get("device", "Unknown"))[:20]
+                    version = str(metadata.get("version", ""))[:30]
+                    if metadata.get("renderer", "blender") != renderer.MODULE_ID:
+                        self.reply(403)
+                        return
+                    batching = metadata.get("batch") is True
+                    formats = [format_name for format_name in FORMATS if format_name in metadata.get("formats", ["PNG"])]
+                except (ValueError, AttributeError, TypeError):
+                    self.reply(400)
+                    return
+                broker.workers[identity] = (label, device, version, formats, now)
+                if batching:
+                    broker.batch_workers.add(identity)
+                else:
+                    broker.batch_workers.discard(identity)
+                broker.workers = {key: value for key, value in broker.workers.items() if now - value[4] < 3600}
+                broker.batch_workers.intersection_update(broker.workers)
+                busy = any(task.worker == identity and self.current(task.token)
+                           for task, _ in broker.assignments.values())
+                pool, draining = broker.worker_settings.get(identity, ("", False))
+                if not busy and not draining:
+                    for task, required in broker.assignments.values():
+                        if (task.worker or (task.target and task.target not in (identity, f"pool:{pool}"))
+                                or (task.batch and not batching) or task.expires <= now or task.output_format not in formats
+                                or (required and version and required != version)):
+                            continue
+                        task.worker = identity
+                        task.worker_name = label
+                        task.worker_device = device
+                        task.expires = now + 20
+                        payload = dict(token=task.token, frame=task.frame, mode=task.mode,
+                                       scene=task.scene.parent.name, format=task.output_format)
+                        if task.batch:
+                            payload["frames"] = task.batch
+                        self.reply(200, payload)
+                        return
+                self.reply(204)
+                return
+            task = self.current(token)
+            if task and kind == "heartbeat":
+                task.expires = now + 20
+                label, device, version, formats, _ = broker.workers[identity]
+                broker.workers[identity] = (label, device, version, formats, now)
+                self.reply(204)
+                return
+        if not task or kind != "scene":
+            self.reply(410)
+            return
+        with task.scene.open("rb") as source:
+            self.send_response(200)
+            self.send_header("Content-Length", str(task.scene.stat().st_size))
+            self.end_headers()
+            shutil.copyfileobj(source, self.wfile)
+
+    def do_POST(self):
+        if not self.authorized():
+            return
+        kind, _, token = self.path.lstrip("/").partition("/")
+        token, _, raw_frame = token.partition("/")
+        broker = self.server.broker
+        with broker.lock:
+            task = self.current(token)
+            if task and kind == "failed":
+                task.failed = True
+                self.reply(204)
+                return
+        if not task or kind != "frame":
+            self.reply(410)
+            return
+        frame = None
+        if task.batch:
+            if not raw_frame.isascii() or not raw_frame.isdecimal() or len(raw_frame) > 6:
+                self.reply(400)
+                return
+            frame = int(raw_frame)
+            if frame not in task.batch:
+                self.reply(400)
+                return
+        elif raw_frame:
+            self.reply(400)
+            return
+        try:
+            size = int(self.headers.get("Content-Length", "0"))
+        except ValueError:
+            size = 0
+        if not 20 < size <= 512 * 1024**2:
+            self.reply(400)
+            return
+        destination = task.output
+        if frame is not None:
+            destination = task.output / f"frame_{frame:04d}{FORMATS[task.output_format][0]}"
+        temporary = destination.with_name(f"{uuid4().hex}.part")
+        try:
+            self.connection.settimeout(15)
+            with temporary.open("wb") as target:
+                while size:
+                    chunk = self.rfile.read(min(size, 1024**2))
+                    if not chunk:
+                        raise ValueError("Incomplete frame")
+                    target.write(chunk)
+                    size -= len(chunk)
+            if not valid_frame(temporary, task.output_format):
+                raise ValueError("Invalid render output")
+            with broker.lock:
+                if not self.current(token):
+                    self.reply(410)
+                    return
+                if frame is not None and frame in task.ready:
+                    self.reply(204)
+                    return
+                temporary.replace(destination)
+                seconds = 0
+                try:
+                    seconds = float(self.headers.get("X-Queuetie-Seconds", "0"))
+                    task.seconds = seconds if 0 < seconds <= 86400 else 0
+                except ValueError:
+                    pass
+                if frame is None:
+                    task.done = True
+                else:
+                    task.ready[frame] = task.seconds
+                    task.done = len(task.ready) == len(task.batch)
+            self.reply(204)
+        except (OSError, ValueError):
+            self.reply(400)
+        finally:
+            temporary.unlink(missing_ok=True)
+
+    def log_message(self, *_):
+        # Assignment IDs are ephemeral credentials and do not belong in access logs.
+        pass
+
+
+def serve_workers(address, port, secret, broker):
+    server = ThreadingHTTPServer((address, port), WorkerHandler)
+    server.secret, server.broker = secret, broker
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    return server
+
+
+def worker_loop(url, secret, blender, device, version="", identity=None):
+    identity = identity or uuid4().hex
+    metadata = json.dumps({"name": socket.gethostname(), "device": device, "version": version, "formats": list(FORMATS), "batch": True, "renderer": renderer.MODULE_ID})
+    def connect(path, data=None, length=None, seconds=None):
+        headers = {"Authorization": f"Bearer {secret}", "X-Queuetie-Worker": identity,
+                   "X-Queuetie-Metadata": metadata}
+        if length is not None:
+            headers["Content-Length"] = str(length)
+        if seconds is not None:
+            headers["X-Queuetie-Seconds"] = str(seconds)
+        return urlopen(Request(url + path, data=data, headers=headers), timeout=15)
+
+    with tempfile.TemporaryDirectory(prefix="queuetie-worker-") as directory:
+        folder = Path(directory)
+        scene = folder / "scene.blend"
+        cached = None
+        while True:
+            try:
+                with connect("/claim") as response:
+                    task = json.load(response) if response.status == 200 else None
+            except HTTPError as exc:
+                if exc.code == 403:
+                    raise SystemExit("The manager rejected the worker key or renderer") from exc
+                time.sleep(2)
+                continue
+            except (OSError, URLError):
+                time.sleep(2)
+                continue
+            if not task:
+                time.sleep(1)
+                continue
+            token = task["token"]
+            ended, revoked = threading.Event(), threading.Event()
+
+            def heartbeat():
+                last_seen = time.monotonic()
+                while not ended.wait(3):
+                    try:
+                        with connect("/heartbeat/" + token):
+                            last_seen = time.monotonic()
+                    except HTTPError as exc:
+                        if exc.code in (403, 410):
+                            revoked.set()
+                            return
+                    except OSError:
+                        if time.monotonic() - last_seen >= 20:
+                            revoked.set()
+                            return
+
+            thread = threading.Thread(target=heartbeat, daemon=True)
+            thread.start()
+            output_format = task.get("format", "PNG")
+            extension, _ = FORMATS[output_format]
+            output = folder / f"frame_{task['frame']:04d}{extension}"
+            try:
+                output.unlink(missing_ok=True)
+                if cached != task["scene"]:
+                    cached = None
+                    with connect("/scene/" + token) as source, scene.open("wb") as target:
+                        shutil.copyfileobj(source, target)
+                        if target.tell() != int(source.headers["Content-Length"]):
+                            raise ValueError("Incomplete scene download")
+                    cached = task["scene"]
+                if task.get("frames"):
+                    with tempfile.TemporaryDirectory(prefix="batch-", dir=folder) as directory:
+                        work = Path(directory)
+                        command = batch_args(blender, scene, work, task["frames"], output_format, device,
+                                             test=task["mode"] == "test", preview=False)
+                        with subprocess.Popen(command) as process:
+                            try:
+                                for frame in task["frames"]:
+                                    marker = work / f"frame_{frame:04d}.json"
+                                    while not marker.is_file():
+                                        if revoked.wait(.15) or process.poll() is not None:
+                                            if not marker.is_file():
+                                                raise ValueError(f"Blender stopped before frame {frame}")
+                                    seconds = json.loads(marker.read_text(encoding="utf-8"))["seconds"]
+                                    image_path = work / f"frame_{frame:04d}{extension}"
+                                    with image_path.open("rb") as image:
+                                        with connect(f"/frame/{token}/{frame}", image, image_path.stat().st_size, seconds):
+                                            pass
+                            except BaseException:
+                                process.kill()
+                                raise
+                    continue
+                started = time.monotonic()
+                print(f"Rendering frame {task['frame']}", flush=True)
+                with subprocess.Popen(render_args(blender, scene, folder, task["frame"], task["mode"], device, output_format=output_format)) as process:
+                    while process.poll() is None:
+                        if revoked.wait(.25):
+                            process.kill()
+                    if process.wait():
+                        raise ValueError("Blender stopped")
+                with output.open("rb") as image:
+                    with connect("/frame/" + token, image, output.stat().st_size, time.monotonic() - started):
+                        pass
+            except (OSError, ValueError) as exc:
+                print(f"Frame {task['frame']}: {exc}", flush=True)
+                try:
+                    with connect("/failed/" + token, b""):
+                        pass
+                except OSError:
+                    pass
+            finally:
+                ended.set()
+                thread.join()
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Run a queuetie LAN worker")
+    parser.add_argument("manager", help="Worker endpoint, e.g. http://192.168.1.10:8766")
+    parser.add_argument("--blender", default="blender")
+    parser.add_argument("--cycles-device", choices=DEVICES, default=default_device())
+    options = parser.parse_args()
+    secret = os.environ.get("QUEUETIE_WORKER_KEY")
+    blender = shutil.which(options.blender)
+    if not secret or not blender:
+        parser.error("Set QUEUETIE_WORKER_KEY and provide an installed Blender executable")
+    try:
+        worker_loop(options.manager.rstrip("/"), secret, blender, options.cycles_device, blender_version(blender))
+    except KeyboardInterrupt:
+        pass
+
+
+if __name__ == "__main__":
+    main()

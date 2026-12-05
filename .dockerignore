@@ -1,0 +1,8 @@
+**
+!queuetie.py
+!lan.py
+!dashboard.html
+!render_modules/
+!render_modules/*.py
+!blender-linux/
+!blender-linux/**

@@ -1,0 +1,51 @@
+name: Validate
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  farm:
+    strategy:
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m compileall -q queuetie.py lan.py render_modules addon packaging
+      - run: python tests/test_farm.py -v
+
+  windows-launchers:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Smoke-test packaged launcher entry points
+        shell: pwsh
+        run: |
+          $stage = Join-Path $env:RUNNER_TEMP 'queuetie-build'
+          python packaging/package-portable.py $stage
+          $extract = Join-Path $env:RUNNER_TEMP 'suite'
+          Expand-Archive queuetie-windows.zip $extract
+          $mock = Join-Path $env:RUNNER_TEMP 'mock-blender.cmd'
+          Set-Content -Path $mock -Value @('@echo off', 'echo %*', 'exit /b 0') -Encoding ascii
+          $env:QUEUETIE_BLENDER = $mock
+          $suite = Join-Path $extract 'queuetie for Windows'
+          $runtime = Join-Path $suite 'Runtime'
+          foreach ($role in @('manager', 'worker')) {
+            $launcher = Join-Path $suite "Start-queuetie-$role.cmd"
+            $output = & $launcher | Out-String
+            if ($LASTEXITCODE -ne 0 -or $output -notmatch "--background.+${role}_start.py") {
+              throw "Unexpected launcher invocation: $output"
+            }
+            python -m py_compile (Join-Path $runtime "${role}_start.py")
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+          if (!(Test-Path (Join-Path $suite 'Install in Blender.zip'))) { throw 'Missing Blender extension' }

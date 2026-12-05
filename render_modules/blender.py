@@ -1,0 +1,96 @@
+"""Bundled Blender renderer. Entry points are shared by the manager and workers."""
+import json
+import platform
+import subprocess
+
+MODULE_ID = "blender"
+API_VERSION = 1
+
+DEVICES = ("METAL", "CPU", "CUDA", "OPTIX", "HIP", "ONEAPI", "SCENE")
+FORMATS = {"PNG": (".png", b"\x89PNG\r\n\x1a\n"), "OPEN_EXR": (".exr", b"v/1\x01")}
+
+
+def valid_frame(file, output_format):
+    _, magic = FORMATS[output_format]
+    with file.open("rb") as stream:
+        return file.stat().st_size > 20 and stream.read(len(magic)) == magic
+
+
+def default_device():
+    return "METAL" if platform.system() == "Darwin" and platform.machine() == "arm64" else "SCENE"
+
+
+def render_args(blender, scene, output, frame, mode, device, before=(), output_format="PNG"):
+    arguments = [blender, "--background", "--factory-startup", "--disable-autoexec", str(scene), *before]
+    if mode == "test":
+        arguments += ["--python-exit-code", "1", "--python-expr",
+                      "import bpy; r = bpy.context.scene.render; r.resolution_percentage = max(1, r.resolution_percentage // 2)"]
+    arguments += ["--render-output", str(output / "frame_####"), "--render-format", output_format,
+                  "--use-extension", "1", "--render-frame", str(frame)]
+    if device and device != "SCENE":
+        arguments += ["--", "--cycles-device", device]
+    return arguments
+
+
+def blender_version(blender):
+    try:
+        version = subprocess.run([blender, "--version"], capture_output=True, text=True, timeout=15, check=True)
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    return next((line.split()[1] for line in version.stdout.splitlines()
+                 if line.startswith("Blender ") and len(line.split()) >= 2), "")
+
+
+LOCAL_BATCH_SCRIPT = """
+import bpy
+import json
+from pathlib import Path
+from time import monotonic
+
+config = Path(CONFIG)
+settings = json.loads(config.read_text(encoding="utf-8"))
+folder = config.parent
+scene = bpy.context.scene
+render = scene.render
+if settings["test"]:
+    render.resolution_percentage = max(1, render.resolution_percentage // 2)
+for frame in settings["frames"]:
+    started = monotonic()
+    scene.frame_set(frame)
+    render.image_settings.file_format = settings["format"]
+    render.use_file_extension = True
+    destination = ""
+    if settings["destination"]:
+        render.filepath = settings["destination"]
+        destination = render.frame_path(frame=frame)
+    stem = f"frame_{frame:04d}"
+    output = folder / (stem + settings["extension"])
+    render.filepath = str(output)
+    render.use_file_extension = False
+    if "FINISHED" not in bpy.ops.render.render(write_still=True) or not output.is_file():
+        raise RuntimeError(f"No output for frame {frame}")
+    if settings["format"] != "PNG" and settings.get("preview", True):
+        render.image_settings.file_format = "PNG"
+        image = bpy.data.images.load(str(output), check_existing=False)
+        try:
+            image.save_render(str(folder / (stem + ".png")), scene=scene)
+        finally:
+            bpy.data.images.remove(image)
+    temporary = folder / "frame-ready.tmp"
+    temporary.write_text(json.dumps(dict(destination=destination, seconds=monotonic() - started)), encoding="utf-8")
+    temporary.replace(folder / (stem + ".json"))
+"""
+
+
+
+
+def batch_args(blender, scene, folder, frames, output_format, device, destination="", test=False, preview=True):
+    config = folder / "batch.json"
+    config.write_text(json.dumps(dict(frames=frames, format=output_format, extension=FORMATS[output_format][0],
+                                      destination=destination, test=test, preview=preview)), encoding="utf-8")
+    expression = f"CONFIG = {str(config)!r}\n{LOCAL_BATCH_SCRIPT}"
+    command = [blender, "--background", "--factory-startup", "--disable-autoexec", str(scene),
+               "--python-exit-code", "1", "--python-expr", expression]
+    if device and device != "SCENE":
+        command += ["--", "--cycles-device", device]
+    return command
