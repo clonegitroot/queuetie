@@ -22,13 +22,13 @@ import threading
 import tempfile
 from time import monotonic, time
 from http.cookies import SimpleCookie, CookieError
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler
 from urllib.error import HTTPError
 from urllib.request import Request
 from urllib.parse import parse_qs, quote, urlsplit
 from uuid import uuid4
 
-from lan import Broker, open_endpoint, pairing_details, serve_workers, worker_loop
+from lan import Broker, RenderHTTPServer, open_endpoint, pairing_details, serve_workers, worker_loop
 from asset_paths import PLATFORMS, absolute, mapped_path, platform_name, validate_mappings
 from thumbnails import image_bytes
 from updates import VERSION, check_update
@@ -928,7 +928,7 @@ class TeamAccess:
     def invite(self, manager, name, role, worker_link=""):
         with self.lock:
             if self.listener is None:
-                self.listener = ThreadingHTTPServer((lan_address(), 0), Handler)
+                self.listener = RenderHTTPServer((lan_address(), 0), Handler)
                 self.listener.team = self
                 self.listener.is_team_listener = True
                 self.listener.gateway_key = ""
@@ -1675,7 +1675,7 @@ def main(on_ready=None):
 
 
 def serve_manager(options, blender, cycles_device, on_ready):
-    server = ThreadingHTTPServer(("127.0.0.1", options.port), Handler)
+    server = RenderHTTPServer(("127.0.0.1", options.port), Handler)
     secret = os.environ.get("QUEUETIE_WORKER_KEY", "") if options.worker_bind else ""
     if secret and len(secret) < 24:
         raise RuntimeError("Set QUEUETIE_WORKER_KEY to a secret of at least 24 characters")

@@ -8,6 +8,7 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest.mock import patch
 from urllib.error import HTTPError
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
@@ -36,6 +37,17 @@ image = b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", 1, 1, 8, 2
 image += chunk(b"IDAT", zlib.compress(b"\x00\x82\x92\xa2")) + chunk(b"IEND", b"")
 path.write_bytes(image)
 """
+
+
+class ListenerTest(unittest.TestCase):
+    def test_numeric_listener_binds_without_reverse_dns(self):
+        sys.path.insert(0, str(PROJECT))
+        from lan import RenderHTTPServer, WorkerHandler
+
+        with patch("socket.getfqdn", side_effect=AssertionError("Reverse DNS during bind")):
+            with RenderHTTPServer(("127.0.0.1", 0), WorkerHandler) as listener:
+                self.assertEqual(listener.server_name, "127.0.0.1")
+                self.assertGreater(listener.server_port, 0)
 
 
 class FarmTest(unittest.TestCase):

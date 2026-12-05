@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 import shutil
 import socket
+from socketserver import TCPServer
 import subprocess
 import tempfile
 import threading
@@ -326,8 +327,16 @@ class WorkerHandler(BaseHTTPRequestHandler):
         pass
 
 
+class RenderHTTPServer(ThreadingHTTPServer):
+    def server_bind(self):
+        # The listeners already have a bound IP. Reverse DNS can block
+        # startup or delay the request that creates a team invitation.
+        TCPServer.server_bind(self)
+        self.server_name, self.server_port = self.server_address[:2]
+
+
 def serve_workers(address, port, secret, broker, authorize=None, tls=None):
-    server = ThreadingHTTPServer((address, port), WorkerHandler)
+    server = RenderHTTPServer((address, port), WorkerHandler)
     server.secret, server.broker, server.authorize = secret, broker, authorize
     if tls:
         server.socket = tls.wrap_socket(server.socket, server_side=True)
