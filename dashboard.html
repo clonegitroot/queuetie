@@ -172,7 +172,11 @@ async function request(path, action, values) {
     cache: 'no-store'
   });
   const result = await response.json();
-  if (!response.ok) throw Error(result.error || 'Request failed');
+  if (!response.ok) {
+    const error = Error(result.error || 'Request failed');
+    error.status = response.status;
+    throw error;
+  }
   return result;
 }
 const workstationSettings = document.querySelector('#workstation-settings');
@@ -960,7 +964,7 @@ async function poll() {
     showWorkers(status);
     if (activePanel === 'queue') await refreshJobs();
   } catch {
-    connection.textContent = 'Manager disconnected';
+    connection.textContent = error.status === 502 ? 'Team host unavailable' : error.status === 403 ? 'Team access expired or revoked' : 'Manager disconnected';
   } finally {
     setTimeout(poll, activePanel === 'queue' ? 1700 : 3000);
   }

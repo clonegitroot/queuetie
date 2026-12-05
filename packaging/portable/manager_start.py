@@ -14,11 +14,14 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from runtime_paths import data_directory
 
 def manager_online(dashboard):
-    try:
-        with urlopen(dashboard + "/workers", timeout=1) as response:
-            return isinstance(json.load(response).get("lan_enabled"), bool)
-    except (OSError, URLError, ValueError, AttributeError):
-        return False
+    for path, key in (("/health", "ready"), ("/workers", "lan_enabled")):
+        try:
+            with urlopen(dashboard + path, timeout=1) as response:
+                if isinstance(json.load(response).get(key), bool):
+                    return True
+        except (OSError, URLError, ValueError, AttributeError):
+            pass
+    return False
 
 
 def main():

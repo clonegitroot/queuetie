@@ -309,6 +309,13 @@ class FarmTest(unittest.TestCase):
         self.assertFalse(self.job(queued)["frames"])
         self.assertFalse(configure("resume")["paused"])
         self.until(lambda: self.job(queued)["state"] == "Complete")
+        self.request("/team/stop", "team")
+        with self.assertRaises(HTTPError) as disconnected:
+            urlopen(workstation + "/workers", timeout=5)
+        self.assertEqual(disconnected.exception.code, 502)
+        disconnected.exception.close()
+        with urlopen(workstation + "/health", timeout=5) as response:
+            self.assertTrue(json.load(response)["ready"])
         self.assertFalse(configure("leave")["helping"])
         self.assertTrue(configure("pause")["paused"])
         self.assertFalse(configure("resume")["paused"])

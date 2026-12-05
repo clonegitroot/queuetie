@@ -11,6 +11,7 @@ import shutil
 import socket
 from socketserver import TCPServer
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -333,6 +334,10 @@ class RenderHTTPServer(ThreadingHTTPServer):
         # startup or delay the request that creates a team invitation.
         TCPServer.server_bind(self)
         self.server_name, self.server_port = self.server_address[:2]
+
+    def handle_error(self, request, client_address):
+        if not isinstance(sys.exc_info()[1], (BrokenPipeError, ConnectionResetError, ConnectionAbortedError)):
+            super().handle_error(request, client_address)
 
 
 def serve_workers(address, port, secret, broker, authorize=None, tls=None):

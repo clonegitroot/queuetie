@@ -1042,7 +1042,7 @@ class Handler(BaseHTTPRequestHandler):
         try:
             request = Request(target, data=body, headers=headers, method=self.command)
             try:
-                upstream = open_endpoint(request, timeout=30)
+                upstream = open_endpoint(request, timeout=3 if url.path == "/workers" else 30)
             except HTTPError as exc:
                 upstream = exc
         except (OSError, ValueError):
@@ -1062,6 +1062,9 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         if not self.valid_host():
             self.respond(403, {"error": "Use the loopback address"})
+            return
+        if urlsplit(self.path).path == "/health" and not self.team_client():
+            self.respond(200, {"ready": True})
             return
         if not self.user():
             if self.team_client() and urlsplit(self.path).path == "/":

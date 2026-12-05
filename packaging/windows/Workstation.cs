@@ -25,13 +25,13 @@ internal sealed class Workstation : Form
     readonly object logLock = new object();
     Process manager;
     string blender;
-    bool online, busy, refreshing, closeAfterStop;
+    bool online, busy, refreshing, closeAfterStop, ownedReady;
     DateTime starting;
     string issue;
     string LogPath { get { return Path.Combine(support, "manager.log"); } }
 
     [STAThread]
-    static void Main(string[] args)
+    static int Main(string[] args)
     {
         Application.EnableVisualStyles();
         Application.SetCompatibleTextRenderingDefault(false);
@@ -46,9 +46,29 @@ internal sealed class Workstation : Form
                     app.DrawToBitmap(image, new Rectangle(0, 0, app.Width, app.Height));
                     image.Save(args[1], System.Drawing.Imaging.ImageFormat.Png);
                 }
-                return;
+                return 0;
+            }
+            if (args.Length == 1 && args[0] == "--startup-check")
+            {
+                int result = 1;
+                app.Shown += async delegate {
+                    try {
+                        app.Start();
+                        var timer = Stopwatch.StartNew();
+                        while (!app.online && app.manager != null && timer.Elapsed < TimeSpan.FromSeconds(60))
+                            await Task.Delay(250);
+                        if (app.online && await app.Stop()) result = 0;
+                    } finally {
+                        if (app.manager != null && !app.ownedReady) await app.Stop();
+                        app.closeAfterStop = true;
+                        app.Close();
+                    }
+                };
+                Application.Run(app);
+                return result;
             }
             Application.Run(app);
+            return 0;
         }
     }
 
@@ -175,10 +195,13 @@ internal sealed class Workstation : Form
         {
             Directory.CreateDirectory(support);
             var script = Path.Combine(suite, "Runtime", "manager_start.py");
-            File.WriteAllText(LogPath, "");
+            if (!File.Exists(script)) throw new FileNotFoundException("The queuetie runtime is missing. Run setup again.", script);
+            File.WriteAllText(LogPath, "Starting Blender: " + blender + Environment.NewLine);
+            ownedReady = false;
             var options = new ProcessStartInfo(blender, "--background --factory-startup --disable-autoexec --python-exit-code 1 --python \"" + script + "\"") {
                 CreateNoWindow = true, UseShellExecute = false, RedirectStandardOutput = true, RedirectStandardError = true, WorkingDirectory = suite
             };
+            options.EnvironmentVariables["PYTHONUNBUFFERED"] = "1";
             options.EnvironmentVariables["QUEUETIE_NO_BROWSER"] = "1";
             options.EnvironmentVariables["QUEUETIE_DESKTOP_STOP_KEY"] = stopKey;
             manager = new Process { StartInfo = options };
@@ -211,14 +234,30 @@ internal sealed class Workstation : Form
             manager.Dispose();
             manager = null;
         }
-        online = await Task.Run(delegate {
-            try { return Send("/workers", false).Contains("\"lan_enabled\""); }
-            catch (WebException) { return false; }
-        });
-        if (manager != null && !online && DateTime.UtcNow - starting > TimeSpan.FromSeconds(30) && !busy)
-            issue = "queuetie is taking longer to start. Open the log for details.";
-        refreshing = false;
-        if (!IsDisposed) UpdateControls();
+        try
+        {
+            var current = manager;
+            var ready = await Task.Run(delegate {
+                try { return Send("/health", false).Contains("\"ready\": true"); }
+                catch (WebException) {
+                    try { return Send("/workers", false).Contains("\"lan_enabled\""); }
+                    catch (WebException) { return false; }
+                }
+            });
+            if (manager == current && !busy)
+            {
+                online = ready;
+                if (ready && manager != null) { ownedReady = true; issue = null; }
+                if (manager != null && !ready && !ownedReady && DateTime.UtcNow - starting > TimeSpan.FromSeconds(30))
+                    issue = "Startup has not responded. Open the log or cancel and try again.";
+            }
+        }
+        catch (IOException ex) { issue = ex.Message; }
+        finally
+        {
+            refreshing = false;
+            if (!IsDisposed) UpdateControls();
+        }
     }
 
     async Task<bool> Stop()
@@ -227,10 +266,12 @@ internal sealed class Workstation : Form
         if (current == null) return true;
         busy = true;
         UpdateControls();
+        bool cancelStartup = !ownedReady;
         bool stopped = await Task.Run(delegate {
             if (current.HasExited) return true;
             try { Send("/desktop-stop", true); }
-            catch (WebException) { }
+            catch (WebException) { if (cancelStartup && !current.HasExited) current.Kill(); }
+            catch (IOException) { if (cancelStartup && !current.HasExited) current.Kill(); }
             return current.WaitForExit(6000);
         });
         if (stopped) { manager = null; current.Dispose(); online = false; issue = null; }
@@ -263,7 +304,7 @@ internal sealed class Workstation : Form
         status.ForeColor = online && issue == null ? Accent : Muted;
         blenderPath.Text = blender ?? "Choose blender.exe to get started.";
         open.Enabled = online;
-        toggle.Text = manager != null ? "Stop queuetie" : "Start queuetie";
+        toggle.Text = manager == null ? "Start queuetie" : ownedReady ? "Stop queuetie" : "Cancel startup";
         toggle.Enabled = !busy && (manager != null || !online);
         choose.Enabled = manager == null;
         log.Enabled = File.Exists(LogPath);

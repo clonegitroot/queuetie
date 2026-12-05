@@ -101,6 +101,10 @@ jobs:
           path: |
             ${{ runner.temp }}/queuetie-desktop/queuetie.exe
             ${{ runner.temp }}/queuetie-desktop/windows-preview.png
+      - uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/blender-5.2.4-windows-x64.zip
+          key: queuetie-blender-5.2.4-windows-x64
       - shell: pwsh
         run: |
           choco install nsis -y --no-progress
@@ -120,6 +124,31 @@ jobs:
           if (!(Test-Path (Join-Path $installed 'queuetie.exe'))) { throw 'Windows desktop app missing' }
           if (!(Test-Path (Join-Path $installed 'Start-queuetie-manager.cmd'))) { throw 'Manager launcher missing' }
           if (!(Test-Path (Join-Path $installed 'Start-queuetie-worker.cmd'))) { throw 'Worker launcher missing' }
+          # Exercise the installed GUI's Start and Stop flow with actual Blender.
+          $blenderVersion = '5.2.4'
+          $download = "https://download.blender.org/release/Blender5.2"
+          $archiveName = "blender-$blenderVersion-windows-x64.zip"
+          $archive = Join-Path $env:RUNNER_TEMP $archiveName
+          $checksum = Join-Path $env:RUNNER_TEMP 'blender.sha256'
+          curl.exe -fsSL --retry 2 -o $checksum "$download/blender-$blenderVersion.sha256"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if (!(Test-Path $archive)) {
+            curl.exe -fsSL --retry 2 -o $archive "$download/$archiveName"
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+          $entry = Get-Content $checksum | Select-String -SimpleMatch $archiveName
+          $expected = ("$entry" -split '\s+')[0]
+          if (!$expected -or (Get-FileHash $archive -Algorithm SHA256).Hash -ne $expected) {
+            throw 'Blender archive checksum mismatch'
+          }
+          $blenderDir = Join-Path $env:RUNNER_TEMP 'blender-check'
+          Expand-Archive $archive $blenderDir
+          $env:QUEUETIE_BLENDER = (Get-ChildItem $blenderDir -Recurse -Filter blender.exe | Select-Object -First 1).FullName
+          $env:QUEUETIE_DATA = Join-Path $env:RUNNER_TEMP 'queuetie-startup-queue'
+          $env:QUEUETIE_PORT = '18780'
+          $process = Start-Process (Join-Path $installed 'queuetie.exe') -ArgumentList '--startup-check' -Wait -PassThru
+          Get-Content (Join-Path $env:LOCALAPPDATA 'queuetie\manager.log')
+          if ($process.ExitCode -ne 0) { throw 'Installed Windows app did not start and stop with Blender' }
           $process = Start-Process (Join-Path $installed 'Uninstall.exe') -ArgumentList '/S' -Wait -PassThru
           if ($process.ExitCode -ne 0) { exit $process.ExitCode }
           if (Test-Path (Join-Path $installed 'Start-queuetie-manager.cmd')) { throw 'Launcher was not uninstalled' }
