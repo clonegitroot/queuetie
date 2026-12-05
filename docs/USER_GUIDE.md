@@ -4,17 +4,19 @@ A Blender render manager for a workstation or a private LAN. Submit from Blender
 
 ## Install the full suite
 
-Install Blender 4.5 or later, then extract the entire suite for your computer. Each download includes the manager, a LAN worker, and the same Blender extension. The packaged launchers use Blender’s Python runtime.
+Install Blender 4.5 or later. Each suite includes the desktop entry point,
+a LAN worker, and the same Blender extension. The packaged launchers use
+Blender’s Python runtime.
 
-| Platform | Manager | LAN worker |
+| Platform | Install | Open queuetie |
 | --- | --- | --- |
-| [macOS](https://github.com/clonegitroot/queuetie/releases/download/v0.2.4/queuetie-macos.zip) | Open **queuetie.app** | Double-click **Start Worker.command** |
-| [Windows](https://github.com/clonegitroot/queuetie/releases/download/v0.2.4/queuetie-windows.zip) | Double-click **Start-queuetie-manager.cmd** | Double-click **Start-queuetie-worker.cmd** |
-| [Linux](https://github.com/clonegitroot/queuetie/releases/download/v0.2.4/queuetie-linux.tar.gz) | Run **./Start-Manager.sh** | Run **./Start-Worker.sh** |
+| macOS | [DMG](https://github.com/clonegitroot/queuetie/releases/download/v0.2.7/queuetie-macos.dmg) | Drag **queuetie.app** into Applications |
+| Windows | [Setup EXE](https://github.com/clonegitroot/queuetie/releases/download/v0.2.7/queuetie-windows-setup.exe) | Choose **queuetie** from Start |
+| Linux | [Debian/Ubuntu package](https://github.com/clonegitroot/queuetie/releases/download/v0.2.7/queuetie-linux.deb) or [portable archive](https://github.com/clonegitroot/queuetie/releases/download/v0.2.7/queuetie-linux.tar.gz) | Choose **queuetie** from the app menu or run **./Start-Manager.sh** from the archive |
 
-In Blender, choose **Preferences → Get Extensions → Install from Disk** and select **Install in Blender.zip** from your suite. Enable Blender’s **Allow Online Access**. A [standalone copy of the extension](https://github.com/clonegitroot/queuetie/releases/download/v0.2.4/queuetie-0.2.4.zip) is also available.
+In Blender, choose **Preferences → Get Extensions → Install from Disk** and select **Install in Blender.zip** from your suite. Enable Blender’s **Allow Online Access**. A [standalone copy of the extension](https://github.com/clonegitroot/queuetie/releases/download/v0.2.7/queuetie-0.2.7.zip) is also available.
 
-The Mac app is a local, ad hoc signed build. Windows and Linux use portable launchers with the same browser dashboard. If Blender is installed in a custom location, select its executable when prompted or set `QUEUETIE_BLENDER`.
+The Mac app is ad hoc signed. The Windows installer is unsigned. If Blender is installed in a custom location, select its executable in the desktop app. The portable launchers also accept `QUEUETIE_BLENDER`.
 
 The manager stores its queue in `~/Library/Application Support/queuetie/Queue` on macOS, `%LOCALAPPDATA%/queuetie/Queue` on Windows, and `${XDG_DATA_HOME:-~/.local/share}/queuetie/Queue` on Linux. To keep an existing queue, stop the old manager first. On Mac, use **Choose Queue Folder** in the stopped app. In the portable launchers, set `QUEUETIE_DATA` to the existing folder before starting.
 

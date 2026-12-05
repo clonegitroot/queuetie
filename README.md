@@ -48,6 +48,13 @@ Install Blender 4.5 or later. Open **Preferences → Get Extensions → Install 
 
 The Mac package is ad hoc signed and the Windows installer is unsigned. [Installation, pairing, upgrades, and queue migration](docs/USER_GUIDE.md)
 
+<details>
+<summary>Windows desktop window</summary>
+
+![The Windows queuetie desktop app with dashboard, start, Blender selection, and log controls](docs/screenshots/windows-workstation.png)
+
+</details>
+
 ## The render queue
 
 - **Queued and Rendering** show upcoming jobs, priorities, and in-flight work.
