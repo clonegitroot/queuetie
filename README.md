@@ -27,26 +27,26 @@ Submit a scene from Blender, review a few frames, and send the full sequence to 
 | Your next task | How queuetie helps |
 | --- | --- |
 | **Check a shot before committing** | Render the first, middle, and last sample frames and inspect them in the browser. Promote the same scene snapshot to a full render. |
-| **Put more machines to work** | Pair a macOS, Windows, or Linux worker using one link. Assign jobs automatically, to a named worker, or to a pool. |
+| **Put more machines to work** | Invite a workstation to join your team queue and contribute render capacity. Assign jobs automatically, to a named worker, or to a pool. |
 | **Keep a shot moving** | Pause, resume, retry, or reassign work while keeping frames already published. Use Review and Done to track approval. |
-| **Render from a shared file server** | Map the same folder to each platform’s path. Blender flags external files outside the mapped roots before submission. |
+| **Render from a shared file server** | Pick and check your local share in the folder browser. Add its path on the other operating systems and let Blender flag dependencies outside the mapped roots. |
 | **Avoid redundant work** | Batch frames to reduce scene reloads. See measured frame times and batch suggestions. Publish PNG or OpenEXR sequences to your output folder. |
 
 ## Get started
 
 The dashboard has separate Queue, Workers, and Settings views. Workers use their computer names by default and can be renamed. Open a rendered job’s output folder from the queue. Frame thumbnails are generated on demand and use a bounded cache.
 
-Download the package for the machine that will host your queue. Each suite includes the manager, a LAN worker, and the same Blender extension.
+Install queuetie on each workstation. One workstation hosts the team queue and invites the others from **Settings → Share with your team**. Teammates join from **Workers → This workstation** and submit from Blender through their local queuetie endpoint. The team queue is available while its host is online.
 
 | Platform | Download | Start the manager |
 | --- | --- | --- |
-| macOS | [macOS disk image](https://github.com/clonegitroot/queuetie/releases/download/v0.2.6/queuetie-macos.dmg) | Drag **queuetie.app** into Applications and open it |
-| Windows | [Windows setup](https://github.com/clonegitroot/queuetie/releases/download/v0.2.6/queuetie-windows-setup.exe) | Open **queuetie Manager** from Start |
-| Linux | [Debian/Ubuntu package](https://github.com/clonegitroot/queuetie/releases/download/v0.2.6/queuetie-linux.deb) · [Portable archive](https://github.com/clonegitroot/queuetie/releases/download/v0.2.6/queuetie-linux.tar.gz) | Open **queuetie Manager** from the app menu or run **./Start-Manager.sh** from the archive |
+| macOS | [macOS disk image](https://github.com/clonegitroot/queuetie/releases/download/v0.2.7/queuetie-macos.dmg) | Drag **queuetie.app** into Applications and open it |
+| Windows | [Windows setup](https://github.com/clonegitroot/queuetie/releases/download/v0.2.7/queuetie-windows-setup.exe) | Open **queuetie** from Start. The desktop window controls the service and opens the dashboard |
+| Linux | [Debian/Ubuntu package](https://github.com/clonegitroot/queuetie/releases/download/v0.2.7/queuetie-linux.deb) · [Portable archive](https://github.com/clonegitroot/queuetie/releases/download/v0.2.7/queuetie-linux.tar.gz) | Open **queuetie** from the app menu or run **./Start-Manager.sh** from the archive |
 
 Install Blender 4.5 or later. Open **Preferences → Get Extensions → Install from Disk**, choose **Install in Blender.zip** from the suite, and enable Blender’s **Allow Online Access**. Save a scene, then choose **Output Properties → queuetie → Test Frames**.
 
-The Mac package is ad hoc signed. This is a private validation release, so downloads require GitHub access. [Installation, pairing, upgrades, and queue migration](docs/USER_GUIDE.md)
+The Mac package is ad hoc signed and the Windows installer is unsigned. [Installation, pairing, upgrades, and queue migration](docs/USER_GUIDE.md)
 
 ## The render queue
 
@@ -54,7 +54,7 @@ The Mac package is ad hoc signed. This is a private validation release, so downl
 - **Review** gives completed test and production frames a place to wait for approval.
 - **Done and Needs Attention** distinguish accepted work from paused, failed, and aborted jobs.
 
-Open a job to view frames, render logs, and activity. Use the Workers panel to pair machines, manage pools, map shared folders, and check performance. The same browser dashboard runs on all three platforms.
+Open a job to view frames, render logs, and activity. Use the Workers panel to pair machines, manage pools, and check performance. Open **Settings → Shared asset folders** to browse the local mount and map it to its equivalent paths on other computers. The same browser dashboard runs on all three platforms.
 
 ## Render modules
 
@@ -67,4 +67,4 @@ Blender is the default renderer. **Color Bars** is a bundled reference module th
 - [Studio deployment](deploy/studio/README.md) for authenticated multi-user access, worker TLS, and the optional Kubernetes recovery deployment.
 - [Build and release guide](docs/RELEASING.md) for validation, packaging, GitHub releases, and the Vibes project.
 
-[Release notes and all downloads](https://github.com/clonegitroot/queuetie/releases/tag/v0.2.6)
+[Release notes and all downloads](https://github.com/clonegitroot/queuetie/releases/tag/v0.2.7)

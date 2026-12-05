@@ -39,13 +39,14 @@ def build(suite, version, icon, output):
     for path in suite.rglob("*"):
         if path.is_file():
             files.append((f"./opt/queuetie/{path.relative_to(suite)}", path.read_bytes(), path.stat().st_mode & 0o777))
-    for role, name in (("Manager", "queuetie Manager"), ("Worker", "queuetie Worker")):
+    for role, name in (("Manager", "queuetie"), ("Worker", "queuetie Worker")):
         command = f"queuetie-{role.lower()}"
         script = f'#!/bin/sh\nexec /opt/queuetie/Start-{role}.sh "$@"\n'
         desktop = (f"[Desktop Entry]\nType=Application\nName={name}\nExec={command}\n"
                    "Icon=queuetie\nTerminal=true\nCategories=Graphics;Utility;\n")
-        files.extend(((f"./usr/bin/{command}", script.encode(), 0o755),
-                      (f"./usr/share/applications/{command}.desktop", desktop.encode(), 0o644)))
+        files.append((f"./usr/bin/{command}", script.encode(), 0o755))
+        if role == "Manager":
+            files.append((f"./usr/share/applications/{command}.desktop", desktop.encode(), 0o644))
     files.append(("./usr/share/icons/hicolor/320x320/apps/queuetie.png", icon.read_bytes(), 0o644))
     output.write_bytes(b"!<arch>\n" + ar_member("debian-binary", b"2.0\n")
                        + ar_member("control.tar.gz", tar_bytes([("./control", control.encode(), 0o644)]))

@@ -26,8 +26,15 @@ Section "Install queuetie"
   File /r "${SUITE_SOURCE}\*"
   WriteUninstaller "$INSTDIR\Uninstall.exe"
   CreateDirectory "$SMPROGRAMS\queuetie"
-  CreateShortcut "$SMPROGRAMS\queuetie\queuetie Manager.lnk" "$INSTDIR\Start-queuetie-manager.cmd"
-  CreateShortcut "$SMPROGRAMS\queuetie\queuetie Worker.lnk" "$INSTDIR\Start-queuetie-worker.cmd"
+  Delete "$SMPROGRAMS\queuetie\queuetie Manager.lnk"
+  Delete "$SMPROGRAMS\queuetie\queuetie Worker.lnk"
+  IfFileExists "$INSTDIR\queuetie.exe" native_shortcut console_shortcut
+  native_shortcut:
+    CreateShortcut "$SMPROGRAMS\queuetie\queuetie.lnk" "$INSTDIR\queuetie.exe"
+    Goto shortcut_done
+  console_shortcut:
+    CreateShortcut "$SMPROGRAMS\queuetie\queuetie.lnk" "$INSTDIR\Start-queuetie-manager.cmd"
+  shortcut_done:
   CreateShortcut "$SMPROGRAMS\queuetie\Setup Guide.lnk" "$INSTDIR\Read Me.txt"
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\queuetie" "DisplayName" "queuetie"
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\queuetie" "DisplayVersion" "${VERSION}"
@@ -37,12 +44,14 @@ Section "Install queuetie"
 SectionEnd
 
 Section "Uninstall"
+  Delete "$SMPROGRAMS\queuetie\queuetie.lnk"
   SetShellVarContext current
   Delete "$SMPROGRAMS\queuetie\queuetie Manager.lnk"
   Delete "$SMPROGRAMS\queuetie\queuetie Worker.lnk"
   Delete "$SMPROGRAMS\queuetie\Setup Guide.lnk"
   RMDir "$SMPROGRAMS\queuetie"
   RMDir /r "$INSTDIR\Runtime"
+  Delete "$INSTDIR\queuetie.exe"
   Delete "$INSTDIR\Start-queuetie-manager.cmd"
   Delete "$INSTDIR\Start-queuetie-worker.cmd"
   Delete "$INSTDIR\Read Me.txt"

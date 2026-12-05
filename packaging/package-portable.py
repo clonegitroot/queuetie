@@ -1,5 +1,6 @@
 """Assemble suite archives with the same manager, worker, and Blender extension."""
 from pathlib import Path
+import os
 import shutil
 import sys
 import tarfile
@@ -52,6 +53,8 @@ def package(stage):
         name = f"Start-queuetie-{role}.cmd"
         windows_script(name, windows / name)
     windows_script("README.txt", windows / "Read Me.txt")
+    if workstation := os.environ.get("QUEUETIE_WINDOWS_APP"):
+        shutil.copyfile(workstation, windows / "queuetie.exe")
     shutil.copyfile(extension, windows / "Install in Blender.zip")
     archive_zip(ROOT / "queuetie-windows.zip", windows)
 

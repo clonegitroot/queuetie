@@ -78,6 +78,28 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
+      - run: python -m pip install pillow
+      - name: Build and verify the native Windows window
+        shell: pwsh
+        run: |
+          $desktop = Join-Path $env:RUNNER_TEMP 'queuetie-desktop'
+          New-Item -ItemType Directory -Path $desktop | Out-Null
+          $app = Join-Path $desktop 'queuetie.exe'
+          $icon = Join-Path $desktop 'queuetie.ico'
+          python packaging/windows/make-icon.py docs/app-icon.png $icon
+          $compiler = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
+          & $compiler /nologo /target:winexe /optimize+ "/out:$app" "/win32icon:$icon" /reference:System.Windows.Forms.dll /reference:System.Drawing.dll packaging/windows/Workstation.cs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $preview = Join-Path $desktop 'windows-preview.png'
+          $process = Start-Process $app -ArgumentList ('--preview "' + $preview + '"') -Wait -PassThru
+          if ($process.ExitCode -ne 0 -or !(Test-Path $preview)) { throw 'Windows UI failed to launch and render' }
+          "QUEUETIE_WINDOWS_APP=$app" >> $env:GITHUB_ENV
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-desktop
+          path: |
+            ${{ runner.temp }}/queuetie-desktop/queuetie.exe
+            ${{ runner.temp }}/queuetie-desktop/windows-preview.png
       - shell: pwsh
         run: |
           choco install nsis -y --no-progress
@@ -94,6 +116,7 @@ jobs:
           $process = Start-Process $installer -ArgumentList '/S' -Wait -PassThru
           if ($process.ExitCode -ne 0) { exit $process.ExitCode }
           $installed = Join-Path $env:LOCALAPPDATA 'Programs\queuetie'
+          if (!(Test-Path (Join-Path $installed 'queuetie.exe'))) { throw 'Windows desktop app missing' }
           if (!(Test-Path (Join-Path $installed 'Start-queuetie-manager.cmd'))) { throw 'Manager launcher missing' }
           if (!(Test-Path (Join-Path $installed 'Start-queuetie-worker.cmd'))) { throw 'Worker launcher missing' }
           $process = Start-Process (Join-Path $installed 'Uninstall.exe') -ArgumentList '/S' -Wait -PassThru

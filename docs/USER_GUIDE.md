@@ -20,7 +20,7 @@ The manager stores its queue in `~/Library/Application Support/queuetie/Queue` o
 
 ## Native installers
 
-Build the 0.2.6 installers using the [release guide](RELEASING.md). The Mac DMG installs through the Applications folder. The Windows setup adds Manager and Worker to the Start menu and an uninstall entry to Windows Settings. The Debian package installs Manager and Worker desktop entries on Debian-based distributions. Other Linux distributions can use the portable tarball. The native installers keep queues and pairing settings in the existing per-user data folders.
+Build the installers using the [release guide](RELEASING.md). The Mac DMG installs through the Applications folder. Windows setup adds queuetie to the Start menu and an uninstall entry to Windows Settings. The Debian package installs a queuetie desktop entry on Debian-based distributions. Other Linux distributions can use the portable tarball. The native installers keep queues and pairing settings in the existing per-user data folders.
 
 ## Dashboard layout
 
@@ -62,9 +62,16 @@ Use `--worker-bind <LAN IP>` to choose a network interface. Advanced workers can
 
 This release supports one active Blender scene per submission. External assets can be packed or referenced through shared-folder mappings. Other render engines’ applications and an iPhone companion are outside this release.
 
+### Windows desktop window
+
+Open **queuetie** from Start. If Blender is unavailable, choose your
+`blender.exe`. Select **Start queuetie**, then **Open dashboard** to manage
+the queue. The desktop window also opens the Blender extension, queue folder,
+and manager log. Closing a window that started queuetie stops that process.
+
 ## Shared Blender assets
 
-In the dashboard, open **Settings → Shared asset folders → Add shared folder**. Each mapping describes the same physical folder as seen by Blender on each platform. Mount the share before starting the manager or worker.
+In the dashboard, open **Settings → Shared asset folders → Add shared folder**. Each mapping describes the same physical folder as seen by Blender on each platform. Mount the share before starting the manager or worker. Use **Browse folders** to choose the folder on this computer and **Check this folder** to confirm queuetie can open it. Enter the equivalent path for each other operating system. Checks on this computer cover its own mount. Workers check their mapped paths when they render.
 
 ```json
 [
@@ -121,3 +128,26 @@ Stop any active manager or worker before replacing its app or launcher files. Qu
 ## Build and verify
 
 Run `packaging/build-release.sh` on macOS with Xcode and Python 3.11+ to rebuild all platform archives and the Blender extension. Run `python3 tests/test_farm.py -v` on macOS or Linux to check queue controls, distributed assignment, and worker disconnect recovery.
+
+
+## Use queuetie on a team
+
+Open **queuetie** on each artist’s computer. On the workstation hosting the queue,
+open **Settings → Share with your team**, select the teammate’s access, and
+leave **Allow workstation rendering** selected. Send them the one-use invite.
+On their workstation, open **Workers → This workstation**, paste it, and choose
+**Join team queue**. Their dashboard and local Blender endpoint now use the
+host’s team queue. They can reuse their existing Blender extension preferences.
+
+Use **Render for another queue** with a worker-only pairing link when a machine
+should lend render capacity while leaving its dashboard attached to its own
+queue. **Pause rendering** lets active work finish and leaves compatible
+remote workers eligible for new jobs. **Stop helping** returns the workstation
+to its own queue.
+
+An invite works once and expires in 10 minutes. Team dashboard access lasts up
+to 24 hours while the host stays running. The host can disconnect team
+dashboards from Settings and manage worker pairing separately under Workers.
+Use this preview on a trusted LAN. The team queue currently requires its hosting
+workstation to stay online. For remote access and centralized identity, use the
+HTTPS studio gateway.

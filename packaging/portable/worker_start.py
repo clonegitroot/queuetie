@@ -2,23 +2,13 @@
 import os
 from pathlib import Path
 import sys
-from urllib.parse import unquote, urlsplit
 from uuid import uuid4
 
 import bpy
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from lan import DEVICES, default_device, worker_loop
+from lan import DEVICES, default_device, pairing_details, worker_loop
 from runtime_paths import data_directory
-
-
-def pairing_details(value):
-    parsed = urlsplit(value)
-    if (parsed.scheme not in ("http", "https") or not parsed.hostname or not parsed.port
-            or parsed.username or parsed.password or parsed.path not in ("", "/")
-            or parsed.query or not parsed.fragment):
-        raise ValueError("Copy the full link from Pair worker in the manager dashboard.")
-    return parsed._replace(path="", fragment="").geturl(), unquote(parsed.fragment)
 
 
 def main():

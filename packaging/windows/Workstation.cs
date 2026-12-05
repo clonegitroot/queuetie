@@ -1,0 +1,271 @@
+using System;
+using System.Diagnostics;
+using System.Drawing;
+using System.IO;
+using System.Linq;
+using System.Net;
+using System.Text;
+using System.Threading.Tasks;
+using System.Windows.Forms;
+
+internal sealed class Workstation : Form
+{
+    static readonly Color Ink = Color.FromArgb(21, 28, 23);
+    static readonly Color Panel = Color.FromArgb(30, 40, 33);
+    static readonly Color TextColor = Color.FromArgb(237, 243, 234);
+    static readonly Color Muted = Color.FromArgb(174, 193, 179);
+    static readonly Color Accent = Color.FromArgb(197, 237, 163);
+    readonly string suite = AppDomain.CurrentDomain.BaseDirectory;
+    readonly string support = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "queuetie");
+    readonly string dashboard = "http://127.0.0.1:" + (Environment.GetEnvironmentVariable("QUEUETIE_PORT") ?? "8765");
+    readonly string stopKey = Guid.NewGuid().ToString("N") + Guid.NewGuid().ToString("N");
+    readonly Label status = new Label(), blenderPath = new Label();
+    readonly Button open, toggle, choose, log;
+    readonly Timer timer = new Timer { Interval = 1200 };
+    readonly object logLock = new object();
+    Process manager;
+    string blender;
+    bool online, busy, refreshing, closeAfterStop;
+    DateTime starting;
+    string issue;
+    string LogPath { get { return Path.Combine(support, "manager.log"); } }
+
+    [STAThread]
+    static void Main(string[] args)
+    {
+        Application.EnableVisualStyles();
+        Application.SetCompatibleTextRenderingDefault(false);
+        using (var app = new Workstation())
+        {
+            if (args.Length == 2 && args[0] == "--preview")
+            {
+                app.Show();
+                Application.DoEvents();
+                using (var image = new Bitmap(app.Width, app.Height))
+                {
+                    app.DrawToBitmap(image, new Rectangle(0, 0, app.Width, app.Height));
+                    image.Save(args[1], System.Drawing.Imaging.ImageFormat.Png);
+                }
+                return;
+            }
+            Application.Run(app);
+        }
+    }
+
+    Workstation()
+    {
+        Text = "queuetie";
+        Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
+        Font = new Font("Segoe UI", 10);
+        BackColor = Ink;
+        ForeColor = TextColor;
+        StartPosition = FormStartPosition.CenterScreen;
+        AutoScaleMode = AutoScaleMode.Dpi;
+        ClientSize = new Size(680, 410);
+        MinimumSize = new Size(625, 450);
+
+        var root = new TableLayoutPanel { Dock = DockStyle.Fill, Padding = new Padding(30, 22, 30, 17), ColumnCount = 1, RowCount = 6 };
+        root.RowStyles.Add(new RowStyle(SizeType.Absolute, 55));
+        root.RowStyles.Add(new RowStyle(SizeType.Absolute, 37));
+        root.RowStyles.Add(new RowStyle(SizeType.Absolute, 56));
+        root.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+        root.RowStyles.Add(new RowStyle(SizeType.Absolute, 46));
+        root.RowStyles.Add(new RowStyle(SizeType.Absolute, 27));
+        Controls.Add(root);
+
+        var title = new Label { Text = "queuetie", Font = new Font("Segoe UI Semibold", 27), Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleLeft };
+        root.Controls.Add(title);
+        status.AutoEllipsis = true;
+        status.Dock = DockStyle.Fill;
+        status.TextAlign = ContentAlignment.MiddleLeft;
+        root.Controls.Add(status);
+
+        var actions = Row();
+        open = Action("Open dashboard", true, delegate { OpenTarget(dashboard); });
+        toggle = Action("Start queuetie", false, async delegate { if (manager != null) await Stop(); else Start(); });
+        actions.Controls.Add(open);
+        actions.Controls.Add(toggle);
+        root.Controls.Add(actions);
+
+        var card = new TableLayoutPanel { Dock = DockStyle.Fill, BackColor = Panel, Padding = new Padding(16, 10, 12, 9), ColumnCount = 2, RowCount = 2, Margin = new Padding(0, 7, 0, 8) };
+        card.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        card.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        card.RowStyles.Add(new RowStyle(SizeType.Absolute, 31));
+        card.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+        card.Controls.Add(new Label { Text = "Blender installation", Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleLeft }, 0, 0);
+        blenderPath.Dock = DockStyle.Fill;
+        blenderPath.AutoEllipsis = true;
+        blenderPath.ForeColor = Muted;
+        card.Controls.Add(blenderPath, 0, 1);
+        choose = Action("Choose Blender…", false, delegate { PickBlender(); });
+        card.Controls.Add(choose, 1, 0);
+        card.SetRowSpan(choose, 2);
+        root.Controls.Add(card);
+
+        var links = Row();
+        links.Controls.Add(Action("Blender extension", false, delegate { OpenTarget("explorer.exe", "/select,\"" + Path.Combine(suite, "Install in Blender.zip") + "\""); }));
+        links.Controls.Add(Action("Queue folder", false, delegate {
+            var queue = Environment.GetEnvironmentVariable("QUEUETIE_DATA") ?? Path.Combine(support, "Queue");
+            try { Directory.CreateDirectory(queue); OpenTarget(queue); }
+            catch (Exception ex) { issue = ex.Message; UpdateControls(); }
+        }));
+        log = Action("Open log", false, delegate { OpenTarget(LogPath); });
+        links.Controls.Add(log);
+        root.Controls.Add(links);
+        root.Controls.Add(new Label { Text = "Manage jobs, workers, and shared folders from the dashboard.", ForeColor = Muted, Dock = DockStyle.Fill });
+        blender = FindBlender();
+        timer.Tick += async delegate { await RefreshStatus(); };
+        Shown += async delegate { timer.Start(); await RefreshStatus(); };
+        FormClosing += async delegate(object sender, FormClosingEventArgs e) {
+            if (closeAfterStop || manager == null) return;
+            e.Cancel = true;
+            if (!busy && await Stop()) { closeAfterStop = true; Close(); }
+        };
+        UpdateControls();
+    }
+
+    static FlowLayoutPanel Row()
+    {
+        return new FlowLayoutPanel { Dock = DockStyle.Fill, WrapContents = false, Margin = Padding.Empty, Padding = Padding.Empty };
+    }
+
+    static Button Action(string label, bool primary, EventHandler click)
+    {
+        var button = new Button { Text = label, AutoSize = true, Height = 36, Padding = new Padding(11, 0, 11, 0), Margin = new Padding(0, 4, 9, 4), FlatStyle = FlatStyle.Flat, BackColor = primary ? Accent : Panel, ForeColor = primary ? Ink : TextColor, UseVisualStyleBackColor = false };
+        button.FlatAppearance.BorderColor = primary ? Accent : Color.FromArgb(66, 87, 72);
+        button.Click += click;
+        return button;
+    }
+
+    string FindBlender()
+    {
+        var configured = Environment.GetEnvironmentVariable("QUEUETIE_BLENDER");
+        if (File.Exists(configured)) return configured;
+        var preference = Path.Combine(support, "blender-path.txt");
+        if (File.Exists(preference))
+        {
+            configured = File.ReadAllText(preference).Trim();
+            if (File.Exists(configured)) return configured;
+        }
+        var folder = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "Blender Foundation");
+        return Directory.Exists(folder) ? Directory.GetDirectories(folder, "Blender*").OrderByDescending(x => Directory.GetLastWriteTimeUtc(x)).Select(x => Path.Combine(x, "blender.exe")).FirstOrDefault(File.Exists) : null;
+    }
+
+    void PickBlender()
+    {
+        using (var picker = new OpenFileDialog { Title = "Choose Blender", Filter = "Blender executable|blender.exe", CheckFileExists = true })
+        {
+            if (picker.ShowDialog(this) != DialogResult.OK) return;
+            try
+            {
+                Directory.CreateDirectory(support);
+                File.WriteAllText(Path.Combine(support, "blender-path.txt"), picker.FileName);
+                blender = picker.FileName;
+                issue = null;
+            }
+            catch (IOException ex) { issue = ex.Message; }
+        }
+        UpdateControls();
+    }
+
+    void Start()
+    {
+        if (blender == null) { PickBlender(); if (blender == null) return; }
+        try
+        {
+            Directory.CreateDirectory(support);
+            var script = Path.Combine(suite, "Runtime", "manager_start.py");
+            File.WriteAllText(LogPath, "");
+            var options = new ProcessStartInfo(blender, "--background --factory-startup --disable-autoexec --python-exit-code 1 --python \"" + script + "\"") {
+                CreateNoWindow = true, UseShellExecute = false, RedirectStandardOutput = true, RedirectStandardError = true, WorkingDirectory = suite
+            };
+            options.EnvironmentVariables["QUEUETIE_NO_BROWSER"] = "1";
+            options.EnvironmentVariables["QUEUETIE_DESKTOP_STOP_KEY"] = stopKey;
+            manager = new Process { StartInfo = options };
+            manager.OutputDataReceived += Record;
+            manager.ErrorDataReceived += Record;
+            manager.Start();
+            manager.BeginOutputReadLine();
+            manager.BeginErrorReadLine();
+            starting = DateTime.UtcNow;
+            issue = null;
+        }
+        catch (Exception ex) { issue = ex.Message; if (manager != null) manager.Dispose(); manager = null; }
+        UpdateControls();
+    }
+
+    void Record(object sender, DataReceivedEventArgs entry)
+    {
+        if (entry.Data == null) return;
+        try { lock (logLock) File.AppendAllText(LogPath, entry.Data + Environment.NewLine, Encoding.UTF8); }
+        catch (IOException) { }
+    }
+
+    async Task RefreshStatus()
+    {
+        if (refreshing || busy) return;
+        refreshing = true;
+        if (manager != null && manager.HasExited)
+        {
+            issue = manager.ExitCode == 0 ? null : "queuetie stopped. Open the log for details.";
+            manager.Dispose();
+            manager = null;
+        }
+        online = await Task.Run(delegate {
+            try { return Send("/workers", false).Contains("\"lan_enabled\""); }
+            catch (WebException) { return false; }
+        });
+        if (manager != null && !online && DateTime.UtcNow - starting > TimeSpan.FromSeconds(30) && !busy)
+            issue = "queuetie is taking longer to start. Open the log for details.";
+        refreshing = false;
+        if (!IsDisposed) UpdateControls();
+    }
+
+    async Task<bool> Stop()
+    {
+        var current = manager;
+        if (current == null) return true;
+        busy = true;
+        UpdateControls();
+        bool stopped = await Task.Run(delegate {
+            if (current.HasExited) return true;
+            try { Send("/desktop-stop", true); }
+            catch (WebException) { }
+            return current.WaitForExit(6000);
+        });
+        if (stopped) { manager = null; current.Dispose(); online = false; issue = null; }
+        else issue = "Could not stop queuetie yet. Try again once it has started.";
+        busy = false;
+        UpdateControls();
+        return stopped;
+    }
+
+    string Send(string endpoint, bool post)
+    {
+        var request = (HttpWebRequest)WebRequest.Create(dashboard + endpoint);
+        request.Proxy = null;
+        request.Timeout = 1400;
+        request.ReadWriteTimeout = 1400;
+        if (post) { request.Method = "POST"; request.ContentLength = 0; request.Headers["X-Queuetie-Desktop-Key"] = stopKey; }
+        using (var response = request.GetResponse())
+        using (var reader = new StreamReader(response.GetResponseStream())) return reader.ReadToEnd();
+    }
+
+    void OpenTarget(string target, string args = "")
+    {
+        try { Process.Start(new ProcessStartInfo(target, args) { UseShellExecute = true }); }
+        catch (Exception ex) { issue = ex.Message; UpdateControls(); }
+    }
+
+    void UpdateControls()
+    {
+        status.Text = busy ? "Stopping queuetie…" : issue ?? (online ? "●  Dashboard online" : manager != null ? "Starting queuetie…" : "○  queuetie is stopped");
+        status.ForeColor = online && issue == null ? Accent : Muted;
+        blenderPath.Text = blender ?? "Choose blender.exe to get started.";
+        open.Enabled = online;
+        toggle.Text = manager != null ? "Stop queuetie" : "Start queuetie";
+        toggle.Enabled = !busy && (manager != null || !online);
+        choose.Enabled = manager == null;
+        log.Enabled = File.Exists(LogPath);
+    }
+}

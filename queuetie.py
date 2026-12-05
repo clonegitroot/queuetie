@@ -21,11 +21,14 @@ import sys
 import threading
 import tempfile
 from time import monotonic, time
+from http.cookies import SimpleCookie, CookieError
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.error import HTTPError
+from urllib.request import Request
 from urllib.parse import parse_qs, quote, urlsplit
 from uuid import uuid4
 
-from lan import Broker, serve_workers
+from lan import Broker, open_endpoint, pairing_details, serve_workers, worker_loop
 from asset_paths import PLATFORMS, absolute, mapped_path, platform_name, validate_mappings
 from thumbnails import image_bytes
 from updates import VERSION, check_update
@@ -282,7 +285,7 @@ def process_frames(job, take_frame, blender, device, stopped, shutdown, broker=N
             remote = broker.render(scene, output, frame, job["mode"], active, job["blender_version"], output_format, target_worker, assets)
         if not active():
             return
-        if target_worker not in ("", "local") and not remote:
+        if (target_worker not in ("", "local") or not job.get("_allow_local", True)) and not remote:
             raise ValueError("Assigned worker is unavailable. Reassign or retry remaining frames.")
         with (folder / "render.log").open("ab", buffering=0) as log:
             if remote:
@@ -452,7 +455,7 @@ def process_remote_batches(job, frames, blender, device, stopped, shutdown, brok
                 remaining.put(frame)
         if active() and not remaining.empty():
             process_frames(job, remaining.get_nowait, blender, device, stopped, shutdown,
-                           broker if target else None, lane)
+                           broker if target or not job.get("_allow_local", True) else None, lane)
 
 def compatible_workers(broker, version, output_format, target="", assets=None):
     return [worker for worker in broker.snapshot() if worker["online"] and not worker["draining"]
@@ -461,7 +464,99 @@ def compatible_workers(broker, version, output_format, target="", assets=None):
             and output_format in worker["formats"] and (not version or not worker["version"] or worker["version"] == version)]
 
 
-def render_loop(blender, cycles_device, pairing, version, shutdown):
+class Workstation:
+    def __init__(self, path, blender, device, version):
+        self.path = path
+        self.blender, self.device, self.version = blender, device, version
+        self.lock = threading.Lock()
+        self.thread = None
+        self.shutdown = None
+        self.last_contact = 0
+        self.error = ""
+        self.settings = {"identity": uuid4().hex, "link": "", "paused": False, "queue": None}
+        if path.is_file():
+            try:
+                self.settings.update(json.loads(path.read_text(encoding="utf-8")))
+            except (OSError, ValueError):
+                self.error = "Unable to read saved workstation settings."
+        if self.settings["link"]:
+            try:
+                self.start()
+            except ValueError as exc:
+                self.error = str(exc)
+
+    def start(self):
+        address, secret = pairing_details(self.settings["link"])
+        self.shutdown = threading.Event()
+        self.last_contact, self.error = 0, ""
+
+        def contact():
+            self.last_contact = monotonic()
+
+        def run():
+            try:
+                worker_loop(address, secret, self.blender, self.device, self.version,
+                            identity=self.settings["identity"], shutdown=self.shutdown, on_contact=contact,
+                            can_claim=lambda: not self.settings["paused"])
+            except (SystemExit, OSError, ValueError) as exc:
+                self.error = str(exc)
+
+        self.thread = threading.Thread(target=run, daemon=True)
+        self.thread.start()
+
+    def status(self):
+        with self.lock:
+            helping = bool(self.settings["link"])
+            return {"helping": helping, "paused": self.settings["paused"],
+                    "shared_queue": bool(self.settings["queue"]),
+                    "online": helping and bool(self.thread and self.thread.is_alive())
+                    and self.last_contact > 0 and monotonic() - self.last_contact < 20, "error": self.error}
+
+    def queue(self):
+        with self.lock:
+            return self.settings["queue"]
+
+    def change(self, action, link="", queue=None):
+        with self.lock:
+            if action == "join":
+                pairing_details(link)
+                if self.thread and self.thread.is_alive():
+                    raise ValueError("Disconnect the current team before joining another.")
+            settings = dict(self.settings)
+            if action == "join":
+                settings.update(link=link, queue=queue)
+            elif action == "leave":
+                settings.update(link="", queue=None)
+            else:
+                settings["paused"] = action == "pause"
+            with tempfile.NamedTemporaryFile(mode="w", dir=self.path.parent, delete=False, encoding="utf-8") as file:
+                temp = Path(file.name)
+                try:
+                    json.dump(settings, file)
+                    file.close()
+                    temp.replace(self.path)
+                finally:
+                    temp.unlink(missing_ok=True)
+            self.settings = settings
+            if action == "leave" and self.shutdown:
+                self.shutdown.set()
+                self.error = ""
+            elif action == "join":
+                self.start()
+
+    def available(self):
+        with self.lock:
+            return not (self.settings["link"] or self.settings["paused"]
+                        or (self.thread and self.thread.is_alive()))
+
+    def stop(self):
+        if self.shutdown:
+            self.shutdown.set()
+        if self.thread:
+            self.thread.join(timeout=3)
+
+
+def render_loop(blender, cycles_device, pairing, version, shutdown, workstation):
     next_cleanup = 0
     while not shutdown.is_set():
         if monotonic() >= next_cleanup:
@@ -479,15 +574,23 @@ def render_loop(blender, cycles_device, pairing, version, shutdown):
             broker = pairing.broker if pairing.listener else None
             for candidate in db.execute("SELECT * FROM jobs WHERE state = 'Queued' ORDER BY priority DESC, COALESCE(queue_position, rowid), rowid"):
                 target = candidate["worker_target"]
+                allow_local = workstation.available()
                 format_name = "PNG" if candidate["mode"] == "test" else candidate["output_format"]
-                if target not in ("", "local") and (
-                    not broker or not compatible_workers(broker, candidate["blender_version"] or version, format_name, target, asset_settings(ROOT / candidate["id"]))
+                needs_remote = target not in ("", "local") or not allow_local
+                reason = ""
+                if target == "local" and not allow_local:
+                    reason = "Waiting for this workstation to resume local rendering."
+                elif needs_remote and (
+                    not broker or not compatible_workers(broker, candidate["blender_version"] or version,
+                                                         format_name, target, asset_settings(ROOT / candidate["id"]))
                 ):
-                    reason = "Waiting for the assigned worker or pool to come online with a compatible renderer."
+                    reason = "Waiting for a compatible render worker."
+                if reason:
                     if candidate["error"] != reason:
                         db.execute("UPDATE jobs SET error = ? WHERE id = ?", (reason, candidate["id"]))
                     continue
-                job = candidate
+                job = dict(candidate)
+                job["_allow_local"] = allow_local
                 db.execute("UPDATE jobs SET state = 'Rendering', error = '' WHERE id = ?", (job["id"],))
                 break
         if not job:
@@ -496,7 +599,6 @@ def render_loop(blender, cycles_device, pairing, version, shutdown):
         try:
             if job["blender_version"] and version and job["blender_version"] != version:
                 raise ValueError(f"Scene requires {renderer.DISPLAY_NAME} {job['blender_version']}. The manager uses {version}.")
-            job = dict(job)
             job["blender_version"] = job["blender_version"] or version
             broker = pairing.broker if pairing.listener else None
             frames = Queue()
@@ -506,7 +608,7 @@ def render_loop(blender, cycles_device, pairing, version, shutdown):
             output_format = "PNG" if job["mode"] == "test" else job["output_format"]
             target = job["worker_target"]
             assets = asset_settings(ROOT / job["id"])
-            if target not in ("", "local"):
+            if target not in ("", "local") or not job["_allow_local"]:
                 if not broker or not compatible_workers(broker, job["blender_version"], output_format, target, assets):
                     raise ValueError("Assigned worker is unavailable or incompatible. Choose another worker or Auto.")
                 if job["batch_size"] != 1:
@@ -592,7 +694,7 @@ def lan_address():
         address = route.getsockname()[0]
     ip = ipaddress.IPv4Address(address)
     if ip.is_loopback or ip.is_link_local or not ip.is_private:
-        raise ValueError("Connect the Mac and Windows PC to the same private network first")
+        raise ValueError("Connect this computer to a private network first")
     return address
 
 
@@ -702,6 +804,95 @@ def desktop_opener():
     return None
 
 
+def asset_folder_browser(raw):
+    system = platform_name()
+    if not raw:
+        home = Path.home()
+        if system == "windows":
+            choices = [Path(f"{letter}:/") for letter in "ABCDEFGHIJKLMNOPQRSTUVWXYZ"]
+        elif system == "macos":
+            choices = [Path("/Volumes"), Path("/"), home]
+        else:
+            choices = [Path("/mnt"), Path("/media"), Path("/"), home]
+        return {"platform": system, "path": "", "parent": "", "folders": [str(path) for path in choices if path.is_dir()]}
+    if not absolute(raw, system):
+        raise ValueError("Choose an absolute folder path on this computer.")
+    folder = Path(raw)
+    with os.scandir(folder) as entries:
+        children = []
+        for entry in entries:
+            if len(children) >= 300:
+                break
+            if not entry.name.startswith(".") and entry.is_dir():
+                children.append(entry.path)
+    return {"platform": system, "path": str(folder), "parent": str(folder.parent) if folder.parent != folder else "",
+            "folders": sorted(children, key=str.casefold)}
+
+
+TEAM_LOGIN = b"""<!doctype html><meta charset=utf-8><title>Join queuetie</title>
+<meta name=viewport content="width=device-width,initial-scale=1">
+<h1>Join queuetie</h1><p id="status">Open an invitation from your team host.</p>
+<script>
+const token = location.hash.slice(1);
+if (token) {
+  history.replaceState(null, '', '/');
+  fetch('/team/join', {method:'POST', headers:{'X-Queuetie-Invite':token}})
+    .then(res => {if (!res.ok) throw Error(); location.replace('/')})
+    .catch(() => document.getElementById('status').textContent = 'This invite is invalid or expired. Ask the host for a new one.');
+}
+</script>"""
+
+
+class TeamAccess:
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.listener = None
+        self.invites = {}
+        self.sessions = {}
+
+    def invite(self, manager, name, role, worker_link=""):
+        with self.lock:
+            if self.listener is None:
+                self.listener = ThreadingHTTPServer((lan_address(), 0), Handler)
+                self.listener.team = self
+                self.listener.is_team_listener = True
+                self.listener.gateway_key = ""
+                for attr in ("pairing", "output_root", "blender_version", "renderer_executable"):
+                    setattr(self.listener, attr, getattr(manager, attr))
+                threading.Thread(target=self.listener.serve_forever, daemon=True).start()
+            now = monotonic()
+            self.invites = {key: value for key, value in self.invites.items() if value[2] > now}
+            token = secrets.token_urlsafe(32)
+            self.invites[token] = (name, role, now + 600, worker_link)
+            host, port = self.listener.server_address
+            return f"http://{host}:{port}/#{token}"
+
+    def join(self, token):
+        with self.lock:
+            invite = self.invites.pop(token, None)
+            now = monotonic()
+            if invite is None or invite[2] <= now:
+                return None
+            self.sessions = {key: value for key, value in self.sessions.items() if value[2] > now}
+            session = secrets.token_urlsafe(32)
+            self.sessions[session] = (*invite[:2], now + 86400)
+            return session, invite[3]
+
+    def user(self, cookie):
+        with self.lock:
+            session = self.sessions.get(cookie)
+            return session[:2] if session and session[2] > monotonic() else None
+
+    def stop(self):
+        with self.lock:
+            listener, self.listener = self.listener, None
+            self.invites.clear()
+            self.sessions.clear()
+            if listener:
+                listener.shutdown()
+                listener.server_close()
+
+
 class Handler(BaseHTTPRequestHandler):
     def respond(self, status, data, kind="application/json"):
         if kind == "application/json":
@@ -710,13 +901,27 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", kind)
         self.send_header("Content-Length", str(len(data)))
         self.send_header("X-Content-Type-Options", "nosniff")
+        if self.team_client():
+            self.send_header("Cache-Control", "no-store")
         self.end_headers()
         self.wfile.write(data)
 
     def valid_host(self):
-        return self.headers.get("Host") == f"127.0.0.1:{self.server.server_port}"
+        host, port = self.server.server_address
+        return self.headers.get("Host") == f"{host}:{port}"
+
+    def team_client(self):
+        return getattr(self.server, "is_team_listener", False)
 
     def user(self):
+        if self.team_client():
+            cookies = SimpleCookie()
+            try:
+                cookies.load(self.headers.get("Cookie", ""))
+            except CookieError:
+                return None
+            cookie = cookies.get("queuetie_team")
+            return self.server.team.user(cookie.value) if cookie else None
         secret = self.server.gateway_key
         if not secret:
             return ("local", "admin")
@@ -728,14 +933,78 @@ class Handler(BaseHTTPRequestHandler):
             return None
         return actor, role
 
+    def forward_team_queue(self, url):
+        if self.team_client() or self.server.gateway_key:
+            return False
+        reads = {"/jobs", "/workers", "/asset-mappings", "/render-settings", "/attempts", "/activity", "/profiles"}
+        writes = {"/jobs", "/queue-action", "/requeue", "/stop", "/worker-settings", "/revoke-worker",
+                  "/render-settings", "/scratch", "/asset-mappings"}
+        allowed = (url.path in reads or url.path.startswith(("/files/", "/thumbs/"))) if self.command == "GET" else url.path in writes
+        queue = self.server.workstation.queue() if allowed else None
+        if not queue:
+            return False
+        headers = {"Cookie": "queuetie_team=" + queue["session"]}
+        for key in ("Content-Type", "Content-Length", "X-Queuetie-Action"):
+            if key in self.headers:
+                headers[key] = self.headers[key]
+        try:
+            length = int(headers.get("Content-Length", "0"))
+        except ValueError:
+            self.respond(400, {"error": "Invalid upload length."})
+            return True
+
+        def chunks(remaining):
+            self.connection.settimeout(30)
+            while remaining > 0:
+                chunk = self.rfile.read(min(remaining, 1024**2))
+                if not chunk:
+                    raise OSError("Upload ended before the scene arrived")
+                remaining -= len(chunk)
+                yield chunk
+
+        body = chunks(length) if self.command == "POST" and length > 0 else None
+        target = queue["base"] + url.path + ("?" + url.query if url.query else "")
+        try:
+            request = Request(target, data=body, headers=headers, method=self.command)
+            try:
+                upstream = open_endpoint(request, timeout=30)
+            except HTTPError as exc:
+                upstream = exc
+        except (OSError, ValueError):
+            self.respond(502, {"error": "The team host is unavailable. Try again when it is back online."})
+            return True
+        with upstream:
+            self.send_response(upstream.code)
+            self.send_header("X-Content-Type-Options", "nosniff")
+            for key in ("Content-Length", "Content-Type"):
+                if key in upstream.headers:
+                    self.send_header(key, upstream.headers[key])
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            shutil.copyfileobj(upstream, self.wfile)
+        return True
+
     def do_GET(self):
         if not self.valid_host():
             self.respond(403, {"error": "Use the loopback address"})
             return
         if not self.user():
+            if self.team_client() and urlsplit(self.path).path == "/":
+                self.respond(200, TEAM_LOGIN, "text/html; charset=utf-8")
+                return
             self.respond(403, {"error": "Connect through the studio’s authorized gateway"})
             return
-        path = urlsplit(self.path).path
+        url = urlsplit(self.path)
+        if self.forward_team_queue(url):
+            return
+        path = url.path
+        if path == "/asset-folders" and not self.team_client() and not self.server.gateway_key:
+            raw = parse_qs(url.query).get("folder", [""])[0]
+            try:
+                self.respond(200, asset_folder_browser(raw))
+            except (OSError, ValueError):
+                self.respond(400, {"error": "This folder could not be opened on this computer. Check the path and mount."})
+            return
         if path == "/asset-mappings":
             with database() as db:
                 self.respond(200, {"mappings": configured_mappings(db)})
@@ -778,6 +1047,9 @@ class Handler(BaseHTTPRequestHandler):
                 profiles = profile_summary(db)
             self.respond(200, profiles)
             return
+        if path == "/workstation" and not self.team_client() and not self.server.gateway_key:
+            self.respond(200, self.server.workstation.status())
+            return
         if path == "/workers":
             pairing = self.server.pairing
             workers = pairing.broker.snapshot()
@@ -787,7 +1059,8 @@ class Handler(BaseHTTPRequestHandler):
                                "renderer_name": renderer.DISPLAY_NAME, "renderer_id": renderer.MODULE_ID,
                                "strict_pairing": pairing.strict, "role": self.user()[1],
                                "manager_name": os.environ.get("COMPUTERNAME") or socket.gethostname(),
-                               "can_open_folder": bool(desktop_opener()) and not self.server.gateway_key})
+                               "can_open_folder": bool(desktop_opener()) and not self.server.gateway_key and not self.team_client(),
+                               "can_invite_team": not self.server.gateway_key and not self.team_client()})
             return
         if path == "/jobs":
             for job in jobs:
@@ -837,9 +1110,93 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         url = urlsplit(self.path)
+        if self.valid_host() and self.team_client() and url.path == "/team/join":
+            joined = self.server.team.join(self.headers.get("X-Queuetie-Invite", ""))
+            if not joined:
+                self.respond(403, {"error": "Invite invalid or expired"})
+                return
+            session, worker_link = joined
+            if self.headers.get("X-Queuetie-Workstation") == "1":
+                self.respond(200, {"session": session, "worker_link": worker_link})
+                return
+            self.send_response(204)
+            self.send_header("Set-Cookie", f"queuetie_team={session}; Path=/; HttpOnly; SameSite=Strict; Max-Age=86400")
+            self.end_headers()
+            return
         user = self.user()
         if not self.valid_host() or not user or user[1] == "viewer":
             self.respond(403, {"error": "This action requires an authorized artist or administrator"})
+            return
+        if url.path == "/desktop-stop" and not self.team_client() and not self.server.gateway_key:
+            key = os.environ.get("QUEUETIE_DESKTOP_STOP_KEY", "")
+            supplied = self.headers.get("X-Queuetie-Desktop-Key", "")
+            if not key or not hmac.compare_digest(supplied.encode(), key.encode()):
+                self.respond(403, {"error": "Only the desktop app can stop its process."})
+                return
+            self.respond(200, {"ok": True})
+            threading.Thread(target=self.server.shutdown, daemon=True).start()
+            return
+        if self.forward_team_queue(url):
+            return
+        if (url.path == "/workstation" and not self.team_client() and not self.server.gateway_key
+                and self.headers.get("X-Queuetie-Action") == "workstation"):
+            action = parse_qs(url.query).get("action", [""])[0]
+            try:
+                if action not in ("join", "join-team", "leave", "pause", "resume"):
+                    raise ValueError("Unknown workstation action.")
+                link = ""
+                queue = None
+                if action in ("join", "join-team"):
+                    length = int(self.headers.get("Content-Length", "0"))
+                    if not 0 < length <= 2048:
+                        raise ValueError("Paste a valid worker pairing link.")
+                    self.connection.settimeout(4)
+                    link = self.rfile.read(length).decode().strip()
+                if action == "join-team":
+                    base, token = pairing_details(link)
+                    if base == f"http://127.0.0.1:{self.server.server_port}":
+                        raise ValueError("Use an invitation from another workstation.")
+                    try:
+                        request = Request(base + "/team/join", data=b"", headers={
+                            "X-Queuetie-Invite": token, "X-Queuetie-Workstation": "1"})
+                        with open_endpoint(request, timeout=5) as response:
+                            joined = json.load(response)
+                    except (OSError, ValueError) as exc:
+                        raise ValueError("Unable to join. Confirm the host is online and use a fresh workstation invite.") from exc
+                    link = joined.get("worker_link", "")
+                    if not link:
+                        raise ValueError("Ask the host for an invite with workstation rendering enabled.")
+                    queue = {"base": base, "session": joined["session"]}
+                    action = "join"
+                # Serialize joining with the scheduler's transition to Rendering.
+                with database() as db:
+                    db.execute("BEGIN IMMEDIATE")
+                    if action == "join" and db.execute("SELECT 1 FROM jobs WHERE state = 'Rendering'").fetchone():
+                        raise ValueError("Wait for this workstation's current job to finish before joining.")
+                    self.server.workstation.change(action, link, queue)
+            except (OSError, ValueError) as exc:
+                self.respond(409, {"error": str(exc)})
+            else:
+                self.respond(200, self.server.workstation.status())
+            return
+        if (url.path in ("/team/invite", "/team/stop") and not self.team_client()
+                and not self.server.gateway_key and self.headers.get("X-Queuetie-Action") == "team"):
+            if url.path == "/team/stop":
+                self.server.team.stop()
+                self.respond(200, {"ok": True})
+                return
+            params = parse_qs(url.query)
+            name, role = params.get("name", [""])[0].strip(), params.get("role", [""])[0]
+            if not 0 < len(name) <= 80 or role not in ("viewer", "artist", "admin"):
+                self.respond(400, {"error": "Enter a teammate name and select a role"})
+                return
+            try:
+                worker_link = self.server.pairing.link() if params.get("render", [""])[0] == "yes" else ""
+                link = self.server.team.invite(self.server, name, role, worker_link)
+            except (OSError, ValueError) as exc:
+                self.respond(409, {"error": str(exc)})
+            else:
+                self.respond(201, {"link": link})
             return
         admin_routes = {"/pair-worker", "/worker-settings", "/render-settings", "/scratch", "/revoke-worker", "/asset-mappings"}
         if url.path in admin_routes and user[1] != "admin":
@@ -853,7 +1210,7 @@ class Handler(BaseHTTPRequestHandler):
                 self.respond(404, {"error": "Job not found"})
                 return
             folder = job_output_folder(job)
-            opener = desktop_opener() if not self.server.gateway_key else None
+            opener = desktop_opener() if not self.server.gateway_key and not self.team_client() else None
             if not opener:
                 self.respond(409, {"error": "The manager has no local desktop. Copy the folder path instead."})
                 return
@@ -1009,6 +1366,11 @@ class Handler(BaseHTTPRequestHandler):
             source_file = params.get("source_file", [""])[0]
             source_system = params.get("source_system", [""])[0]
             local_only = params.get("local_assets", ["0"])[0] == "1"
+            bundle_roots = json.loads(params.get("bundle_roots", ["[]"])[0])
+            if (not isinstance(bundle_roots, list) or len(bundle_roots) > 4
+                    or any(not isinstance(root, str) or source_system not in PLATFORMS
+                           or not absolute(root, source_system) for root in bundle_roots)):
+                raise ValueError("Invalid Blender installation paths")
             platforms = [system for system in params.get("asset_platforms", [""])[0].split(",") if system]
             if source_file and (not renderer.SUPPORTS_SHARED_ASSETS or source_system not in PLATFORMS
                                 or not absolute(source_file, source_system)
@@ -1061,7 +1423,7 @@ class Handler(BaseHTTPRequestHandler):
             with database() as db:
                 if source_file:
                     assets = dict(source_file=source_file, platform=source_system, local_only=local_only,
-                                  platforms=platforms, mappings=configured_mappings(db))
+                                  platforms=platforms, mappings=configured_mappings(db), bundle_roots=bundle_roots)
                     (folder / "assets.json").write_text(json.dumps(assets), encoding="utf-8")
                 db.execute("""INSERT INTO jobs (id, name, start, end, state, error, mode, blender_version,
                                                   frame_step, output_format, batch_size)
@@ -1229,6 +1591,7 @@ def serve_manager(options, blender, cycles_device, on_ready):
         raise RuntimeError("Set QUEUETIE_WORKER_KEY to a secret of at least 24 characters")
     pairing = Pairing(options.worker_bind, options.worker_port, secret, options.worker_advertised_host)
     server.pairing = pairing
+    server.team = TeamAccess()
     server.output_root = os.environ.get("QUEUETIE_OUTPUT_ROOT", "")
     server.gateway_key = os.environ.get("QUEUETIE_GATEWAY_KEY", "")
     if server.gateway_key and len(server.gateway_key) < 24:
@@ -1293,7 +1656,9 @@ def serve_manager(options, blender, cycles_device, on_ready):
         except (OSError, ValueError) as exc:
             print(f"LAN worker setup: {exc}", flush=True)
     shutdown = threading.Event()
-    render_thread = threading.Thread(target=render_loop, args=(blender, cycles_device, pairing, server.blender_version, shutdown), daemon=True)
+    server.workstation = Workstation(ROOT / "workstation.json", blender, cycles_device, server.blender_version)
+    render_thread = threading.Thread(target=render_loop, args=(blender, cycles_device, pairing, server.blender_version,
+                                                              shutdown, server.workstation), daemon=True)
     render_thread.start()
     print(f"queuetie is running at http://127.0.0.1:{server.server_port}", flush=True)
     previous_signal = None
@@ -1309,8 +1674,10 @@ def serve_manager(options, blender, cycles_device, on_ready):
         pass
     finally:
         shutdown.set()
+        server.workstation.stop()
         render_thread.join(timeout=3)
         server.server_close()
+        server.team.stop()
         if pairing.listener:
             pairing.listener.shutdown()
             pairing.listener.server_close()

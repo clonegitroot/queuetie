@@ -49,17 +49,46 @@ dialog::backdrop{background:#000c}dialog img{max-width:100%;max-height:76vh;disp
 <section id="panel-workers" aria-label="Workers" hidden><div class="section-bar"><h1>Workers</h1>
 <div class="pair"><button class="primary" type="button" id="pair-worker">Pair worker</button></div></div>
 <p id="pair-status" role="status" hidden></p><input id="pair-link" aria-label="Worker pairing link" readonly hidden>
+<details class="settings-card" id="workstation-settings" hidden><summary>This workstation</summary>
+<p id="workstation-state" role="status"></p>
+<div class="actions"><button type="button" id="workstation-pause">Pause local rendering</button></div>
+<form id="workstation-connect">
+<label>Team invite or worker pairing link <input name="link" type="password" required autocomplete="off" maxlength="2048"></label>
+<button type="submit" value="join-team">Join team queue</button>
+<button type="submit" value="join">Render for another queue</button>
+</form>
+<button type="button" id="workstation-leave" hidden>Stop helping</button>
+<p id="workstation-error" class="error" role="status"></p>
+</details>
 <div class="workers"><ul class="worker-list" id="workers"></ul></div>
 <details id="profiles"><summary>Worker performance</summary><ul id="profile-list" class="worker-list"></ul></details></section>
 <section id="panel-settings" aria-label="Settings" hidden><h1>Settings</h1><div class="settings-grid">
 <details class="settings-card" open><summary>Dashboard</summary><label><input id="show-previews" type="checkbox"> Show frame previews in the queue</label>
 <p><button type="button" id="check-update">Check for updates</button></p></details>
+<details class="settings-card" id="team-settings" hidden><summary>Share with your team</summary>
+<p>Invite teammates on your trusted local network. Keep this manager open while they work.</p>
+<form id="team-invite">
+<label>Name <input name="name" required maxlength="80" autocomplete="off"></label>
+<label>Access <select name="role"><option value="viewer">View queue</option><option value="artist">Manage jobs</option><option value="admin">Manage jobs and workers</option></select></label>
+<label><input name="render" type="checkbox" value="yes" checked> Allow workstation rendering</label>
+<button type="submit">Create invite</button>
+</form>
+<p id="team-status" role="status"></p><input id="team-link" aria-label="Team invite link" readonly hidden>
+<button type="button" id="team-stop">Disconnect all teammates</button>
+</details>
 <details class="settings-card"><summary>Render settings</summary><div id="default-batch"></div><p><small>Default for new jobs. Multi-worker jobs may use smaller batches.</small></p></details>
 <details class="settings-card" id="shared-folders"><summary>Shared asset folders</summary>
+<p>Set one mapping for each shared folder. Start with the folder on this computer, then add where that same folder appears on your other machines.</p>
 <div id="asset-mappings"></div><div class="actions"><button type="button" id="add-asset">Add shared folder</button>
 <button type="button" id="save-assets">Save mappings</button></div><p id="asset-status" role="status"></p></details>
 <details class="settings-card" id="scratch-settings"><summary>Scratch storage</summary><div id="scratch-form"></div></details>
 </div></section></main>
+<dialog id="asset-browser" aria-labelledby="asset-browser-title">
+<div class="line"><strong id="asset-browser-title">Choose a shared folder</strong><form method="dialog"><button>Close</button></form></div>
+<p id="asset-browser-path" style="overflow-wrap:anywhere"></p>
+<div id="asset-browser-list" style="display:grid;gap:4px;max-height:45vh;overflow:auto;margin:8px 0"></div>
+<div class="actions"><button type="button" class="primary" id="asset-browser-use" disabled>Use this folder</button></div>
+</dialog>
 <dialog id="preview"><div class="line"><strong id="preview-title"></strong><form method="dialog"><button>Close</button></form></div><img id="preview-image" alt=""></dialog>
 <script>
 const queue = document.querySelector('#queue');
@@ -117,7 +146,7 @@ document.querySelector('#job-search').oninput = event => {
   visibleLimit = 20;
   renderJobs(true);
 };
-selectPanel('queue');
+selectPanel(location.hash === '#workers' ? 'workers' : 'queue');
 let jobs = [];
 let workerOptions = [];
 let role = "admin";
@@ -144,6 +173,82 @@ async function request(path, action, values) {
   if (!response.ok) throw Error(result.error || 'Request failed');
   return result;
 }
+const workstationSettings = document.querySelector('#workstation-settings');
+const workstationConnect = document.querySelector('#workstation-connect');
+const workstationPause = document.querySelector('#workstation-pause');
+const workstationLeave = document.querySelector('#workstation-leave');
+const workstationError = document.querySelector('#workstation-error');
+
+function showWorkstation(state) {
+  workstationConnect.hidden = state.helping;
+  workstationPause.hidden = state.helping;
+  workstationLeave.hidden = !state.helping;
+  workstationPause.textContent = state.paused ? 'Resume local rendering' : 'Pause local rendering';
+  workstationPause.dataset.action = state.paused ? 'resume' : 'pause';
+  document.querySelector('#workstation-state').textContent = state.paused
+    ? 'Rendering paused. Current work can finish.'
+    : state.helping
+    ? (state.shared_queue ? (state.online ? 'Joined team queue' : 'Waiting for team host') : (state.online ? 'Helping another queue' : 'Waiting for the other queue'))
+    : 'Available for this queue';
+  if (state.error) workstationError.textContent = state.error;
+}
+
+async function changeWorkstation(action, body) {
+  workstationError.textContent = '';
+  try {
+    const response = await fetch('/workstation?action=' + action, {
+      method: 'POST', headers: {'X-Queuetie-Action': 'workstation'}, body
+    });
+    const state = await response.json();
+    if (!response.ok) throw Error(state.error || 'Could not change workstation settings');
+    showWorkstation(state);
+    return true;
+  } catch (error) {
+    workstationError.textContent = error.message;
+    return false;
+  }
+}
+workstationConnect.onsubmit = async event => {
+  event.preventDefault();
+  const link = new FormData(workstationConnect).get('link');
+  if (await changeWorkstation(event.submitter.value, link)) {
+    workstationConnect.reset();
+    if (event.submitter.value === 'join-team') selectPanel('queue');
+  }
+};
+workstationPause.onclick = () => changeWorkstation(workstationPause.dataset.action);
+workstationLeave.onclick = () => changeWorkstation('leave');
+
+const teamSettings = document.querySelector('#team-settings');
+const teamStatus = document.querySelector('#team-status');
+const teamLink = document.querySelector('#team-link');
+document.querySelector('#team-invite').onsubmit = async event => {
+  event.preventDefault();
+  const submit = event.submitter;
+  submit.disabled = true;
+  teamLink.hidden = true;
+  try {
+    const {link} = await request('/team/invite', 'team', Object.fromEntries(new FormData(event.currentTarget)));
+    teamLink.value = link;
+    teamLink.hidden = false;
+    teamLink.select();
+    teamStatus.textContent = 'Send this one-use link to your teammate. Paste it under Workers → This workstation to join from the app. It expires in 10 minutes.';
+  } catch (error) {
+    teamStatus.textContent = error.message;
+  } finally {
+    submit.disabled = false;
+  }
+};
+document.querySelector('#team-stop').onclick = async () => {
+  if (!confirm('Disconnect all teammates and invalidate their invitation links?')) return;
+  try {
+    await request('/team/stop', 'team');
+    teamLink.hidden = true;
+    teamStatus.textContent = 'Team access stopped.';
+  } catch (error) {
+    teamStatus.textContent = error.message;
+  }
+};
 pairButton.onclick = async () => {
   pairButton.disabled = true;
   pairStatus.hidden = false;
@@ -255,16 +360,69 @@ profiles.ontoggle = () => { if (profiles.open) loadProfiles(); };
 const sharedFolders = document.querySelector('#shared-folders');
 const mappingInput = document.querySelector('#asset-mappings');
 const mappingStatus = document.querySelector('#asset-status');
+let localAssetFolders = null;
+const folderDialog = document.querySelector('#asset-browser');
+const folderList = document.querySelector('#asset-browser-list');
+const folderPath = document.querySelector('#asset-browser-path');
+const folderUse = document.querySelector('#asset-browser-use');
+
+function folderButton(label, status, perform) {
+  const button = element('button', label);
+  button.type = 'button';
+  button.onclick = async () => {
+    button.disabled = true;
+    try {
+      await perform();
+    } catch (error) {
+      status.textContent = error.message;
+    } finally {
+      button.disabled = false;
+    }
+  };
+  return button;
+}
+
+function browseMapping(input, status) {
+  async function load(path) {
+    folderUse.disabled = true;
+    folderPath.textContent = 'Opening folders…';
+    folderList.replaceChildren();
+    try {
+      const result = await request('/asset-folders', null, {folder:path});
+      folderPath.textContent = result.path || 'Choose a location';
+      if (result.path) folderList.append(folderButton('Go up', folderPath, () => load(result.parent)));
+      for (const folder of result.folders) {
+        const name = result.path ? folder.split(/[\\/]/).filter(Boolean).at(-1) : folder;
+        folderList.append(folderButton(name, folderPath, () => load(folder)));
+      }
+      folderUse.disabled = !result.path;
+      folderUse.onclick = () => {
+        input.value = result.path;
+        status.textContent = 'Opened successfully on this computer.';
+        folderDialog.close();
+      };
+    } catch (error) {
+      folderPath.textContent = error.message;
+      if (path) folderList.append(folderButton('Show locations', folderPath, () => load('')));
+    }
+  }
+  folderDialog.showModal();
+  load(input.value.trim());
+}
+
 function appendMapping(mapping = {}) {
   const group = element('fieldset');
   group.style.cssText = 'min-width:0;margin:10px 0;border:1px solid var(--line);border-radius:8px';
   group.append(element('legend', 'Shared folder'));
-  for (const [platform, label, example] of [
+  const platforms = [
     ['macos','macOS','/Volumes/Studio'],
     ['windows','Windows',String.raw`\\fileserver\Studio`],
     ['linux','Linux','/mnt/studio']
-  ]) {
-    const wrapper = element('label', label);
+  ];
+  platforms.sort(([left], [right]) => Number(right === localAssetFolders?.platform) - Number(left === localAssetFolders?.platform));
+  for (const [platform, label, example] of platforms) {
+    const isLocal = platform === localAssetFolders?.platform;
+    const wrapper = element('label', isLocal ? label + ' · This computer' : label);
     const input = element('input');
     input.type = 'text';
     input.dataset.platform = platform;
@@ -273,6 +431,22 @@ function appendMapping(mapping = {}) {
     input.style.cssText = 'width:100%;margin-bottom:6px';
     wrapper.append(input);
     group.append(wrapper);
+    if (isLocal) {
+      const status = element('small');
+      status.setAttribute('role', 'status');
+      input.oninput = () => { status.textContent = ''; };
+      const controls = element('div', '', 'actions');
+      const browse = element('button', 'Browse folders');
+      browse.type = 'button';
+      browse.onclick = () => browseMapping(input, status);
+      const check = folderButton('Check this folder', status, async () => {
+        if (!input.value.trim()) throw Error('Choose a folder first.');
+        await request('/asset-folders', null, {folder:input.value.trim()});
+        status.textContent = 'Opened successfully on this computer.';
+      });
+      controls.append(browse, check, status);
+      group.append(controls);
+    }
   }
   const remove = element('button', 'Remove');
   remove.type = 'button';
@@ -283,7 +457,8 @@ function appendMapping(mapping = {}) {
 sharedFolders.ontoggle = async () => {
   if (!sharedFolders.open || mappingInput.dataset.loaded) return;
   try {
-    const {mappings} = await request('/asset-mappings');
+    const [{mappings}, folders] = await Promise.all([request('/asset-mappings'), request('/asset-folders').catch(() => null)]);
+    localAssetFolders = folders;
     mappingInput.replaceChildren();
     for (const mapping of mappings) appendMapping(mapping);
     mappingInput.dataset.loaded = 'true';
@@ -300,7 +475,7 @@ document.querySelector('#save-assets').onclick = async () => {
       headers:{'X-Queuetie-Action':'assets', 'Content-Type':'application/json'}, body:JSON.stringify(mappings)});
     const result = await response.json();
     if (!response.ok) throw Error(result.error);
-    mappingStatus.textContent = 'Saved for new submissions.';
+    mappingStatus.textContent = 'Saved. Submit the scene again to use these mappings.';
   } catch (error) { mappingStatus.textContent = error.message; }
 };
 
@@ -696,12 +871,18 @@ for (const button of filters) button.onclick = () => { filter = button.dataset.f
 renderJobs(true);
 async function poll() {
   try {
+    if (activePanel === 'workers') {
+      const station = await request('/workstation').catch(() => null);
+      workstationSettings.hidden = !station;
+      if (station) showWorkstation(station);
+    }
     const status = await request('/workers');
     role = status.role || 'admin';
     rendererID = status.renderer_id || 'blender';
     strictPairing = status.strict_pairing;
     canOpenFolder = !!status.can_open_folder;
     pairButton.hidden = role !== 'admin';
+    teamSettings.hidden = !status.can_invite_team;
     scratch.hidden = role !== 'admin';
     sharedFolders.hidden = role !== 'admin';
     document.querySelector('#default-batch').closest('details').hidden = role !== 'admin';

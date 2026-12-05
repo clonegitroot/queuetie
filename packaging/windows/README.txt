@@ -3,8 +3,9 @@ queuetie for Windows
 Install Blender 4.5 or later, then extract the entire suite.
 The manager and worker use the Python runtime included with Blender.
 
-MANAGER: Double-click Start-queuetie-manager.cmd.
-The dashboard opens at http://127.0.0.1:8765. Keep the manager window open.
+WORKSTATION: Open queuetie.exe, or choose queuetie from Start.
+Use Start queuetie then Open dashboard. Keep the app open during rendering.
+Start-queuetie-manager.cmd remains available for terminal use.
 The queue lives in %LOCALAPPDATA%\queuetie\Queue by default.
 
 WORKER: Double-click Start-queuetie-worker.cmd.

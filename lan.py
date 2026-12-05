@@ -13,6 +13,7 @@ import subprocess
 import tempfile
 import threading
 import time
+from urllib.parse import unquote, urlsplit
 from urllib.error import HTTPError, URLError
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 from uuid import uuid4
@@ -334,8 +335,18 @@ def serve_workers(address, port, secret, broker, authorize=None, tls=None):
     return server
 
 
-def worker_loop(url, secret, blender, device, version="", identity=None):
+def pairing_details(value):
+    parsed = urlsplit(value)
+    if (parsed.scheme not in ("http", "https") or not parsed.hostname or not parsed.port
+            or parsed.username or parsed.password or parsed.path not in ("", "/")
+            or parsed.query or not parsed.fragment):
+        raise ValueError("Paste the full link from Pair worker in the host dashboard.")
+    return parsed._replace(path="", fragment="").geturl(), unquote(parsed.fragment)
+
+
+def worker_loop(url, secret, blender, device, version="", identity=None, shutdown=None, on_contact=None, can_claim=None):
     identity = identity or uuid4().hex
+    shutdown = shutdown or threading.Event()
     metadata = json.dumps({"name": (os.environ.get("COMPUTERNAME") or socket.gethostname()), "device": device, "version": version, "formats": list(FORMATS), "batch": True, "renderer": renderer.MODULE_ID, "platform": platform_name()})
     def connect(path, data=None, length=None, seconds=None):
         headers = {"Authorization": f"Bearer {secret}", "X-Queuetie-Worker": identity,
@@ -350,20 +361,25 @@ def worker_loop(url, secret, blender, device, version="", identity=None):
         folder = Path(directory)
         scene = folder / renderer.PROJECT_FILENAME
         cached = None
-        while True:
+        while not shutdown.is_set():
+            if can_claim is not None and not can_claim():
+                shutdown.wait(1)
+                continue
             try:
                 with connect("/claim") as response:
                     task = json.load(response) if response.status == 200 else None
+                    if on_contact:
+                        on_contact()
             except HTTPError as exc:
                 if exc.code == 403:
                     raise SystemExit("The manager rejected the worker key or renderer") from exc
-                time.sleep(2)
+                shutdown.wait(2)
                 continue
             except (OSError, URLError):
-                time.sleep(2)
+                shutdown.wait(2)
                 continue
             if not task:
-                time.sleep(1)
+                shutdown.wait(1)
                 continue
             token = task["token"]
             ended, revoked = threading.Event(), threading.Event()
@@ -374,6 +390,8 @@ def worker_loop(url, secret, blender, device, version="", identity=None):
                     try:
                         with connect("/heartbeat/" + token):
                             last_seen = time.monotonic()
+                            if on_contact:
+                                on_contact()
                     except HTTPError as exc:
                         if exc.code in (403, 410):
                             revoked.set()
@@ -408,7 +426,7 @@ def worker_loop(url, secret, blender, device, version="", identity=None):
                                 for frame in task["frames"]:
                                     marker = work / f"frame_{frame:04d}.json"
                                     while not marker.is_file():
-                                        if revoked.wait(.15) or process.poll() is not None:
+                                        if revoked.wait(.15) or shutdown.is_set() or process.poll() is not None:
                                             if not marker.is_file():
                                                 raise ValueError(f"Blender stopped before frame {frame}")
                                     seconds = json.loads(marker.read_text(encoding="utf-8"))["seconds"]
@@ -424,7 +442,7 @@ def worker_loop(url, secret, blender, device, version="", identity=None):
                 print(f"Rendering frame {task['frame']}", flush=True)
                 with subprocess.Popen(render_args(blender, scene, folder, task["frame"], task["mode"], device, output_format=output_format, **asset_options)) as process:
                     while process.poll() is None:
-                        if revoked.wait(.25):
+                        if revoked.wait(.25) or shutdown.is_set():
                             process.kill()
                     if process.wait():
                         raise ValueError("Blender stopped")

@@ -224,6 +224,88 @@ class FarmTest(unittest.TestCase):
         self.assertEqual(revoked.exception.code, 403)
         revoked.exception.close()
 
+    def test_asset_folder_browser_lists_readable_local_directories(self):
+        mount = self.root / "Studio"
+        (mount / "Assets").mkdir(parents=True)
+        (mount / "scene.blend").write_bytes(b"example")
+        data = self.request("/asset-folders", folder=str(mount))
+        self.assertEqual(data["folders"], [str(mount / "Assets")])
+        self.assertEqual(data["parent"], str(self.root))
+        with self.assertRaises(HTTPError) as missing:
+            self.request("/asset-folders", folder=str(mount / "Missing"))
+        self.assertEqual(missing.exception.code, 400)
+        missing.exception.close()
+
+    def test_a_workstation_runs_the_dashboard_and_helps_another_queue(self):
+        second = self.process("queuetie.py", "--blender", self.blender, "--port", "0",
+                              extra_env={"QUEUETIE_DATA": str(self.root / "other-workstation")})
+        workstation = second.stdout.readline().strip().split()[-1]
+
+        def configure(action, body=b""):
+            request = Request(f"{workstation}/workstation?action={action}", data=body,
+                              headers={"X-Queuetie-Action": "workstation"})
+            with urlopen(request, timeout=5) as response:
+                return json.load(response)
+
+        link = self.request("/team/invite", "team", name="Artist", role="artist", render="yes")["link"]
+        self.assertTrue(configure("join-team", link.encode())["shared_queue"])
+        workers = self.until(lambda: [entry for entry in self.request("/workers")["workers"] if entry["online"]])
+        self.assertTrue(workers[0]["batched"])
+        self.assertTrue(self.request("/workstation?action=pause", "workstation")["paused"])
+        submission = Request(workstation + "/jobs?name=Workstation&start=0&end=1",
+                             data=b"disposable test scene", headers={"Content-Type": "application/octet-stream"})
+        with urlopen(submission, timeout=5) as response:
+            job = json.load(response)["id"]
+        self.until(lambda: self.job(job)["state"] == "Complete")
+        log = (self.root / "queue" / job / "render.log").read_text()
+        self.assertIn("rendered by LAN worker", log)
+        with urlopen(workstation + "/jobs", timeout=5) as response:
+            self.assertEqual([entry["id"] for entry in json.load(response)], [job])
+        self.assertTrue(configure("pause")["shared_queue"])
+        queued = self.submit("Waiting for resume", end=1)
+        time.sleep(2)
+        self.assertFalse(self.job(queued)["frames"])
+        self.assertFalse(configure("resume")["paused"])
+        self.until(lambda: self.job(queued)["state"] == "Complete")
+        self.assertFalse(configure("leave")["helping"])
+        self.assertTrue(configure("pause")["paused"])
+        self.assertFalse(configure("resume")["paused"])
+
+    def test_team_invites_apply_roles_to_the_same_queue(self):
+        def join(role):
+            invite = self.request("/team/invite", "team", name=role, role=role)["link"]
+            base, token = invite.split("/#", 1)
+            request = Request(base + "/team/join", data=b"", headers={"X-Queuetie-Invite": token})
+            with urlopen(request, timeout=5) as response:
+                cookie = response.headers["Set-Cookie"].split(";", 1)[0]
+            with self.assertRaises(HTTPError) as reused:
+                urlopen(request, timeout=5)
+            self.assertEqual(reused.exception.code, 403)
+            reused.exception.close()
+            return base, cookie
+
+        def remote(base, cookie, route, action=None):
+            headers = {"Cookie": cookie}
+            if action:
+                headers["X-Queuetie-Action"] = action
+            request = Request(base + route, headers=headers, data=b"" if action else None)
+            with urlopen(request, timeout=5) as response:
+                return json.load(response)
+
+        viewer, viewer_cookie = join("viewer")
+        artist, artist_cookie = join("artist")
+        job = self.submit("Team test", end=30)
+        self.assertIn(job, {entry["id"] for entry in remote(viewer, viewer_cookie, "/jobs")})
+        self.assertEqual(remote(artist, artist_cookie, "/workers")["role"], "artist")
+        route = f"/queue-action?id={job}&action=priority&value=1"
+        with self.assertRaises(HTTPError) as denied:
+            remote(viewer, viewer_cookie, route, "queue")
+        self.assertEqual(denied.exception.code, 403)
+        denied.exception.close()
+        self.assertTrue(remote(artist, artist_cookie, route, "queue")["ok"])
+        self.assertEqual(self.job(job)["priority"], 1)
+        self.request("/team/stop", "team")
+
     def test_manager_restart_and_scratch_retention(self):
         job = self.submit("restart", end=6)
         self.until(lambda: self.job(job)["frames"])

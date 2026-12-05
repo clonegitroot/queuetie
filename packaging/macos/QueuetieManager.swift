@@ -34,13 +34,14 @@ private struct ManagerView: View {
                 Button("Open Dashboard") { manager.openDashboard() }
                     .buttonStyle(.borderedProminent)
                     .disabled(!manager.online)
-                Button(manager.ownsProcess ? "Stop Manager" : "Start Manager") {
+                Button(manager.ownsProcess ? "Stop queuetie" : "Start queuetie") {
                     manager.ownsProcess ? manager.stop() : manager.start()
                 }
                 .disabled(manager.starting || (manager.online && !manager.ownsProcess))
             }
             HStack {
-                Button("Start Worker") { manager.startWorker() }
+                Button("Open Worker Controls") { manager.openWorkers() }
+                    .disabled(!manager.online)
                 Button("Show Blender Extension") { manager.showExtension() }
             }
             .font(.callout)
@@ -226,10 +227,10 @@ final class ManagerDelegate: NSObject, NSApplicationDelegate, ObservableObject {
         defaults.set(selected, forKey: "queueFolder")
     }
 
-    func startWorker() {
-        if let launcher = Bundle.main.url(forResource: "Start Worker", withExtension: "command") {
-            NSWorkspace.shared.open(launcher)
-        }
+    func openWorkers() {
+        var components = URLComponents(url: dashboard, resolvingAgainstBaseURL: false)
+        components?.fragment = "workers"
+        if let workers = components?.url { NSWorkspace.shared.open(workers) }
     }
 
     func showExtension() {

@@ -18,9 +18,9 @@ open_endpoint = build_opener(NoRedirect()).open
 
 
 try:
-    from .asset_paths import PLATFORMS, match, platform_name
+    from .asset_paths import PLATFORMS, blender_dependencies, bundled_roots, match, platform_name
 except ImportError:
-    from asset_paths import PLATFORMS, match, platform_name
+    from asset_paths import PLATFORMS, blender_dependencies, bundled_roots, match, platform_name
 
 
 URL = "http://127.0.0.1:8765"
@@ -40,10 +40,7 @@ class QUEUETIE_Preferences(bpy.types.AddonPreferences):
         self.layout.prop(self, "manager_url")
 
 def external_dependencies():
-    bundled = [Path(bpy.utils.resource_path(kind)) / "datafiles" for kind in ("SYSTEM", "LOCAL")
-               if bpy.utils.resource_path(kind)]
-    paths = {Path(path) for path in bpy.utils.blend_paths(absolute=True, packed=False) if path}
-    return sorted(path for path in paths if not any(path.is_relative_to(directory) for directory in bundled))
+    return blender_dependencies(bpy)
 
 
 def preflight(context):
@@ -57,7 +54,7 @@ def preflight(context):
         token = os.environ.get("QUEUETIE_SUBMIT_TOKEN")
         headers = {"Authorization": f"Bearer {token}"} if token and address.scheme == "https" else {}
         try:
-            with open_endpoint(Request(manager + "/asset-mappings", headers=headers), timeout=1.5) as response:
+            with open_endpoint(Request(manager + "/asset-mappings", headers=headers), timeout=5) as response:
                 mappings = json.load(response)["mappings"]
         except (OSError, ValueError, KeyError):
             pass
@@ -65,7 +62,9 @@ def preflight(context):
     available = set(PLATFORMS)
     warnings = []
     for path in paths:
-        matched = match(str(path), system, mappings)
+        if match(path, system, [{system: root} for root in bundled_roots(bpy)]):
+            continue
+        matched = match(path, system, mappings)
         if not matched:
             warnings.append(path)
         else:
@@ -122,7 +121,7 @@ class QUEUETIE_OT_submit(bpy.types.Operator):
         if external_dependencies():
             warnings, available = (self.warnings, self.available) if hasattr(self, "warnings") else preflight(context)
             arguments.update(source_file=str(path), source_system=platform_name(),
-                             local_assets=int(bool(warnings)), asset_platforms=",".join(sorted(available)))
+                             local_assets=int(bool(warnings)), asset_platforms=",".join(sorted(available)), bundle_roots=json.dumps(bundled_roots(bpy)))
         params = urlencode(arguments)
         panel = QUEUETIE_PT_queue
         panel.status = "Uploading scene…"

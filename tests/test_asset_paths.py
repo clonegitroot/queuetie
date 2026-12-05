@@ -30,6 +30,12 @@ class AssetPathTest(unittest.TestCase):
             command = blender_args({"mappings": self.mappings}, Path(folder))
             compile(command[-1], "<blender asset remapping>", "exec")
 
+    def test_macos_mount_directory_case_maps_without_folding_asset_names(self):
+        mappings = [{"macos": "/volumes/Studio", "windows": r"\\server\Studio"}]
+        self.assertEqual(mapped_path("/Volumes/Studio/Textures/Color.png", "macos", "windows", mappings),
+                         r"\\server\Studio\Textures\Color.png")
+        self.assertIsNone(mapped_path("/Volumes/studio/Textures/Color.png", "macos", "windows", mappings))
+
     def test_sibling_is_not_shared(self):
         self.assertIsNone(mapped_path("/Volumes/Studio2/file.png", "macos", "windows", self.mappings))
 
