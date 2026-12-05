@@ -34,13 +34,15 @@ Submit a scene from Blender, review a few frames, and send the full sequence to 
 
 ## Get started
 
+The dashboard has separate Queue, Workers, and Settings views. Workers use their computer names by default and can be renamed. Open a rendered job’s output folder from the queue. Frame thumbnails are generated on demand and use a bounded cache.
+
 Download the package for the machine that will host your queue. Each suite includes the manager, a LAN worker, and the same Blender extension.
 
 | Platform | Download | Start the manager |
 | --- | --- | --- |
-| macOS | [Universal Mac suite](https://github.com/clonegitroot/queuetie/releases/download/v0.2.4/queuetie-macos.zip) | Open **queuetie.app** |
-| Windows | [Windows suite](https://github.com/clonegitroot/queuetie/releases/download/v0.2.4/queuetie-windows.zip) | Double-click **Start-queuetie-manager.cmd** |
-| Linux | [Linux suite](https://github.com/clonegitroot/queuetie/releases/download/v0.2.4/queuetie-linux.tar.gz) | Run **./Start-Manager.sh** |
+| macOS | [macOS disk image](https://github.com/clonegitroot/queuetie/releases/download/v0.2.5/queuetie-macos.dmg) | Drag **queuetie.app** into Applications and open it |
+| Windows | [Windows setup](https://github.com/clonegitroot/queuetie/releases/download/v0.2.5/queuetie-windows-setup.exe) | Open **queuetie Manager** from Start |
+| Linux | [Debian/Ubuntu package](https://github.com/clonegitroot/queuetie/releases/download/v0.2.5/queuetie-linux.deb) · [Portable archive](https://github.com/clonegitroot/queuetie/releases/download/v0.2.5/queuetie-linux.tar.gz) | Open **queuetie Manager** from the app menu or run **./Start-Manager.sh** from the archive |
 
 Install Blender 4.5 or later. Open **Preferences → Get Extensions → Install from Disk**, choose **Install in Blender.zip** from the suite, and enable Blender’s **Allow Online Access**. Save a scene, then choose **Output Properties → queuetie → Test Frames**.
 
@@ -65,4 +67,4 @@ Blender is the default renderer. **Color Bars** is a bundled reference module th
 - [Studio deployment](deploy/studio/README.md) for authenticated multi-user access, worker TLS, and the optional Kubernetes recovery deployment.
 - [Build and release guide](docs/RELEASING.md) for validation, packaging, GitHub releases, and the Vibes project.
 
-[Release notes and all downloads](https://github.com/clonegitroot/queuetie/releases/tag/v0.2.4)
+[Release notes and all downloads](https://github.com/clonegitroot/queuetie/releases/tag/v0.2.5)
