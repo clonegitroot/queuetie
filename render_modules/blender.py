@@ -28,6 +28,7 @@ def default_device():
     return "AUTO"
 
 
+@lru_cache(maxsize=32)
 def has_compute_device(blender, backend):
     # Isolate each driver query so a hung or crashing backend can be skipped.
     expression = (
@@ -53,14 +54,14 @@ def automatic_device(blender, system):
 
 
 def resolve_device(blender, requested):
-    if requested != "AUTO":
-        return requested
     with DEVICE_PROBE_LOCK:
-        device = automatic_device(blender, platform.system())
+        if requested in (None, "AUTO", "CPU", "SCENE"):
+            device = automatic_device(blender, platform.system())
+        else:
+            device = requested if has_compute_device(blender, requested) else "NONE"
     message = "no compatible GPU found; only explicit CPU scenes can render" if device == "NONE" else f"{device} available"
-    print(f"queuetie · Cycles Auto: {message}", flush=True)
+    print(f"queuetie · Cycles: {message}", flush=True)
     return f"AUTO:{device}"
-
 
 AUTO_DEVICE_SCRIPT = """
 import bpy

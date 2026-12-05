@@ -29,7 +29,7 @@ The checker reads stable releases. Validation previews are listed on GitHub Rele
 
 Auto mode asks Blender which GPU backends are available on the Windows
 machine. In the Workers tab or manager log, look for OptiX or CUDA on NVIDIA,
-HIP on AMD, or oneAPI on Intel. In Auto, queuetie uses CPU only for scenes that explicitly save CPU as their Cycles device. If the log reports no compatible GPU, check
+HIP on AMD, or oneAPI on Intel. queuetie uses CPU only for scenes that explicitly save CPU as their Cycles device. If the log reports no compatible GPU, check
 that Blender detects the card in **Preferences → System → Cycles Render
-Devices** on that computer. Explicit choices such as `CPU` and `SCENE`
-can be set with `QUEUETIE_CYCLES_DEVICE` before starting queuetie.
+Devices** on that computer. To select a
+specific GPU backend, set `QUEUETIE_CYCLES_DEVICE` before starting queuetie.

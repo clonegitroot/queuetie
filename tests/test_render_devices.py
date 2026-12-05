@@ -13,6 +13,8 @@ class RenderDeviceTest(unittest.TestCase):
     def setUp(self):
         blender.automatic_device.cache_clear()
         self.addCleanup(blender.automatic_device.cache_clear)
+        blender.has_compute_device.cache_clear()
+        self.addCleanup(blender.has_compute_device.cache_clear)
 
     def test_windows_defaults_to_auto(self):
         with patch.object(blender.platform, "system", return_value="Windows"):
@@ -44,11 +46,15 @@ class RenderDeviceTest(unittest.TestCase):
         self.assertEqual(override, [])
         compile(setup[-1], "<Cycles device policy>", "exec")
 
-    def test_explicit_cpu_and_scene_setting_skip_detection(self):
-        with patch.object(blender, "automatic_device") as probe:
-            self.assertEqual(blender.resolve_device("Blender", "CPU"), "CPU")
-            self.assertEqual(blender.resolve_device("Blender", "SCENE"), "SCENE")
-        probe.assert_not_called()
+    def test_legacy_cpu_and_scene_launch_settings_cannot_force_cpu(self):
+        with patch.object(blender, "automatic_device", return_value="CUDA"):
+            self.assertEqual(blender.resolve_device("Blender", "CPU"), "AUTO:CUDA")
+            self.assertEqual(blender.resolve_device("Blender", "SCENE"), "AUTO:CUDA")
+
+    def test_explicit_gpu_backend_is_checked_and_still_uses_scene_policy(self):
+        with patch.object(blender, "has_compute_device", side_effect=[True, False]):
+            self.assertEqual(blender.resolve_device("Blender", "HIP"), "AUTO:HIP")
+            self.assertEqual(blender.resolve_device("Blender", "OPTIX"), "AUTO:NONE")
 
 
 if __name__ == "__main__":
