@@ -146,6 +146,13 @@ jobs:
           $env:QUEUETIE_BLENDER = (Get-ChildItem $blenderDir -Recurse -Filter blender.exe | Select-Object -First 1).FullName
           $env:QUEUETIE_DATA = Join-Path $env:RUNNER_TEMP 'queuetie-startup-queue'
           $env:QUEUETIE_PORT = '18780'
+          New-Item -ItemType Directory -Path $env:QUEUETIE_DATA | Out-Null
+          @{
+            identity = 'offline-team-startup-test'
+            paused = $true
+            link = 'http://127.0.0.1:1/#unused-worker-key'
+            queue = @{ base = 'http://127.0.0.1:1'; session = 'expired-session-fixture' }
+          } | ConvertTo-Json | Set-Content -Encoding utf8NoBOM (Join-Path $env:QUEUETIE_DATA 'workstation.json')
           $process = Start-Process (Join-Path $installed 'queuetie.exe') -ArgumentList '--startup-check' -Wait -PassThru
           Get-Content (Join-Path $env:LOCALAPPDATA 'queuetie\manager.log')
           if ($process.ExitCode -ne 0) { throw 'Installed Windows app did not start and stop with Blender' }

@@ -57,12 +57,16 @@ internal sealed class Workstation : Form
                         var timer = Stopwatch.StartNew();
                         while (!app.online && app.manager != null && timer.Elapsed < TimeSpan.FromSeconds(60))
                             await Task.Delay(250);
-                        if (app.online && await app.Stop()) result = 0;
-                    } finally {
-                        if (app.manager != null && !app.ownedReady) await app.Stop();
-                        app.closeAfterStop = true;
-                        app.Close();
+                        if (app.manager != null && app.online && app.ownedReady) {
+                            if (await app.Stop()) result = 0;
+                        } else if (app.manager != null) {
+                            await app.Stop();
+                        }
+                    } catch (Exception ex) {
+                        File.AppendAllText(app.LogPath, ex + Environment.NewLine);
                     }
+                    app.closeAfterStop = true;
+                    app.Close();
                 };
                 Application.Run(app);
                 return result;
@@ -267,13 +271,18 @@ internal sealed class Workstation : Form
         busy = true;
         UpdateControls();
         bool cancelStartup = !ownedReady;
-        bool stopped = await Task.Run(delegate {
-            if (current.HasExited) return true;
-            try { Send("/desktop-stop", true); }
-            catch (WebException) { if (cancelStartup && !current.HasExited) current.Kill(); }
-            catch (IOException) { if (cancelStartup && !current.HasExited) current.Kill(); }
-            return current.WaitForExit(6000);
-        });
+        bool stopped = false;
+        try
+        {
+            stopped = await Task.Run(delegate {
+                if (current.HasExited) return true;
+                try { Send("/desktop-stop", true); }
+                catch (WebException) { if (cancelStartup && !current.HasExited) current.Kill(); }
+                catch (IOException) { if (cancelStartup && !current.HasExited) current.Kill(); }
+                return current.WaitForExit(6000);
+            });
+        }
+        catch (System.ComponentModel.Win32Exception ex) { issue = ex.Message; }
         if (stopped) { manager = null; current.Dispose(); online = false; issue = null; }
         else issue = "Could not stop queuetie yet. Try again once it has started.";
         busy = false;
