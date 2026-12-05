@@ -24,7 +24,7 @@ def tar_bytes(entries, include_directories=False):
 
 
 def ar_member(name, content):
-    header = f"{name + '/':<16}{0:<12}{0:<6}{0:<6}{'100644':<8}{len(content):<10}`\n".encode()
+    header = f"{name:<16}{0:<12}{0:<6}{0:<6}{'100644':<8}{len(content):<10}`\n".encode()
     return header + content + (b"\n" if len(content) % 2 else b"")
 
 
