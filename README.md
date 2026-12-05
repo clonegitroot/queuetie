@@ -1,111 +1,68 @@
-# queuetie
+<p align="center">
+  <img src="docs/app-icon.png" alt="queuetie app icon" width="112">
+</p>
 
-A Blender render manager for a workstation or a private LAN. Submit from Blender, review test frames in the dashboard, and hand the full sequence to your available workers.
+<h1 align="center">queuetie</h1>
 
-## Install the full suite
+<p align="center"><strong>From the first test frame to the final render.</strong></p>
+<p align="center">A Blender-first render manager for your workstation or a small LAN farm.</p>
 
-Install Blender 4.5 or later, then extract the entire suite for your computer. Each download includes the manager, a LAN worker, and the same Blender extension. The packaged launchers use Blender’s Python runtime.
+<p align="center">
+  <a href="#get-started">Get started</a> ·
+  <a href="#what-you-can-do">Features</a> ·
+  <a href="#the-render-queue">Dashboard</a> ·
+  <a href="#documentation">Documentation</a>
+</p>
 
-| Platform | Manager | LAN worker |
+---
+
+Submit a scene from Blender, review a few frames, and send the full sequence to the machines you’ve paired. One dashboard shows what’s rendering, where it’s running, and which outputs are ready to review.
+
+![The queuetie dashboard with fictional render jobs, frame previews, and worker controls](docs/screenshots/dashboard.jpg)
+
+*Dashboard from queuetie 0.2.4 with a fictional queue and reference-renderer frames.*
+
+## What you can do
+
+| Your next task | How queuetie helps |
+| --- | --- |
+| **Check a shot before committing** | Render the first, middle, and last sample frames and inspect them in the browser. Promote the same scene snapshot to a full render. |
+| **Put more machines to work** | Pair a macOS, Windows, or Linux worker using one link. Assign jobs automatically, to a named worker, or to a pool. |
+| **Keep a shot moving** | Pause, resume, retry, or reassign work while keeping frames already published. Use Review and Done to track approval. |
+| **Render from a shared file server** | Map the same folder to each platform’s path. Blender flags external files outside the mapped roots before submission. |
+| **Avoid redundant work** | Batch frames to reduce scene reloads. See measured frame times and batch suggestions. Publish PNG or OpenEXR sequences to your output folder. |
+
+## Get started
+
+Download the package for the machine that will host your queue. Each suite includes the manager, a LAN worker, and the same Blender extension.
+
+| Platform | Download | Start the manager |
 | --- | --- | --- |
-| [macOS](queuetie-macos.zip) | Open **queuetie.app** | Double-click **Start Worker.command** |
-| [Windows](queuetie-windows.zip) | Double-click **Start-queuetie-manager.cmd** | Double-click **Start-queuetie-worker.cmd** |
-| [Linux](queuetie-linux.tar.gz) | Run **./Start-Manager.sh** | Run **./Start-Worker.sh** |
+| macOS | [Universal Mac suite](https://github.com/clonegitroot/queuetie/releases/download/v0.2.4/queuetie-macos.zip) | Open **queuetie.app** |
+| Windows | [Windows suite](https://github.com/clonegitroot/queuetie/releases/download/v0.2.4/queuetie-windows.zip) | Double-click **Start-queuetie-manager.cmd** |
+| Linux | [Linux suite](https://github.com/clonegitroot/queuetie/releases/download/v0.2.4/queuetie-linux.tar.gz) | Run **./Start-Manager.sh** |
 
-In Blender, choose **Preferences → Get Extensions → Install from Disk** and select **Install in Blender.zip** from your suite. Enable Blender’s **Allow Online Access**. A [standalone copy of the extension](queuetie-0.2.4.zip) is also available.
+Install Blender 4.5 or later. Open **Preferences → Get Extensions → Install from Disk**, choose **Install in Blender.zip** from the suite, and enable Blender’s **Allow Online Access**. Save a scene, then choose **Output Properties → queuetie → Test Frames**.
 
-The Mac app is a local, ad hoc signed build. Windows and Linux use portable launchers with the same browser dashboard. If Blender is installed in a custom location, select its executable when prompted or set `QUEUETIE_BLENDER`.
+The Mac package is ad hoc signed. This is a private validation release, so downloads require GitHub access. [Installation, pairing, upgrades, and queue migration](docs/USER_GUIDE.md)
 
-The manager stores its queue in `~/Library/Application Support/queuetie/Queue` on macOS, `%LOCALAPPDATA%/queuetie/Queue` on Windows, and `${XDG_DATA_HOME:-~/.local/share}/queuetie/Queue` on Linux. To keep an existing queue, stop the old manager first. On Mac, use **Choose Queue Folder** in the stopped app. In the portable launchers, set `QUEUETIE_DATA` to the existing folder before starting.
+## The render queue
 
-## Render a shot
+- **Queued and Rendering** show upcoming jobs, priorities, and in-flight work.
+- **Review** gives completed test and production frames a place to wait for approval.
+- **Done and Needs Attention** distinguish accepted work from paused, failed, and aborted jobs.
 
-1. Save a packed scene in Blender and select **Output Properties → queuetie → Test Frames**. The extension flags referenced files outside the saved project so you can check them before submission.
-2. Open the [dashboard](http://127.0.0.1:8765) to inspect the first, middle, and last distinct frames at half the configured render scale.
-3. Choose **Queue full render** to render from the same scene snapshot. Production jobs support PNG and single-layer OpenEXR, respect Blender’s frame range and step, and write to the saved output path. Test images stay in the dashboard.
+Open a job to view frames, render logs, and activity. Use the Workers panel to pair machines, manage pools, map shared folders, and check performance. The same browser dashboard runs on all three platforms.
 
-**Pause** halts unfinished work and preserves published frames. **Resume** and **Retry remaining frames** pick up from those frames. **Mark finished** accepts the frames you have, and **Abort** ends the job. Queued jobs of equal priority run in submission order. A priority change affects the next job the manager starts.
+## Render modules
 
-Use **Workers → Render settings → Frames per batch** to set the default for new jobs. Set it to **0** for Unlimited or enter an exact number. The manager and current LAN workers keep Blender open across a batch. Shared jobs cap batch sizes as the remaining frames run down. Older workers still support single-frame assignments. A queued, paused, or failed job can override the default under **Frames per batch**.
+Blender is the default renderer. **Color Bars** is a bundled reference module that renders animated PNG sequences with Python alone. It exercises submission, worker execution, previews, and delivery without Blender. One queue uses one renderer selected by its operator. [Renderer adapter contract](render_modules/README.md)
 
-Use **All jobs** for the Kanban board. Completed renders enter **Review** until you choose **Accept render**. Use **Assign worker** to select Auto, Manager only, or a specific helper. Reassigning a running job lets in-flight frames finish by default. Choose **Reassign now** to interrupt them. Set a pool or drain a worker from the Workers panel. Updating a packaged helper gives it an identity that persists across launcher restarts.
+## Documentation
 
-When a job has a configured destination, queuetie publishes one full-resolution file at that destination. The dashboard reads PNGs from their destination and keeps a separate PNG preview for OpenEXR. Jobs without a destination keep frames in the queue folder. Existing jobs and their output files are preserved as they are.
+- [User guide](docs/USER_GUIDE.md) for installation, the dashboard, worker pairing, shared storage, updates, and migration.
+- [Troubleshooting](docs/TROUBLESHOOTING.md) for submissions, offline workers, missing assets, outputs, and updates.
+- [Studio deployment](deploy/studio/README.md) for authenticated multi-user access, worker TLS, and the optional Kubernetes recovery deployment.
+- [Build and release guide](docs/RELEASING.md) for validation, packaging, GitHub releases, and the Vibes project.
 
-## Pair workers
-
-Click **Pair worker** in the manager dashboard, paste its link into the worker launcher on any supported OS, and keep the worker window open. On the next launch, press Enter to reconnect. Use the same Blender version across machines. The dashboard lists each helper’s version, device request, and current frame.
-
-Helpers online when a job starts can claim its frames. The manager supports up to 16 concurrent helpers per job and takes over assignments that expire. The worker endpoint uses authenticated HTTP for a trusted private network. Keep the pairing link private. Compatibility with earlier workers is retained for PNG jobs.
-
-## Terminal and server mode
-
-```sh
-python3 queuetie.py --blender /Applications/Blender.app/Contents/MacOS/Blender
-```
-
-On Windows or Linux, supply the platform’s Blender executable. The dashboard and submit API listen on loopback. On a headless server you can forward port 8765 over SSH to manage the queue from your workstation. Production output paths must be writable and valid on the manager machine. Workers connect to the private LAN listener and receive packed scene snapshots.
-
-Use `--worker-bind <LAN IP>` to choose a network interface. Advanced workers can run `python3 lan.py <worker endpoint> --blender <path>` with `QUEUETIE_WORKER_KEY` set in the environment. `--cycles-device` accepts `METAL`, `OPTIX`, `CUDA`, `HIP`, `ONEAPI`, `CPU` or `SCENE`. The manager defaults to Metal on Apple silicon. The packaged worker defaults to Metal on Apple silicon and to the scene setting elsewhere. Set `QUEUETIE_CYCLES_DEVICE` to choose another backend in a portable launcher.
-
-This release supports one active Blender scene per submission. External assets can be packed or referenced through shared-folder mappings. Other render engines’ applications and an iPhone companion are outside this release.
-
-## Shared Blender assets
-
-In the dashboard, open **Workers → Shared asset folders → Add shared folder**. Each mapping describes the same physical folder as seen by Blender on each platform. Mount the share before starting the manager or worker.
-
-```json
-[
-  {
-    "macos": "/Volumes/Studio",
-    "windows": "\\fileserver\Studio",
-    "linux": "/mnt/studio"
-  }
-]
-```
-
-A Windows drive mapping such as `"S:\\"` also works if the worker can see that drive. UNC paths avoid relying on a particular user session’s drive letters. Add a separate mapping for each shared root, then submit from the updated Blender extension. Both absolute references and Blender-relative paths such as `//textures/logo.png` are resolved against the original project and translated for the renderer. Jobs retain the mappings captured at submission. If Blender submits from a different OS than the manager, put the output destination under a mapped root too. The manager publishes to its own path for that root.
-
-If a scene references an external file outside the configured roots, Blender lists the affected paths and offers **Submit for Manager Only**. Use that option when the manager can read those files locally. To use LAN workers, move the files to a mapped mount or pack them. The manager only schedules shared-asset jobs on workers with a compatible mapped platform. A mapping describes where the files should be. It cannot grant permissions or mount the share.
-
-This covers external Blender data paths for images, linked libraries, movie clips, sounds, fonts, cache files, and volumes exposed through Blender. Test renderer-specific caches and third-party add-on dependencies with Test Frames before queuing the full sequence.
-
-## Storage and performance
-
-Open **Scratch storage** to set a retention window and estimate how much space can be cleaned. Cleanup covers inactive jobs’ worker scratch directories. It preserves scene snapshots, logs, previews, and published output. Existing files from older releases are kept.
-
-Open **Worker performance** to see completed-frame timings by worker, version, and backend. A job with enough samples shows a suggested batch size. A promoted job can reuse samples from its exact test snapshot. Use the suggestion or keep a manual value.
-
-## Studio recovery and render adapters
-
-The [studio deployment](deploy/studio/README.md) describes optional Kubernetes-based manager recovery and its storage requirements. It requires a working Kubernetes cluster and single-writer storage.
-
-The bundled renderers are **Blender** and **Color Bars**, a small Python renderer that makes animated PNG sequences. A queue uses one renderer. Set `QUEUETIE_RENDERER_MODULE` consistently for the manager, workers, and command-line submitter to use another renderer. Use a separate queue directory when switching renderers.
-
-To try Color Bars without Blender, run these commands from the source checkout or packaged runtime directory:
-
-```sh
-export QUEUETIE_RENDERER_MODULE=render_modules.colorbars
-export QUEUETIE_DATA="$PWD/colorbars-queue"
-python3 queuetie.py
-```
-
-In a second terminal:
-
-```sh
-export QUEUETIE_RENDERER_MODULE=render_modules.colorbars
-printf '{"width":320,"height":180}\n' > sample.json
-python3 submit.py sample.json --start 1 --end 8 --output "$PWD/renders/bar-####.png"
-```
-
-Use the dashboard’s pairing link to add LAN workers running the same module. For an explicit renderer executable, pass `--renderer-executable` to the manager or `lan.py`. Existing `--blender` commands still work. See the [renderer adapter contract](render_modules/README.md).
-
-## Online updates
-
-Choose **Check for updates** in the shared dashboard. queuetie checks the latest stable GitHub release and links to the available platform packages. It uses an existing GitHub CLI login when available. Operators can set `QUEUETIE_UPDATE_TOKEN` to a read-only GitHub token with access to the private repository. Without API access, open **GitHub Releases** in a browser signed into GitHub.
-
-Stop any active manager or worker before replacing its app or launcher files. Queue and worker pairing settings are stored outside the portable packages. Install the extension ZIP from the new package in Blender when the extension changes.
-
-## Build and verify
-
-Run `packaging/build-release.sh` on macOS with Xcode and Python 3.11+ to rebuild all platform archives and the Blender extension. Run `python3 tests/test_farm.py -v` on macOS or Linux to check queue controls, distributed assignment, and worker disconnect recovery.
+[Release notes and all downloads](https://github.com/clonegitroot/queuetie/releases/tag/v0.2.4)

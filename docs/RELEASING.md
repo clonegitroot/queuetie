@@ -1,0 +1,8 @@
+# Build and release guide
+
+1. Confirm the repository, intended ref, version and release channel. Keep a private repository private until its owner authorizes the visibility change. Compare the release candidate with the previous tag and describe verification limits accurately.
+2. Keep the manager version in `updates.py`, the Blender extension manifest, and the Mac bundle version in sync. Update README downloads, the user guide and relevant troubleshooting or operator instructions. Use screenshots from the actual application with fictional data, and reuse the bundled app icon.
+3. Run `python3 tests/test_asset_paths.py -v` and `python3 tests/test_farm.py -v`. Exercise real Blender for shared assets and changed render paths. Test native launcher or deployment changes on the affected platforms before claiming support for those paths.
+4. Build using `packaging/build-release.sh` on macOS with Xcode and Python 3.11+. Inspect the platform archives and verify the Mac signature. Generate a SHA-256 manifest for the Mac ZIP, Windows suite ZIP, Linux tarball, Windows worker ZIP, and standalone Blender extension. Keep contact details, queue data, customer scenes, and credentials out of release artifacts.
+5. Push approved source changes to GitHub. Attach the packages and checksum manifest to a GitHub Release targeting the verified source commit. Mark validation builds as prereleases. The in-app update check follows stable releases. Verify the uploaded files by downloading and comparing hashes.
+6. Run the github-to-vibes workflow with that release’s approved README and media. Back up the live WordPress site before changes. Update English and German content in place and verify Vibes visibility. Use public-safe project copy while downloads require GitHub access.
