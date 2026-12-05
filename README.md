@@ -29,7 +29,7 @@ Submit a scene from Blender, review a few frames, and send the full sequence to 
 | **Check a shot before committing** | Render the first, middle, and last sample frames and inspect them in the browser. Promote the same scene snapshot to a full render. |
 | **Put more machines to work** | Invite a workstation to join your team queue and contribute render capacity. Assign jobs automatically, to a named worker, or to a pool. |
 | **Keep a shot moving** | Pause, resume, retry, or reassign work while keeping frames already published. Use Review and Done to track approval. |
-| **Render from a shared file server** | Pick and check your local share in the folder browser. Add its path on the other operating systems and let Blender flag dependencies outside the mapped roots. |
+| **Render from a shared file server** | Pick and check your local share in the folder browser. Add its path on the other operating systems so workers can resolve linked files when they render. |
 | **Avoid redundant work** | Batch frames to reduce scene reloads. See measured frame times and batch suggestions. Publish PNG or OpenEXR sequences to your output folder. |
 
 ## Get started

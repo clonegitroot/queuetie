@@ -215,7 +215,6 @@ class WorkerHandler(BaseHTTPRequestHandler):
                     for task, required in broker.assignments.values():
                         if (task.worker or (task.target and task.target not in (identity, f"pool:{pool}"))
                                 or (task.batch and not batching)
-                                or (task.assets and (task.assets["local_only"] or system not in task.assets["platforms"]))
                                 or task.expires <= now or task.output_format not in formats
                                 or (required and version and required != version)):
                             continue

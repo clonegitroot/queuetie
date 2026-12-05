@@ -191,6 +191,25 @@ class FarmTest(unittest.TestCase):
         self.assertFalse(self.request("/jobs"))
         self.assertTrue(output.is_file())
 
+    def test_a_legacy_linked_file_flag_does_not_block_worker_rendering(self):
+        self.request("/workstation?action=pause", "workstation")
+        system = "macos" if sys.platform == "darwin" else "linux"
+        job = self.request("/jobs", "submit", name="Linked assets", start=0, end=1,
+                           source_file=str(self.root / "source.blend"), source_system=system,
+                           local_assets=1, asset_platforms="")["id"]
+        metadata = self.root / "queue" / job / "assets.json"
+        assets = json.loads(metadata.read_text(encoding="utf-8"))
+        self.assertNotIn("local_only", assets)
+        # Simulate a queue entry saved by the previous manager.
+        assets.update(local_only=True, platforms=[])
+        metadata.write_text(json.dumps(assets), encoding="utf-8")
+
+        self.process("lan.py", self.worker_url, "--blender", self.blender,
+                     extra_env={"QUEUETIE_WORKER_KEY": self.key})
+        self.until(lambda: self.job(job)["state"] == "Complete")
+        log = (metadata.parent / "render.log").read_text(encoding="utf-8")
+        self.assertIn("rendered by LAN worker", log)
+
     def test_multiple_workers_and_unique_frames(self):
         for _ in range(2):
             self.process("lan.py", self.worker_url, "--blender", self.blender,

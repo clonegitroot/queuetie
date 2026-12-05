@@ -661,7 +661,6 @@ function jobCard(job) {
   if (collapsed) return card;
   card.append(element('small', job.frames.length + ' of ' + job.total + ' frames · ' + (job.mode === 'test' ? 'PNG' : job.output_format === 'OPEN_EXR' ? 'OpenEXR' : (job.output_format || 'PNG'))), progress);
   if (job.error) card.append(element('p', job.error, 'error'));
-  if (job.local_assets) card.append(element('p', 'Manager only · external files outside shared folders', 'muted'));
   if (showPreviews && job.frames.length) {
     const strip = element('div', '', 'frames');
     strip.dataset.job = job.id;
@@ -730,7 +729,6 @@ function jobCard(job) {
       options.push([job.worker_target, 'Previously assigned worker']);
     }
     for (const [value, label] of options) {
-      if (job.local_assets && value !== '' && value !== 'local') continue;
       const option = element('option', label);
       option.value = value;
       assign.append(option);

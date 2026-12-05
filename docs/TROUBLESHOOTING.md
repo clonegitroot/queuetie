@@ -10,7 +10,7 @@ Keep the launcher window open, verify the manager's private network address and 
 
 ## A scene works locally but reports missing assets
 
-Open **Settings → Shared asset folders → Browse folders** and choose the mount. **Check this folder** verifies access on the computer running this dashboard. Mount the same share on each worker in the account that runs queuetie. Compare the configured roots with the paths shown in Blender’s preflight warning. For Windows mapped drives, check that the launcher can see the drive letter. Use a UNC path if the mapping is session-specific. Resubmit after changing mappings or updating the extension because jobs capture their checks and mappings at submission. Blender’s bundled libraries resolve against each worker’s Blender installation. Test third-party add-on dependencies and simulations with **Test Frames**.
+Open **Settings → Shared asset folders → Browse folders** and choose the mount. **Check this folder** verifies access on the computer running this dashboard. Mount the same share on each worker in the account that runs queuetie. Compare the configured roots with the paths shown in the job’s render log. For Windows mapped drives, check that the launcher can see the drive letter. Use a UNC path if the mapping is session-specific. Resubmit after changing mappings or updating the extension because jobs capture their mappings at submission. Blender’s bundled libraries resolve against each worker’s Blender installation. Test third-party add-on dependencies and simulations with **Test Frames**.
 
 ## Frames are missing from the delivery folder
 

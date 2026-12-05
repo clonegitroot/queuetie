@@ -280,7 +280,7 @@ def process_frames(job, take_frame, blender, device, stopped, shutdown, broker=N
         started = monotonic()
         remote = uploaded[0] if uploaded else None
         target_worker = job["worker_target"]
-        attempted_remote = broker and compatible_workers(broker, job["blender_version"], output_format, target_worker, assets)
+        attempted_remote = broker and compatible_workers(broker, job["blender_version"], output_format, target_worker)
         if attempted_remote and not uploaded:
             remote = broker.render(scene, output, frame, job["mode"], active, job["blender_version"], output_format, target_worker, assets)
         if not active():
@@ -418,7 +418,7 @@ def process_remote_batches(job, frames, blender, device, stopped, shutdown, brok
 
     while active() and not reassignment_pending(job["id"]):
         accepted = False
-        compatible = compatible_workers(broker, job["blender_version"], output_format, target, assets)
+        compatible = compatible_workers(broker, job["blender_version"], output_format, target)
         if not any(worker["batched"] for worker in compatible):
             return process_frames(job, frames.get_nowait, blender, device, stopped, shutdown, broker, lane)
         size = job["batch_size"] or (frames.qsize() if target and not target.startswith("pool:") else 8)
@@ -457,9 +457,8 @@ def process_remote_batches(job, frames, blender, device, stopped, shutdown, brok
             process_frames(job, remaining.get_nowait, blender, device, stopped, shutdown,
                            broker if target or not job.get("_allow_local", True) else None, lane)
 
-def compatible_workers(broker, version, output_format, target="", assets=None):
+def compatible_workers(broker, version, output_format, target=""):
     return [worker for worker in broker.snapshot() if worker["online"] and not worker["draining"]
-            and (not assets or (not assets["local_only"] and worker.get("platform") in assets["platforms"]))
             and (not target or target in (worker["id"], f"pool:{worker['pool']}"))
             and output_format in worker["formats"] and (not version or not worker["version"] or worker["version"] == version)]
 
@@ -582,7 +581,7 @@ def render_loop(blender, cycles_device, pairing, version, shutdown, workstation)
                     reason = "Waiting for this workstation to resume local rendering."
                 elif needs_remote and (
                     not broker or not compatible_workers(broker, candidate["blender_version"] or version,
-                                                         format_name, target, asset_settings(ROOT / candidate["id"]))
+                                                         format_name, target)
                 ):
                     reason = "Waiting for a compatible render worker."
                 if reason:
@@ -608,16 +607,15 @@ def render_loop(blender, cycles_device, pairing, version, shutdown, workstation)
             stopped = threading.Event()
             output_format = "PNG" if job["mode"] == "test" else job["output_format"]
             target = job["worker_target"]
-            assets = asset_settings(ROOT / job["id"])
             if target not in ("", "local") or not job["_allow_local"]:
-                if not broker or not compatible_workers(broker, job["blender_version"], output_format, target, assets):
+                if not broker or not compatible_workers(broker, job["blender_version"], output_format, target):
                     raise ValueError("Assigned worker is unavailable or incompatible. Choose another worker or Auto.")
                 if job["batch_size"] != 1:
                     process_remote_batches(job, frames, blender, cycles_device, stopped, shutdown, broker, 1, 0)
                 else:
                     process_frames(job, frames.get_nowait, blender, cycles_device, stopped, shutdown, broker, 1)
             else:
-                helpers = min(16, frames.qsize() - 1, len(compatible_workers(broker, job["blender_version"], output_format, assets=assets))) if broker and not target else 0
+                helpers = min(16, frames.qsize() - 1, len(compatible_workers(broker, job["blender_version"], output_format))) if broker and not target else 0
                 if not helpers and job["batch_size"] != 1:
                     process_local_batches(job, blender, cycles_device, shutdown)
                 else:
@@ -1148,8 +1146,6 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/jobs":
             for job in jobs:
                 folder = ROOT / job["id"]
-                assets = asset_settings(folder)
-                job["local_assets"] = bool(assets and assets["local_only"])
                 job["has_log"] = (folder / "render.log").is_file()
                 output = folder / "output.json"
                 if output.is_file() and job["mode"] != "test":
@@ -1458,16 +1454,13 @@ class Handler(BaseHTTPRequestHandler):
             output_format = params.get("output_format", ["PNG"])[0]
             source_file = params.get("source_file", [""])[0]
             source_system = params.get("source_system", [""])[0]
-            local_only = params.get("local_assets", ["0"])[0] == "1"
             bundle_roots = json.loads(params.get("bundle_roots", ["[]"])[0])
             if (not isinstance(bundle_roots, list) or len(bundle_roots) > 4
                     or any(not isinstance(root, str) or source_system not in PLATFORMS
                            or not absolute(root, source_system) for root in bundle_roots)):
                 raise ValueError("Invalid Blender installation paths")
-            platforms = [system for system in params.get("asset_platforms", [""])[0].split(",") if system]
             if source_file and (not renderer.SUPPORTS_SHARED_ASSETS or source_system not in PLATFORMS
-                                or not absolute(source_file, source_system)
-                                or any(system not in PLATFORMS for system in platforms)):
+                                or not absolute(source_file, source_system)):
                 raise ValueError("Invalid external asset source")
             if output_format not in FORMATS:
                 raise ValueError("Unsupported output format for this renderer")
@@ -1515,8 +1508,8 @@ class Handler(BaseHTTPRequestHandler):
                 (folder / "output.json").write_text(json.dumps(destination), encoding="utf-8")
             with database() as db:
                 if source_file:
-                    assets = dict(source_file=source_file, platform=source_system, local_only=local_only,
-                                  platforms=platforms, mappings=configured_mappings(db), bundle_roots=bundle_roots)
+                    assets = dict(source_file=source_file, platform=source_system,
+                                  mappings=configured_mappings(db), bundle_roots=bundle_roots)
                     (folder / "assets.json").write_text(json.dumps(assets), encoding="utf-8")
                 db.execute("""INSERT INTO jobs (id, name, start, end, state, error, mode, blender_version,
                                                   frame_step, output_format, batch_size)
@@ -1549,10 +1542,6 @@ class Handler(BaseHTTPRequestHandler):
                 known = {worker["id"] for worker in workers} | {f"pool:{worker['pool']}" for worker in workers if worker["pool"]}
                 if target not in known | {"auto", "local"}:
                     self.respond(400, {"error": "Choose a worker listed in the dashboard"})
-                    return
-                assets = asset_settings(ROOT / identifier) if re.fullmatch(r"[a-f0-9]{32}", identifier) else None
-                if assets and assets["local_only"] and target not in ("auto", "local"):
-                    self.respond(409, {"error": "External files outside mapped shares restrict this job to the manager"})
                     return
                 value = "" if target == "auto" else target
                 if action == "assign_after":

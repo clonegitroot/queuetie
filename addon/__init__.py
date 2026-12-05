@@ -1,4 +1,4 @@
-"""Submit a saved, self-contained Blender scene to the local manager."""
+"""Submit a saved Blender scene to queuetie."""
 from pathlib import Path
 import json
 import os
@@ -18,9 +18,9 @@ open_endpoint = build_opener(NoRedirect()).open
 
 
 try:
-    from .asset_paths import PLATFORMS, blender_dependencies, bundled_roots, match, platform_name
+    from .asset_paths import PLATFORMS, blender_dependencies, bundled_roots, platform_name
 except ImportError:
-    from asset_paths import PLATFORMS, blender_dependencies, bundled_roots, match, platform_name
+    from asset_paths import PLATFORMS, blender_dependencies, bundled_roots, platform_name
 
 
 URL = "http://127.0.0.1:8765"
@@ -39,61 +39,11 @@ class QUEUETIE_Preferences(bpy.types.AddonPreferences):
     def draw(self, context):
         self.layout.prop(self, "manager_url")
 
-def external_dependencies():
-    return blender_dependencies(bpy)
-
-
-def preflight(context):
-    paths = external_dependencies()
-    if not paths:
-        return [], set(PLATFORMS)
-    manager = manager_url(context)
-    address = urlsplit(manager)
-    mappings = []
-    if address.scheme == "https" or (address.scheme == "http" and address.hostname in ("127.0.0.1", "localhost")):
-        token = os.environ.get("QUEUETIE_SUBMIT_TOKEN")
-        headers = {"Authorization": f"Bearer {token}"} if token and address.scheme == "https" else {}
-        try:
-            with open_endpoint(Request(manager + "/asset-mappings", headers=headers), timeout=5) as response:
-                mappings = json.load(response)["mappings"]
-        except (OSError, ValueError, KeyError):
-            pass
-    system = platform_name()
-    available = set(PLATFORMS)
-    warnings = []
-    for path in paths:
-        if match(path, system, [{system: root} for root in bundled_roots(bpy)]):
-            continue
-        matched = match(path, system, mappings)
-        if not matched:
-            warnings.append(path)
-        else:
-            available.intersection_update(matched[1])
-    return warnings, available
-
-
 class QUEUETIE_OT_submit(bpy.types.Operator):
     bl_idname = "queuetie.submit"
     bl_label = "Send to queuetie"
 
     test_frames: bpy.props.BoolProperty(default=False, options={"SKIP_SAVE"})
-
-    def invoke(self, context, event):
-        if not bpy.data.filepath or bpy.data.is_dirty:
-            return self.execute(context)
-        self.warnings, self.available = preflight(context)
-        if self.warnings:
-            return context.window_manager.invoke_props_dialog(self, width=580, title="Files unavailable to LAN workers",
-                                                              confirm_text="Submit for Manager Only")
-        return self.execute(context)
-
-    def draw(self, context):
-        self.layout.label(text="These external files are outside the configured shared folders:")
-        for path in self.warnings[:6]:
-            self.layout.label(text=str(path))
-        if len(self.warnings) > 6:
-            self.layout.label(text=f"{len(self.warnings) - 6} more external files")
-        self.layout.label(text="Move them to a mapped share or pack them to use LAN workers.")
 
     def execute(self, context):
         if not bpy.app.online_access:
@@ -118,10 +68,10 @@ class QUEUETIE_OT_submit(bpy.types.Operator):
             blender_version=".".join(map(str, bpy.app.version)), step=scene.frame_step,
             output_format=scene.render.image_settings.file_format, source_system=platform_name(),
         )
-        if external_dependencies():
-            warnings, available = (self.warnings, self.available) if hasattr(self, "warnings") else preflight(context)
-            arguments.update(source_file=str(path), source_system=platform_name(),
-                             local_assets=int(bool(warnings)), asset_platforms=",".join(sorted(available)), bundle_roots=json.dumps(bundled_roots(bpy)))
+        if blender_dependencies(bpy):
+            # Older managers still use asset_platforms for scheduling.
+            arguments.update(source_file=str(path), asset_platforms=",".join(PLATFORMS),
+                             bundle_roots=json.dumps(bundled_roots(bpy)))
         params = urlencode(arguments)
         panel = QUEUETIE_PT_queue
         panel.status = "Uploading scene…"

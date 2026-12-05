@@ -34,7 +34,7 @@ The Workers page uses the computer name by default and adds a suffix when names 
 
 ## Render a shot
 
-1. Save a packed scene in Blender and select **Output Properties → queuetie → Test Frames**. The extension flags referenced files outside the saved project so you can check them before submission.
+1. Save a scene in Blender and select **Output Properties → queuetie → Test Frames**.
 2. Open the [dashboard](http://127.0.0.1:8765) to inspect the first, middle, and last distinct frames at half the configured render scale.
 3. Choose **Queue full render** to render from the same scene snapshot. Production jobs support PNG and single-layer OpenEXR, respect Blender’s frame range and step, and write to the saved output path. Test images stay in the dashboard.
 
@@ -98,7 +98,7 @@ In the dashboard, open **Settings → Shared asset folders → Add shared folder
 
 A Windows drive mapping such as `"S:\\"` also works if the worker can see that drive. UNC paths avoid relying on a particular user session’s drive letters. Add a separate mapping for each shared root, then submit from the updated Blender extension. Both absolute references and Blender-relative paths such as `//textures/logo.png` are resolved against the original project and translated for the renderer. Jobs retain the mappings captured at submission. If Blender submits from a different OS than the manager, put the output destination under a mapped root too. The manager publishes to its own path for that root.
 
-If a scene references an external file outside the configured roots, Blender lists the affected paths and offers **Submit for Manager Only**. Use that option when the manager can read those files locally. To use LAN workers, move the files to a mapped mount or pack them. The manager only schedules shared-asset jobs on workers with a compatible mapped platform. A mapping describes where the files should be. It cannot grant permissions or mount the share.
+Scenes with external assets queue directly. During rendering, each worker resolves the linked files using the job’s saved mappings. If a link is inaccessible, the render log identifies the affected path. Update the shared-folder mapping and submit again, or pack the files into the scene.
 
 This covers external Blender data paths for images, linked libraries, movie clips, sounds, fonts, cache files, and volumes exposed through Blender. Test renderer-specific caches and third-party add-on dependencies with Test Frames before queuing the full sequence.
 
