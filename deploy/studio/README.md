@@ -26,5 +26,19 @@ This deployment recovers a single writer. Recovery depends on the control
 plane and storage backend being available and on the old volume attachment
 being safely fenced. A network partition may delay replacement. Queue-volume
 loss requires restoration from a backup. Never force-delete a pod whose old
-manager may still be writing. Team identity and TLS termination need their
-own deployment design before exposing this service outside a trusted network.
+manager may still be writing. For studio identity, terminate HTTPS at your authenticated gateway. Set
+`QUEUETIE_GATEWAY_KEY` to a shared secret of at least 24 characters known to
+the gateway and manager only. Strip incoming `X-Queuetie-*` identity headers,
+then set `X-Queuetie-Gateway`, `X-Queuetie-User`, and `X-Queuetie-Role` for
+each authenticated request. Preserve `X-Queuetie-Action`. The role must be
+`viewer`, `artist`, or `admin`. Proxy to the manager through a protected
+local connection with upstream Host `127.0.0.1:8765`. Browser login and bearer
+token validation belong to the gateway. Artists can set the HTTPS URL in the
+Blender extension preferences and provide a gateway-issued bearer token via
+`QUEUETIE_SUBMIT_TOKEN`.
+
+Set `QUEUETIE_STRICT_PAIRING=1` for individual, revocable worker credentials.
+Each pairing link expires after ten minutes if it has never been used.
+Set `QUEUETIE_TLS_CERT`, `QUEUETIE_TLS_KEY`, and `QUEUETIE_WORKER_HOST` to
+enable HTTPS for workers with a certificate they trust. Keep the queue volume
+private. The local test setup retains compatible trusted-LAN defaults.

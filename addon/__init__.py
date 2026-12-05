@@ -1,15 +1,37 @@
 """Submit a saved, self-contained Blender scene to the local manager."""
 from pathlib import Path
 import json
+import os
 import threading
 from urllib.error import HTTPError
-from urllib.parse import urlencode
-from urllib.request import Request, urlopen
+from urllib.parse import urlencode, urlsplit
+from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 import bpy
 
+class NoRedirect(HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, message, headers, new_url):
+        return None
+
+
+open_endpoint = build_opener(NoRedirect()).open
+
+
 URL = "http://127.0.0.1:8765"
 
+
+
+def manager_url(context):
+    entry = context.preferences.addons.get(__package__)
+    return entry.preferences.manager_url.rstrip("/") if entry else URL
+
+
+class QUEUETIE_Preferences(bpy.types.AddonPreferences):
+    bl_idname = __package__ or __name__
+    manager_url: bpy.props.StringProperty(name="Manager URL", default=URL)
+
+    def draw(self, context):
+        self.layout.prop(self, "manager_url")
 
 def external_dependencies():
     bundled = [Path(bpy.utils.resource_path(kind)) / "datafiles" for kind in ("SYSTEM", "LOCAL")
@@ -48,6 +70,13 @@ class QUEUETIE_OT_submit(bpy.types.Operator):
         if not bpy.data.filepath or bpy.data.is_dirty:
             self.report({"ERROR"}, "Pack Resources and save the scene before submitting")
             return {"CANCELLED"}
+        manager = manager_url(context)
+        address = urlsplit(manager)
+        if (not address.hostname or address.username or address.password or address.query or address.fragment
+                or (address.scheme != "https" and
+                    (address.scheme != "http" or address.hostname not in ("127.0.0.1", "localhost")))):
+            self.report({"ERROR"}, "Use an HTTPS studio URL or the local manager address")
+            return {"CANCELLED"}
         scene = context.scene
         path = Path(bpy.data.filepath)
         params = urlencode(dict(
@@ -61,14 +90,16 @@ class QUEUETIE_OT_submit(bpy.types.Operator):
         panel.status = "Uploading scene…"
         panel.uploading = True
 
+        token = os.environ.get("QUEUETIE_SUBMIT_TOKEN")
+
         def upload():
             try:
                 with path.open("rb") as source:
-                    request = Request(f"{URL}/jobs?{params}", data=source, headers={
-                        "Content-Type": "application/octet-stream",
-                        "Content-Length": str(path.stat().st_size),
-                    })
-                    with urlopen(request, timeout=30):
+                    headers = {"Content-Type": "application/octet-stream", "Content-Length": str(path.stat().st_size)}
+                    if token and address.scheme == "https":
+                        headers["Authorization"] = f"Bearer {token}"
+                    request = Request(f"{manager}/jobs?{params}", data=source, headers=headers)
+                    with open_endpoint(request, timeout=30):
                         panel.status = "Scene queued"
             except HTTPError as exc:
                 try:
@@ -107,12 +138,13 @@ class QUEUETIE_PT_queue(bpy.types.Panel):
         row.enabled = not self.uploading
         row.operator("queuetie.submit", text="Test Frames", icon="RENDER_STILL").test_frames = True
         row.operator("queuetie.submit", text="Full Render", icon="RENDER_ANIMATION").test_frames = False
-        layout.operator("wm.url_open", text="Open Queue", icon="URL").url = URL
+        layout.operator("wm.url_open", text="Open Queue", icon="URL").url = manager_url(context)
         if self.status:
             layout.label(text=self.status)
 
 
 def register():
+    bpy.utils.register_class(QUEUETIE_Preferences)
     bpy.utils.register_class(QUEUETIE_OT_submit)
     bpy.utils.register_class(QUEUETIE_PT_queue)
 
@@ -120,3 +152,4 @@ def register():
 def unregister():
     bpy.utils.unregister_class(QUEUETIE_PT_queue)
     bpy.utils.unregister_class(QUEUETIE_OT_submit)
+    bpy.utils.unregister_class(QUEUETIE_Preferences)

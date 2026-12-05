@@ -2,6 +2,8 @@
 import argparse
 from concurrent.futures import FIRST_EXCEPTION, ThreadPoolExecutor, wait
 from contextlib import contextmanager, nullcontext
+import hashlib
+import hmac
 import ipaddress
 import json
 import os
@@ -12,6 +14,7 @@ import shutil
 import signal
 import socket
 import sqlite3
+import ssl
 import subprocess
 import threading
 import tempfile
@@ -196,6 +199,18 @@ def reassignment_pending(job_id):
     with database() as db:
         return db.execute("SELECT next_worker FROM jobs WHERE id = ?", (job_id,)).fetchone()[0] is not None
 
+
+def begin_attempt(job_id, frames, executor):
+    identifier = uuid4().hex
+    with database() as db:
+        db.execute("INSERT INTO attempts VALUES (?, ?, ?, ?, 'Running', ?)",
+                   (identifier, job_id, json.dumps(frames), executor, time()))
+    return identifier
+
+
+def finish_attempt(db, identifier, state):
+    db.execute("UPDATE attempts SET state = ? WHERE id = ?", (state, identifier))
+
 def process_frames(job, take_frame, blender, device, stopped, shutdown, broker=None, lane=0, uploaded=None):
     folder = ROOT / job["id"]
     scene = folder / "scene.blend"
@@ -241,6 +256,7 @@ def process_frames(job, take_frame, blender, device, stopped, shutdown, broker=N
             )
             output_arguments = ["--python-exit-code", "1", "--python-expr", expression]
 
+        attempt = begin_attempt(job["id"], [frame], "LAN" if uploaded or broker else "Manager")
         started = monotonic()
         remote = uploaded[0] if uploaded else None
         target_worker = job["worker_target"]
@@ -295,6 +311,7 @@ def process_frames(job, take_frame, blender, device, stopped, shutdown, broker=N
             seconds = seconds or monotonic() - started
             db.execute("INSERT OR REPLACE INTO frame_measurements VALUES (?, ?, ?, ?, ?, ?)",
                        (job["id"], frame, worker_name, job["blender_version"], backend, seconds))
+            finish_attempt(db, attempt, "Published")
 
 
 def process_local_batches(job, blender, device, shutdown):
@@ -322,6 +339,8 @@ def process_local_batches(job, blender, device, shutdown):
         if not active() or reassignment_pending(job["id"]):
             return
         batch = frames[start:start + size]
+        published_in_batch = False
+        attempt = begin_attempt(job["id"], batch, "Manager")
         with tempfile.TemporaryDirectory(prefix="batch-", dir=folder) as directory:
             work = Path(directory)
             command = batch_args(blender, scene, work, batch, output_format, device, destination, test)
@@ -360,6 +379,8 @@ def process_local_batches(job, blender, device, shutdown):
                     return
             if active() and next_index != len(batch):
                 raise ValueError(f"Blender did not finish frame {batch[next_index]}")
+            with database() as db:
+                finish_attempt(db, attempt, "Published" if next_index == len(batch) else "Interrupted")
 
 
 
@@ -395,6 +416,7 @@ def process_remote_batches(job, frames, blender, device, stopped, shutdown, brok
                 selected.append(frame)
         if not selected:
             return
+        attempt = begin_attempt(job["id"], selected, target or "LAN")
         with tempfile.TemporaryDirectory(prefix="batch-lan-", dir=folder) as directory:
             def accept(frame, assignment, seconds):
                 nonlocal accepted
@@ -406,6 +428,8 @@ def process_remote_batches(job, frames, blender, device, stopped, shutdown, brok
 
             received = broker.render_batch(folder / "scene.blend", Path(directory), selected, job["mode"],
                                            active, accept, job["blender_version"], output_format, target)
+        with database() as db:
+            finish_attempt(db, attempt, "Published" if len(received) == len(selected) else "Interrupted")
         remaining = Queue()
         for frame in selected:
             if frame not in received:
@@ -436,7 +460,7 @@ def render_loop(blender, cycles_device, pairing, version, shutdown):
             db.execute("BEGIN IMMEDIATE")
             job = None
             broker = pairing.broker if pairing.listener else None
-            for candidate in db.execute("SELECT * FROM jobs WHERE state = 'Queued' ORDER BY priority DESC, rowid"):
+            for candidate in db.execute("SELECT * FROM jobs WHERE state = 'Queued' ORDER BY priority DESC, COALESCE(queue_position, rowid), rowid"):
                 target = candidate["worker_target"]
                 format_name = "PNG" if candidate["mode"] == "test" else candidate["output_format"]
                 if target not in ("", "local") and (
@@ -498,6 +522,7 @@ def render_loop(blender, cycles_device, pairing, version, shutdown):
             return
         with database() as db:
             db.execute("BEGIN IMMEDIATE")
+            db.execute("UPDATE attempts SET state = 'Interrupted' WHERE job_id = ? AND state = 'Running'", (job["id"],))
             updated = db.execute("""UPDATE jobs SET state = 'Queued', error = '', worker_target = next_worker,
                                      next_worker = NULL WHERE id = ? AND state = 'Rendering' AND next_worker IS NOT NULL""",
                                  (job["id"],)).rowcount
@@ -557,10 +582,33 @@ class Pairing:
     def __init__(self, address, port, secret, advertised_host=None):
         self.address, self.port, self.secret = address, port, secret
         self.advertised_host = advertised_host
+        self.strict = os.environ.get("QUEUETIE_STRICT_PAIRING") == "1"
+        cert, key = os.environ.get("QUEUETIE_TLS_CERT"), os.environ.get("QUEUETIE_TLS_KEY")
+        self.tls = None
+        if cert or key:
+            if not cert or not key or not advertised_host:
+                raise RuntimeError("Worker TLS needs a certificate, private key, and advertised hostname")
+            self.tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+            self.tls.load_cert_chain(cert, key)
         self.key_file = ROOT / "worker-key"
         self.broker = Broker()
         self.listener = None
         self.lock = threading.Lock()
+
+    def authorize_worker(self, token, identity):
+        digest = hashlib.sha256(token.encode()).hexdigest()
+        with database() as db:
+            row = db.execute("SELECT worker_id, expires, revoked FROM worker_tokens WHERE hash = ?", (digest,)).fetchone()
+            if not row or row["revoked"]:
+                return False
+            if row["worker_id"]:
+                return row["worker_id"] == identity
+            if row["expires"] < time():
+                return False
+            db.execute("UPDATE worker_tokens SET worker_id = ? WHERE hash = ? AND worker_id = '' AND revoked = 0 AND expires >= ?",
+                       (identity, digest, time()))
+            claim = db.execute("SELECT worker_id, revoked FROM worker_tokens WHERE hash = ?", (digest,)).fetchone()
+            return claim["worker_id"] == identity and not claim["revoked"]
 
     def enable(self):
         with self.lock:
@@ -574,7 +622,8 @@ class Pairing:
                         secret = secrets.token_urlsafe(32)
                         with os.fdopen(os.open(self.key_file, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as key:
                             key.write(secret)
-                self.listener = serve_workers(address, self.port, secret, self.broker)
+                authorize = self.authorize_worker if self.strict else None
+                self.listener = serve_workers(address, self.port, secret, self.broker, authorize, self.tls)
                 self.address, self.secret = address, secret
             if self.advertised_host:
                 address = self.advertised_host
@@ -582,7 +631,19 @@ class Pairing:
                 address = lan_address() if self.address == "0.0.0.0" else self.address
             else:
                 address = self.address
-            return f"http://{address}:{self.listener.server_port}/#{quote(self.secret, safe='')}"
+            prefix = "https" if self.tls else "http"
+            return f"{prefix}://{address}:{self.listener.server_port}/"
+
+    def link(self):
+        endpoint = self.enable()
+        token = self.secret
+        if self.strict:
+            token = secrets.token_urlsafe(32)
+            digest = hashlib.sha256(token.encode()).hexdigest()
+            with database() as db:
+                db.execute("DELETE FROM worker_tokens WHERE worker_id = '' AND expires < ?", (time(),))
+                db.execute("INSERT INTO worker_tokens VALUES (?, '', ?, 0)", (digest, time() + 600))
+        return f"{endpoint}#{quote(token, safe='')}"
 
 
 def parse_batch_size(params):
@@ -618,9 +679,24 @@ class Handler(BaseHTTPRequestHandler):
     def valid_host(self):
         return self.headers.get("Host") == f"127.0.0.1:{self.server.server_port}"
 
+    def user(self):
+        secret = self.server.gateway_key
+        if not secret:
+            return ("local", "admin")
+        supplied = self.headers.get("X-Queuetie-Gateway", "")
+        actor, role = self.headers.get("X-Queuetie-User", ""), self.headers.get("X-Queuetie-Role", "")
+        if not hmac.compare_digest(supplied.encode(), secret.encode()) or not actor or len(actor) > 160:
+            return None
+        if role not in ("viewer", "artist", "admin"):
+            return None
+        return actor, role
+
     def do_GET(self):
         if not self.valid_host():
             self.respond(403, {"error": "Use the loopback address"})
+            return
+        if not self.user():
+            self.respond(403, {"error": "Connect through the studio’s authorized gateway"})
             return
         path = urlsplit(self.path).path
         if path == "/":
@@ -634,6 +710,22 @@ class Handler(BaseHTTPRequestHandler):
                 settings["reclaimable_bytes"] = tidy_scratch(db, settings["scratch_days"])
             self.respond(200, settings)
             return
+        if path == "/attempts":
+            identifier = parse_qs(urlsplit(self.path).query).get("id", [""])[0]
+            with database() as db:
+                entries = [dict(row) for row in db.execute(
+                    "SELECT executor, frames, state, started FROM attempts WHERE job_id = ? ORDER BY rowid DESC LIMIT 50",
+                    (identifier,))]
+            self.respond(200, entries)
+            return
+        if path == "/activity":
+            identifier = parse_qs(urlsplit(self.path).query).get("id", [""])[0]
+            with database() as db:
+                events = [dict(row) for row in db.execute(
+                    "SELECT actor, route, job_id, occurred FROM activity WHERE ? = '' OR job_id = ? "
+                    "ORDER BY rowid DESC LIMIT 100", (identifier, identifier))]
+            self.respond(200, events)
+            return
         if path == "/profiles":
             with database() as db:
                 profiles = profile_summary(db)
@@ -644,7 +736,8 @@ class Handler(BaseHTTPRequestHandler):
             workers = pairing.broker.snapshot()
             self.respond(200, {"lan_enabled": pairing.listener is not None,
                                "lan_online": any(worker["online"] for worker in workers),
-                               "workers": workers, "manager_version": self.server.blender_version})
+                               "workers": workers, "manager_version": self.server.blender_version,
+                               "strict_pairing": pairing.strict, "role": self.user()[1]})
             return
         if path == "/jobs":
             for job in jobs:
@@ -677,9 +770,39 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         url = urlsplit(self.path)
+        user = self.user()
+        if not self.valid_host() or not user or user[1] == "viewer":
+            self.respond(403, {"error": "This action requires an authorized artist or administrator"})
+            return
+        admin_routes = {"/pair-worker", "/worker-settings", "/render-settings", "/scratch", "/revoke-worker"}
+        if url.path in admin_routes and user[1] != "admin":
+            self.respond(403, {"error": "This action requires an administrator"})
+            return
+        if url.path == "/revoke-worker" and self.headers.get("X-Queuetie-Action") == "worker":
+            identity = parse_qs(url.query).get("id", [""])[0]
+            if not self.server.pairing.strict or not identity:
+                self.respond(400, {"error": "Revocation requires individual worker pairing"})
+                return
+            with database() as db:
+                changed = db.execute("UPDATE worker_tokens SET revoked = 1 WHERE worker_id = ?", (identity,)).rowcount
+            broker = self.server.pairing.broker
+            with broker.lock:
+                for assignment, _ in broker.assignments.values():
+                    if assignment.worker == identity:
+                        assignment.failed = True
+                broker.workers.pop(identity, None)
+            self.respond(200, {"revoked": changed})
+            return
+        if url.path in admin_routes | {"/queue-action", "/requeue", "/stop"} and self.headers.get("X-Queuetie-Action"):
+            identifier = parse_qs(url.query).get("id", [""])[0][:100]
+            action = parse_qs(url.query).get("action", [""])[0][:40]
+            with database() as db:
+                db.execute("INSERT INTO activity VALUES (?, ?, ?, ?)",
+                           (user[0], url.path + (" " + action if action else ""), identifier, time()))
+
         if url.path == "/pair-worker" and self.valid_host() and self.headers.get("X-Queuetie-Action") == "pair":
             try:
-                link = self.server.pairing.enable()
+                link = self.server.pairing.link()
             except (OSError, ValueError) as exc:
                 self.respond(400, {"error": str(exc)})
             else:
@@ -805,6 +928,7 @@ class Handler(BaseHTTPRequestHandler):
                               VALUES (?, ?, ?, ?, 'Queued', '', ?, ?, ?, ?,
                                       (SELECT batch_size FROM render_settings WHERE id = 1))""",
                            (identifier, name, start, end, mode, version, step, output_format))
+                db.execute("INSERT INTO activity VALUES (?, ?, ?, ?)", (user[0], "Submitted", identifier, time()))
         except (OSError, ValueError, sqlite3.Error) as exc:
             shutil.rmtree(folder)
             self.respond(400, {"error": str(exc)})
@@ -842,6 +966,22 @@ class Handler(BaseHTTPRequestHandler):
                         "WHERE id = ? AND state IN ('Queued', 'Paused', 'Failed', 'Rendering')",
                         (value, identifier),
                     ).rowcount
+            elif action == "reorder":
+                db.execute("BEGIN IMMEDIATE")
+                before = params.get("value", [""])[0]
+                ordered = [dict(row) for row in db.execute(
+                    "SELECT id, priority FROM jobs WHERE state = 'Queued' "
+                    "ORDER BY priority DESC, COALESCE(queue_position, rowid), rowid")]
+                entries = {row["id"]: row for row in ordered}
+                if (identifier not in entries or before not in entries or before == identifier
+                        or entries[identifier]["priority"] != entries[before]["priority"]):
+                    self.respond(409, {"error": "Reorder two queued jobs of the same priority"})
+                    return
+                ordered.remove(entries[identifier])
+                ordered.insert(ordered.index(entries[before]), entries[identifier])
+                db.executemany("UPDATE jobs SET queue_position = ? WHERE id = ?",
+                               ((index, row["id"]) for index, row in enumerate(ordered, 1)))
+                changed = 1
             elif action == "batch":
                 try:
                     value = parse_batch_size(params)
@@ -944,6 +1084,9 @@ def serve_manager(options, blender, cycles_device, on_ready):
     pairing = Pairing(options.worker_bind, options.worker_port, secret, options.worker_advertised_host)
     server.pairing = pairing
     server.output_root = os.environ.get("QUEUETIE_OUTPUT_ROOT", "")
+    server.gateway_key = os.environ.get("QUEUETIE_GATEWAY_KEY", "")
+    if server.gateway_key and len(server.gateway_key) < 24:
+        raise RuntimeError("QUEUETIE_GATEWAY_KEY must be at least 24 characters")
     server.blender_version = blender_version(blender)
     ROOT.mkdir(parents=True, exist_ok=True)
     with database() as db:
@@ -961,6 +1104,12 @@ def serve_manager(options, blender, cycles_device, on_ready):
         db.execute("UPDATE render_settings SET renderer_id = ? WHERE id = 1", (renderer.MODULE_ID,))
         if "scratch_days" not in settings_columns:
             db.execute("ALTER TABLE render_settings ADD COLUMN scratch_days INTEGER NOT NULL DEFAULT 0")
+        db.execute("""CREATE TABLE IF NOT EXISTS attempts (
+            id TEXT PRIMARY KEY, job_id TEXT NOT NULL, frames TEXT NOT NULL,
+            executor TEXT NOT NULL, state TEXT NOT NULL, started REAL NOT NULL)""")
+        db.execute("UPDATE attempts SET state = 'Interrupted' WHERE state = 'Running'")
+        db.execute("CREATE TABLE IF NOT EXISTS activity (actor TEXT, route TEXT, job_id TEXT, occurred REAL)")
+        db.execute("CREATE TABLE IF NOT EXISTS worker_tokens (hash TEXT PRIMARY KEY, worker_id TEXT, expires REAL, revoked INTEGER)")
         db.execute("CREATE TABLE IF NOT EXISTS worker_settings (id TEXT PRIMARY KEY, pool TEXT NOT NULL, draining INTEGER NOT NULL)")
         pairing.broker.worker_settings = {row["id"]: (row["pool"], bool(row["draining"]))
                                           for row in db.execute("SELECT * FROM worker_settings")}
@@ -970,6 +1119,7 @@ def serve_manager(options, blender, cycles_device, on_ready):
         columns = {column["name"] for column in db.execute("PRAGMA table_info(jobs)")}
         for name, declaration in (("mode", "TEXT NOT NULL DEFAULT 'full'"),
                                   ("priority", "INTEGER NOT NULL DEFAULT 0"),
+                                  ("queue_position", "INTEGER"),
                                   ("frame_step", "INTEGER NOT NULL DEFAULT 1"),
                                   ("batch_size", "INTEGER NOT NULL DEFAULT 1"),
                                   ("worker_target", "TEXT NOT NULL DEFAULT ''"),

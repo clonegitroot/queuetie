@@ -14,7 +14,7 @@ from runtime_paths import data_directory
 
 def pairing_details(value):
     parsed = urlsplit(value)
-    if (parsed.scheme != "http" or not parsed.hostname or not parsed.port
+    if (parsed.scheme not in ("http", "https") or not parsed.hostname or not parsed.port
             or parsed.username or parsed.password or parsed.path not in ("", "/")
             or parsed.query or not parsed.fragment):
         raise ValueError("Copy the full link from Pair worker in the manager dashboard.")

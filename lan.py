@@ -13,7 +13,7 @@ import tempfile
 import threading
 import time
 from urllib.error import HTTPError, URLError
-from urllib.request import Request, urlopen
+from urllib.request import HTTPRedirectHandler, Request, build_opener
 from uuid import uuid4
 
 
@@ -23,6 +23,14 @@ DEVICES, FORMATS = renderer.DEVICES, renderer.FORMATS
 default_device = renderer.default_device
 blender_version = renderer.blender_version
 render_args, batch_args, valid_frame = renderer.render_args, renderer.batch_args, renderer.valid_frame
+
+
+class NoRedirect(HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, message, headers, new_url):
+        return None
+
+
+open_endpoint = build_opener(NoRedirect()).open
 
 
 @dataclass
@@ -119,8 +127,12 @@ class WorkerHandler(BaseHTTPRequestHandler):
             self.wfile.write(body)
 
     def authorized(self):
-        expected = ("Bearer " + self.server.secret).encode()
-        if hmac.compare_digest(self.headers.get("Authorization", "").encode(), expected):
+        supplied = self.headers.get("Authorization", "")
+        if self.server.authorize:
+            valid = supplied.startswith("Bearer ") and self.server.authorize(supplied[7:], self.identity())
+        else:
+            valid = hmac.compare_digest(supplied.encode(), ("Bearer " + self.server.secret).encode())
+        if valid:
             return True
         self.reply(403)
         return False
@@ -280,9 +292,11 @@ class WorkerHandler(BaseHTTPRequestHandler):
         pass
 
 
-def serve_workers(address, port, secret, broker):
+def serve_workers(address, port, secret, broker, authorize=None, tls=None):
     server = ThreadingHTTPServer((address, port), WorkerHandler)
-    server.secret, server.broker = secret, broker
+    server.secret, server.broker, server.authorize = secret, broker, authorize
+    if tls:
+        server.socket = tls.wrap_socket(server.socket, server_side=True)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     return server
 
@@ -297,7 +311,7 @@ def worker_loop(url, secret, blender, device, version="", identity=None):
             headers["Content-Length"] = str(length)
         if seconds is not None:
             headers["X-Queuetie-Seconds"] = str(seconds)
-        return urlopen(Request(url + path, data=data, headers=headers), timeout=15)
+        return open_endpoint(Request(url + path, data=data, headers=headers), timeout=15)
 
     with tempfile.TemporaryDirectory(prefix="queuetie-worker-") as directory:
         folder = Path(directory)

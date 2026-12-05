@@ -12,7 +12,7 @@ Install Blender 4.5 or later, then extract the entire suite for your computer. E
 | [Windows](queuetie-windows.zip) | Double-click **Start-queuetie-manager.cmd** | Double-click **Start-queuetie-worker.cmd** |
 | [Linux](queuetie-linux.tar.gz) | Run **./Start-Manager.sh** | Run **./Start-Worker.sh** |
 
-In Blender, choose **Preferences → Get Extensions → Install from Disk** and select **Install in Blender.zip** from your suite. Enable Blender’s **Allow Online Access**. A [standalone copy of the extension](queuetie-0.2.0.zip) is also available.
+In Blender, choose **Preferences → Get Extensions → Install from Disk** and select **Install in Blender.zip** from your suite. Enable Blender’s **Allow Online Access**. A [standalone copy of the extension](queuetie-0.2.1.zip) is also available.
 
 The Mac app is a local, ad hoc signed build. Windows and Linux use portable launchers with the same browser dashboard. If Blender is installed in a custom location, select its executable when prompted or set `QUEUETIE_BLENDER`.
 

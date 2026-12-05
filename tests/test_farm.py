@@ -50,6 +50,7 @@ class FarmTest(unittest.TestCase):
         self.environment = {**os.environ, "QUEUETIE_DATA": str(self.root / "queue")}
         self.log = (self.root / "test.log").open("w+", encoding="utf-8")
         self.addCleanup(self.log.close)
+        self.gateway_headers = {}
         self.manager = self.start_manager()
 
     def start_manager(self):
@@ -86,10 +87,13 @@ class FarmTest(unittest.TestCase):
             process.stdout.close()
 
     def request(self, path, command=None, **params):
-        headers = {"X-Queuetie-Action": command} if command else {}
+        headers = dict(self.gateway_headers)
+        if command:
+            headers["X-Queuetie-Action"] = command
         body = b"" if command else None
         if command == "submit":
-            headers = {"Content-Type": "application/octet-stream"}
+            headers["Content-Type"] = "application/octet-stream"
+            headers.pop("X-Queuetie-Action", None)
             body = b"disposable test scene"
         url = self.base + path + ("?" + urlencode(params) if params else "")
         with urlopen(Request(url, data=body, headers=headers), timeout=5) as response:
@@ -158,6 +162,34 @@ class FarmTest(unittest.TestCase):
         self.assertTrue(set(before).issubset(result["frames"]))
         self.assertEqual(len(result["frames"]), 10)
 
+    def test_roles_and_revocable_worker_pairing(self):
+        self.stop_process(self.manager)
+        self.environment.update(QUEUETIE_GATEWAY_KEY="test-gateway-secret-32-characters",
+                                QUEUETIE_STRICT_PAIRING="1")
+        self.gateway_headers = {"X-Queuetie-Gateway": self.environment["QUEUETIE_GATEWAY_KEY"],
+                                "X-Queuetie-User": "test-operator", "X-Queuetie-Role": "admin"}
+        self.manager = self.start_manager()
+        worker_headers = {"Authorization": "Bearer " + self.key, "X-Queuetie-Worker": "test-worker"}
+        with urlopen(Request(self.worker_url + "/claim", headers=worker_headers), timeout=5) as response:
+            self.assertEqual(response.status, 204)
+        self.gateway_headers["X-Queuetie-Role"] = "viewer"
+        self.assertEqual(self.request("/workers")["role"], "viewer")
+        with self.assertRaises(HTTPError) as forbidden:
+            self.request("/scratch", "scratch", days=1, clean=1)
+        self.assertEqual(forbidden.exception.code, 403)
+        forbidden.exception.close()
+        self.gateway_headers["X-Queuetie-Role"] = "artist"
+        with self.assertRaises(HTTPError) as forbidden:
+            self.request("/pair-worker", "pair")
+        self.assertEqual(forbidden.exception.code, 403)
+        forbidden.exception.close()
+        self.gateway_headers["X-Queuetie-Role"] = "admin"
+        self.assertEqual(self.request("/revoke-worker", "worker", id="test-worker")["revoked"], 1)
+        with self.assertRaises(HTTPError) as revoked:
+            urlopen(Request(self.worker_url + "/claim", headers=worker_headers), timeout=5)
+        self.assertEqual(revoked.exception.code, 403)
+        revoked.exception.close()
+
     def test_manager_restart_and_scratch_retention(self):
         job = self.submit("restart", end=6)
         self.until(lambda: self.job(job)["frames"])
@@ -171,6 +203,7 @@ class FarmTest(unittest.TestCase):
         self.manager = self.start_manager()
         self.until(lambda: self.job(job)["state"] == "Complete")
         self.assertEqual(frame.stat().st_mtime_ns, before)
+        self.assertTrue(any(entry["state"] == "Published" for entry in self.request("/attempts", id=job)))
         work = folder / "work-old"
         work.mkdir()
         scratch = work / "stale.bin"

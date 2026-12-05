@@ -57,6 +57,8 @@ const filterNames = {active:'In progress', history:'History', all:'All jobs'};
 let filter = 'all';
 let jobs = [];
 let workerOptions = [];
+let role = "admin";
+let strictPairing = false;
 let previous = '';
 let previousWorkers = '';
 const galleryLimits = new Map();
@@ -212,6 +214,32 @@ function actionButton(label, status, perform, className = '') {
   };
   return button;
 }
+function jobActivity(job) {
+  const panel = element('details');
+  const list = element('ul', '', 'worker-list');
+  panel.append(element('summary', 'Activity and attempts'), list);
+  panel.ontoggle = async () => {
+    if (!panel.open || list.children.length) return;
+    try {
+      const [activity, attempts] = await Promise.all([
+        request('/activity', null, {id:job.id}), request('/attempts', null, {id:job.id})
+      ]);
+      const items = activity.map(event => [event.occurred, event.actor + ' · ' + event.route])
+        .concat(attempts.map(attempt => {
+          const frames = JSON.parse(attempt.frames);
+          return [attempt.started, attempt.executor + ' · ' + attempt.state + ' · ' +
+            (frames.length === 1 ? 'Frame ' + frames[0] : frames.length + ' frames')];
+        }));
+      items.sort((a,b) => b[0] - a[0]);
+      list.replaceChildren(...(items.length ? items.slice(0, 30).map(([time, description]) => {
+        const row = element('li', description);
+        row.append(element('small', new Date(time * 1000).toLocaleString()));
+        return row;
+      }) : [element('li', 'No activity yet.')]));
+    } catch (error) { list.replaceChildren(element('li', error.message)); }
+  };
+  return panel;
+}
 function jobCard(job) {
   const card = element('article');
   card.dataset.job = job.id;
@@ -223,6 +251,19 @@ function jobCard(job) {
   progress.max = job.total;
   progress.value = job.frames.length;
   progress.setAttribute('aria-label', 'Frames rendered');
+  if (role !== 'viewer' && job.state === 'Queued') {
+    heading.draggable = true;
+    heading.title = 'Drag to reorder queued jobs of the same priority';
+    heading.ondragstart = event => event.dataTransfer.setData('text/plain', job.id);
+    card.ondragover = event => event.preventDefault();
+    card.ondrop = async event => {
+      event.preventDefault();
+      const id = event.dataTransfer.getData('text/plain');
+      if (!id || id === job.id) return;
+      try { await request('/queue-action', 'queue', {id, action:'reorder', value:job.id}); await refreshJobs(true); }
+      catch (error) { card.append(element('p', error.message, 'error')); }
+    };
+  }
   card.append(heading, element('small', job.frames.length + ' of ' + job.total + ' frames · ' + (job.mode === 'test' || job.output_format !== 'OPEN_EXR' ? 'PNG' : 'OpenEXR')), progress);
   if (job.error) card.append(element('p', job.error, 'error'));
   if (job.frames.length) {
@@ -249,6 +290,10 @@ function jobCard(job) {
       };
       card.append(more);
     }
+  }
+  if (role === 'viewer') {
+    card.append(jobActivity(job));
+    return card;
   }
   const status = element('p', '', 'error');
   status.setAttribute('role', 'status');
@@ -359,7 +404,7 @@ function jobCard(job) {
     }
     card.append(batch);
   }
-  card.append(details, status);
+  card.append(details, jobActivity(job), status);
   return card;
 }
 function renderJobs(force = false) {
@@ -368,8 +413,8 @@ function renderJobs(force = false) {
   const active = jobs.filter(job => activeStates.includes(job.state));
   const history = jobs.filter(job => !activeStates.includes(job.state));
   const rank = {Rendering:0, Queued:1, Paused:2};
-  active.sort((a,b) => rank[a.state] - rank[b.state] || b.priority - a.priority || b.position - a.position);
-  const current = JSON.stringify([filter, jobs, workerOptions]);
+  active.sort((a,b) => rank[a.state] - rank[b.state] || b.priority - a.priority || (a.queue_position ?? a.sequence) - (b.queue_position ?? b.sequence));
+  const current = JSON.stringify([filter, jobs, workerOptions, role]);
   if (!force && previous === current) return;
   previous = current;
   for (const button of filters) {
@@ -404,7 +449,8 @@ function renderJobs(force = false) {
   }
 }
 async function refreshJobs(force = false) {
-  jobs = (await request('/jobs')).map((job, position) => ({...job, position}));
+  const result = await request('/jobs');
+  jobs = result.map((job, position) => ({...job, sequence: result.length - position}));
   renderJobs(force);
 }
 function showWorkers(status) {
@@ -436,7 +482,16 @@ function showWorkers(status) {
       try { await save(worker.pool, !worker.draining); } catch (error) { status.textContent = error.message; }
     };
     actions.append(poolButton, drainButton);
-    item.append(actions, status);
+    if (strictPairing) {
+      const revoke = element('button', 'Revoke pairing', 'danger');
+      revoke.onclick = async () => {
+        if (!confirm('Disconnect this worker and require a new pairing link?')) return;
+        try { await request('/revoke-worker', 'worker', {id: worker.id}); }
+        catch (error) { status.textContent = error.message; }
+      };
+      actions.append(revoke);
+    }
+    if (role === 'admin') item.append(actions, status);
     return item;
   }));
 }
@@ -445,6 +500,11 @@ renderJobs(true);
 async function poll() {
   try {
     const status = await request('/workers');
+    role = status.role || 'admin';
+    strictPairing = status.strict_pairing;
+    pairButton.hidden = role !== 'admin';
+    scratch.hidden = role !== 'admin';
+    document.querySelector('#default-batch').closest('details').hidden = role !== 'admin';
     workerOptions = (status.workers || []).map(({id, name, online, pool, draining}) => ({id, name, online, pool, draining}));
     showWorkers(status);
     await refreshJobs();
