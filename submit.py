@@ -1,5 +1,6 @@
 """Submit a project for the active render module."""
 import argparse
+from contextlib import nullcontext
 import json
 import os
 from pathlib import Path
@@ -7,7 +8,7 @@ from urllib.error import HTTPError
 from urllib.parse import urlencode, urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
-from render_modules import renderer
+from render_modules import preflight, renderer, validate_frame_range
 
 
 class NoRedirect(HTTPRedirectHandler):
@@ -25,24 +26,31 @@ def main():
     parser.add_argument("--output", default="", help="Absolute destination, including optional # placeholders")
     parser.add_argument("--format", choices=tuple(renderer.FORMATS), default="PNG")
     parser.add_argument("--test", action="store_true")
+    add_arguments = getattr(renderer, "add_submit_arguments", None)
+    if add_arguments is not None:
+        add_arguments(parser)
     options = parser.parse_args()
     url = urlsplit(options.manager)
     if (not url.hostname or url.username or url.password or url.query or url.fragment or
             (url.scheme != "https" and (url.scheme != "http" or url.hostname not in ("127.0.0.1", "localhost")))):
         parser.error("Use a local HTTP or an HTTPS manager URL")
     try:
-        renderer.validate_project(options.project)
-        params = dict(name=options.project.stem, renderer=renderer.MODULE_ID, start=options.start,
-                      end=options.end, step=options.step, output=options.output,
-                      output_format=options.format, mode="test" if options.test else "full")
-        headers = {"Content-Type": "application/octet-stream", "Content-Length": str(options.project.stat().st_size)}
-        token = os.environ.get("QUEUETIE_SUBMIT_TOKEN")
-        if token and url.scheme == "https":
-            headers["Authorization"] = f"Bearer {token}"
-        with options.project.open("rb") as source:
-            request = Request(options.manager.rstrip("/") + "/jobs?" + urlencode(params), data=source, headers=headers)
-            with build_opener(NoRedirect()).open(request, timeout=60) as response:
-                print(json.load(response)["id"])
+        validate_frame_range(options.start, options.end, options.step)
+        prepare = getattr(renderer, "prepare_submission", None)
+        with prepare(options) if prepare is not None else nullcontext((options.project, {})) as submission:
+            project, metadata = submission
+            preflight(project, options.format, None)
+            params = dict(name=options.project.stem, renderer=renderer.MODULE_ID, start=options.start,
+                          end=options.end, step=options.step, output=options.output,
+                          output_format=options.format, mode="test" if options.test else "full", **metadata)
+            headers = {"Content-Type": "application/octet-stream", "Content-Length": str(project.stat().st_size)}
+            token = os.environ.get("QUEUETIE_SUBMIT_TOKEN")
+            if token and url.scheme == "https":
+                headers["Authorization"] = f"Bearer {token}"
+            with project.open("rb") as source:
+                request = Request(options.manager.rstrip("/") + "/jobs?" + urlencode(params), data=source, headers=headers)
+                with build_opener(NoRedirect()).open(request, timeout=60) as response:
+                    print(json.load(response)["id"])
     except HTTPError as exc:
         with exc:
             try:
@@ -50,7 +58,7 @@ def main():
             except ValueError:
                 error = str(exc)
         parser.exit(1, f"{error}\n")
-    except (OSError, ValueError) as exc:
+    except (OSError, RuntimeError, ValueError) as exc:
         parser.exit(1, f"{exc}\n")
 
 

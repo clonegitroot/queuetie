@@ -1,0 +1,130 @@
+# Testing Queuetie
+
+## Routine checks
+
+Run from the source directory. Use Python 3.12 for CI parity. The farm tests bind loopback ports and use disposable queue directories. Run them on a host that allows loopback listeners and child processes.
+
+```sh
+python3 -m compileall -q queuetie.py queuety.py queue_state.py queue_storage.py lan.py asset_paths.py verified_assets.py submit.py thumbnails.py updates.py render_modules addon packaging tests
+python3 -m unittest discover -s tests -v
+```
+
+For static validation, check the dashboard's inline JavaScript with `node --check` after extracting the script block, run `bash -n` on packaging shell scripts, and run `plutil -lint` on the macOS bundle plist. The macOS release build compiles and type-checks Swift. Windows CI compiles the C# desktop app and exercises launcher/installer entry points. Python and JavaScript have no configured project lint or semantic type-check command. See the [CI workflow](../.github/workflows/validate.yml).
+
+Build from an isolated source copy or clean checkout because the release script writes archives beside the source. Follow the [build and release guide](RELEASING.md). Inspect the contents and integrity of each package before trusting it. A package build alone does not establish an install or upgrade result.
+
+## Representative projects
+
+| Fixture | Reproduction and assertions |
+| --- | --- |
+| Color Bars | Run `python3 tests/test_farm.py FarmTest.test_colorbars_module_submits_renders_and_delivers_without_blender -v`. The test generates a 64×36 JSON project, renders eight frames with a LAN helper, and checks delivery, image differences and preview access. |
+| Blender CLI smoke | Generate the default factory cube, set Cycles to CPU and one sample, and set 64×64 at 100%. Start the existing manager with a disposable `QUEUETIE_DATA`, `--blender /path/to/Blender`, and `--port 0`. Use the printed URL in `python3 submit.py cube.blend --manager URL --start 1 --end 3 --output /absolute/temp/cube-####.png`. Check the job's final state, exact file count, and image dimensions. |
+| Synthetic Blender | `tests/test_farm.py` generates a fake Blender executable that emits small valid PNGs. Use it for repeatable manager/worker and job control behavior. The color and path tests do not establish actual Blender behavior. |
+| Future renderer fixtures | Add a generated Blender scene with linked textures, UNC/NAS path cases, and OpenEXR output. Add a redistributable After Effects project with explicit font, footage, and temporal requirements when the integration begins. |
+
+For the cube, generate the input inside a temporary directory. Replace the illustrative executable path with the installed Blender binary.
+
+```sh
+fixture_dir="$(mktemp -d)"
+export QUEUETIE_FIXTURE="$fixture_dir/cube.blend"
+export QUEUETIE_DATA="$fixture_dir/queue"
+/path/to/Blender -b --factory-startup --disable-autoexec --python-exit-code 1 --python-expr 'import bpy, os; s = bpy.context.scene; s.render.engine = "CYCLES"; s.cycles.device = "CPU"; s.cycles.samples = 1; s.render.resolution_x = s.render.resolution_y = 64; s.render.resolution_percentage = 100; bpy.ops.wm.save_as_mainfile(filepath=os.environ["QUEUETIE_FIXTURE"])'
+```
+
+Record monotonic time from manager process launch to the first successful dashboard response, time from submission to the first observed completion, and manager-only RSS while idle (`ps -o rss= -p PID` on macOS). Record OS, CPU architecture, Python and Blender versions, frame count, batch size, and polling interval. The first measurements are in [Progress](PROGRESS.md). Add repeated sampling, CPU, assignment latency, throughput under file transfer, and scale tests before setting acceptance budgets.
+
+## Reliability and migration test matrix
+
+Isolate file-system and network tests from production data. Record expected frame names and bytes independently of the queue. A recovery test passes when the correct files and final state agree, including after a second restart.
+
+| Case | Expected assertion | Baseline coverage |
+| --- | --- | --- |
+| Worker disconnect or reassignment | Preserve completed files; render outstanding work under the configured policy. | Tests cover manager fallback, partial batch expiry on a pinned worker, drain, deferred reassignment and abort. The real Blender loopback run kills one helper and replaces it mid-batch. |
+| Manager kill and restart | Single manager owns the queue; resume missing work without modifying published files. | Single-frame tests cover worker upload, stage copy, both sides of replacement and commits. The batch test kills the manager after a receipt commits, publishes that receipt after restart, then dispatches only the last missing frame. |
+| Expired, replayed or canceled attempt | A stale result cannot modify canonical bytes or advance queue state. | Tests cover a lease expiring partway through upload, old submissions after reassignment or restart, and duplicate batch uploads after a lost acknowledgment. |
+| Corrupt, missing or inaccessible artifact | Surface the failure; keep correct output and retry only eligible work. | Invalid PNG uploads are rejected. A blocked destination keeps its verified receipt and retries delivery without rerendering that frame. Full OpenEXR corruption, disk-full and actual NAS loss remain open. |
+| Upgrade and restore | Maintain supported old jobs, settings and paths, with restart and documented rollback. | Frozen 0.2.0 and 0.2.6 schemas and schema 1 and 2 migration tests. Coverage includes a process killed before schema commit, unsupported-version refusal, stopped backup restore, preserved PNGs, and worker reconnection. |
+| Mixed platform and security | Only eligible, authorized workers claim. Test role scope, credentials, first-run flows, and actual mounts. | Existing mapping, role, pairing and device tests. The macOS manager and native Windows worker passed the Blender batch recovery check with a blocked local destination. Actual NAS loss and broader deployment checks remain open. |
+
+## Queue compatibility baseline
+
+| Source | Destination | What the fixture represents |
+| --- | --- | --- |
+| 0.2.0 macOS app manager | Schema 3 manager | Original job-only schema. Published PNGs live in the queue, with delivered files stored separately. Upgrading adds the newer settings and job fields with defaults. |
+| 0.2.6 portable and unversioned 0.2.8 managers | Schema 3 manager | These source snapshots have the same job and settings schema. Upgrading keeps settings, persisted attempts and external output references, and marks previously running attempts interrupted. |
+| M2 manager using schema 1 | Schema 3 manager | Keeps existing task and attempt links and adds the grant and retry records. |
+| M3 manager using schema 2 | Schema 3 manager | Keeps single-frame grants and attempt links while allowing one attempt to grant multiple frames. Keeps the frame step and batch size. |
+
+The historical baseline is the two unversioned layouts. Schema 1 and 2 represent the M2 and M3 development snapshots. Other release and prerelease layouts need their own migration evidence. The checked-in SQL fixtures describe schemas only. Tests generate the sample queue, projects, frames, and pairing keys in temporary directories.
+
+Run the compatibility tests directly:
+
+```sh
+python3 tests/test_farm.py -v FarmTest.test_legacy_queues_upgrade_and_restore_without_rerendering_published_frames FarmTest.test_legacy_png_worker_and_test_to_full_promotion FarmTest.test_controlled_renderer_failure_retries_only_the_missing_frame
+```
+
+The worker test uses the minimal shared-key PNG request shape. Without capability metadata it can claim a single frame, download its scene, and send a PNG. It does not establish support for old worker binaries with batching, OpenEXR, strict pairing, or TLS. The promotion test checks the existing `/jobs` and `/requeue` behavior through the manager. The synthetic Blender executable supports a controlled nonzero exit for the frame selected by the test. The tests verify unchanged bytes and timestamps on already published frames.
+
+### Schema 3 migration
+
+The manager reads SQLite's `PRAGMA user_version` under the queue lock. The migration upgrades unversioned queues to the M2 layout, adds batch-capable grants and retry metadata, checks the renderer, and writes version 3 in one transaction. Schema 2 grants are copied without changing their attempt identities. Existing frame references and measurement rows are retained. Startup reconciles publication journals before interrupting unfinished attempts and requeuing their jobs.
+
+Existing attempts link to the exact frame group recorded at execution. If an old attempt contains only part of its original task, its exact historical group is retained. Newly executed subsets link to the full task plan. This preserves existing settings, review states, output references and completed frames. See the [architecture](ARCHITECTURE.md#wire-and-data-contracts) for current manager and worker ownership.
+
+Drain running work and back up the entire stopped queue plus external output locations before upgrading. Keep publication journals and their stages until the matching manager has reconciled them. A batch that is still running across upgrade or restart gets a fresh grant for missing frames. Existing workers use the same HTTP protocol. Only M4 workers retry an interrupted upload within the original lease. To roll back, restore the pre-upgrade backup with the matching older manager and keep the upgraded copy to reconcile work completed after the backup.
+
+### Single-frame publication checks
+
+```sh
+python3 tests/test_farm.py -v FarmTest.test_single_frame_publication_recovers_across_process_death FarmTest.test_single_frame_upload_restart_and_replay_preserve_authoritative_bytes FarmTest.test_single_frame_lease_can_expire_during_upload
+```
+
+For manual Blender verification, generate a disposable CPU scene, pause local rendering and pair a helper. Submit three single-frame tasks to an empty external destination. Stop the manager once frame 1 is published and frame 2 is leased. Restart the manager and reconnect the helper. Compare frame 1's bytes and timestamp, verify all three final images and the final queue state, and inspect attempts for frame 2.
+
+### Batch and reconnect checks
+
+```sh
+python3 tests/test_farm.py -v FarmTest.test_batch_restart_recovers_received_frame_before_dispatch FarmTest.test_pinned_batch_expiry_respects_target_and_stops_on_renderer_error FarmTest.test_batch_delivery_retries_existing_verified_frame FarmTest.test_batch_worker_resends_after_lost_ack FarmTest.test_batch_drain_reassign_and_cancel_preserve_published_frames
+```
+
+For the mixed-platform Blender check, run the manager and a helper on different supported operating systems with matching Blender versions. Start a batch aimed at a disposable output destination. After the first verified frame, stop the worker and temporarily block the destination. Check that the replacement receives only missing frames and that delivery resumes when the original folder returns. Check exact frame bytes, file count, timestamps, attempt history and task identity. Use the same procedure with a real shared mount if claiming recovery from its loss.
+
+### Renderer and worker contract checks
+
+```sh
+python3 tests/test_render_contract.py -v
+python3 tests/test_farm.py -v FarmTest.test_worker_protocol_excludes_incompatible_advertisements FarmTest.test_legacy_png_worker_and_test_to_full_promotion
+```
+
+Exercise the previous and current worker and manager in both combinations with disposable batches. For native Blender verification, generate a saved scene with a linked texture, use a matching renderer version and a GPU backend present on the worker, and submit a stepped OpenEXR sequence. Confirm that the assigned worker negotiated the protocol and that the renderer selected the reported backend. Decode the delivered frames in Blender and request a dashboard PNG preview. Test shared mappings when the source and worker paths differ.
+
+### After Effects pilot checks
+
+Run `python3 tests/test_after_effects.py -v` against the controlled aerender fixture. The tests cover worker eligibility, pilot snapshot preflight, exact stepped frame outputs, malformed PNGs, renderer errors and abort. The paired-worker check uses disposable queues and the CLI entry points on macOS.
+
+On each native pilot platform, save a small self-contained composition with a visible change between successive frames and one PNG Sequence output module. [The synthetic fixture script](../tests/fixtures/after-effects-png.jsx) creates a moving solid in an empty project using the installed PNG Alpha output template. If that template is unavailable, choose PNG Sequence in the queued item's Output Module before saving a scratch copy. Submit a stepped range through the [pilot CLI](AFTER_EFFECTS.md) and compare decoded pixels to a continuous render from After Effects. Verify the dashboard PNG and worker assignment, then abort a render and check that it publishes no new frame. Record the Adobe build and background session. Keep the fixture and its output separate from production projects.
+
+### Managed and verified shared assets
+
+```sh
+python3 tests/test_verified_assets.py -v
+python3 tests/test_farm.py -v FarmTest.test_managed_snapshot_range_authorization_restart_and_requeue
+```
+
+Generate a saved Blender scene with an unpacked, single-file texture and render a reference PNG. Submit a managed batch, remove the source texture, and compare the decoded frame to the reference. Repeat with a paired helper and the manager paused, then with **Verified shared** from a mapped read-only source. Change the shared texture after submission to check that the renderer rejects the mismatched bytes. Restore the exact input and retry. When testing a real NAS, disconnect the mount and test a separate no-NAS farm on two OSes. Confirm that older workers only claim the existing shared-path jobs. Test a read-only output destination separately from read-only render inputs.
+
+## Verify the first Blender render
+
+1. Start a Blender manager with a fresh disposable queue. Open Queue and verify that the guide appears after connecting. Expand **Render with another computer** and confirm **Open Workers** lands on the Workers panel. Verify the pairing button is available to an administrator. A viewer should see the empty queue without submission instructions.
+2. Save a generated Blender scene with three PNG frames and a disposable output destination. Use the extension's **Test Frames** operator. Verify the guide gives way to the job, the job reaches Complete, and a preview opens. Under **Job details → Queue full render**, confirm the range and submit. Verify the full job completes and writes exactly three images to the chosen destination.
+3. For M7 distributed acceptance, have a creative unfamiliar with Queuetie install the manager, extension and worker on the platforms under test. Have them pair the worker, submit a test render and verify from the job activity that the worker actually rendered a frame. Record elapsed time, assistance, platform versions, and both discovery and manual pairing outcomes.
+
+## Rehearse a stopped-queue restore
+
+1. Generate a disposable queue on the source manager and complete a test render. Record job IDs, state, settings, output paths and a checksum of the delivered frames. Keep the example's external outputs under a disposable folder. Stop the manager and disconnect its workers.
+2. Copy the entire queue directory into a private backup, including `queue.sqlite`, SQLite sidecars if present, job folders and pairing state. For a queue with managed snapshots, use a copy or archive tool that preserves hardlinks within the queue. Back up files delivered outside the queue separately. External frame references and project mappings retain their original paths when the queue directory moves.
+3. Make a separate copy of the backup and select that copy as `QUEUETIE_DATA` for the target manager. Keep the backup untouched. Use an isolated listener. Keep original external paths accessible for read-only inspection. Use isolated destinations for new work during the rehearsal.
+4. Confirm the saved job states and settings, view the old frames, and compare the external output checksums. Restart once more and confirm the same results. Reconnect a worker with the saved pairing credential when appropriate. Update its endpoint if the hostname or port changed. Submit a fresh render inside the disposable environment and verify the worker completes it.
+5. To roll back, stop the target manager. Restore a fresh copy of the pre-upgrade backup and use the original manager version and configuration. Recover external output files independently if they changed. Jobs and settings added after the backup require separate reconciliation.
+
+Document the compatibility window and pending-work behavior before shipping a schema change. Verify strict pairing, external deployment settings, and platform-specific paths separately if the installation uses them.

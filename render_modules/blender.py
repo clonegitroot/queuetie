@@ -4,14 +4,20 @@ import json
 import platform
 import subprocess
 import threading
-from asset_paths import blender_args
+from asset_paths import PLATFORMS, absolute, blender_args
+from . import read_frame_marker as read_progress
+from .exr import valid_scanline_exr
+from .png import valid_png
 
 MODULE_ID = "blender"
 DISPLAY_NAME = "Blender"
-API_VERSION = 2
+API_VERSION = 3
 PROJECT_FILENAME = "scene.blend"
 DEFAULT_EXECUTABLE = "blender"
 SUPPORTS_SHARED_ASSETS = True
+SUPPORTS_VERIFIED_ASSETS = True
+SUPPORTED_PLATFORMS = ("macos", "windows", "linux")
+INDEPENDENT_FRAMES = True
 
 DEVICES = ("METAL", "CPU", "CUDA", "OPTIX", "HIP", "ONEAPI", "SCENE", "AUTO")
 FORMATS = {"PNG": (".png", b"\x89PNG\r\n\x1a\n"), "OPEN_EXR": (".exr", b"v/1\x01")}
@@ -19,9 +25,9 @@ DEVICE_PROBE_LOCK = threading.Lock()
 
 
 def valid_frame(file, output_format):
-    _, magic = FORMATS[output_format]
-    with file.open("rb") as stream:
-        return file.stat().st_size > 20 and stream.read(len(magic)) == magic
+    if output_format == "PNG":
+        return valid_png(file)
+    return output_format == "OPEN_EXR" and valid_scanline_exr(file)
 
 
 def default_device():
@@ -167,6 +173,17 @@ def batch_args(blender, scene, folder, frames, output_format, device, destinatio
 def validate_project(project):
     if not project.stat().st_size:
         raise ValueError("The Blender project is empty")
+
+
+def preflight(project, output_format, assets):
+    validate_project(project)
+    if output_format not in FORMATS:
+        raise ValueError("Blender worker output must be PNG or OpenEXR")
+    if assets:
+        source = assets.get("platform")
+        path = assets.get("snapshot_source" if "manifest" in assets else "source_file")
+        if source not in PLATFORMS or not path or not absolute(path, source):
+            raise ValueError("Linked Blender assets need an absolute source project path")
 
 
 def destination_args(destination, output_format, frame, record):

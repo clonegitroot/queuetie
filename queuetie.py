@@ -1,7 +1,8 @@
 """Local queuetie prototype. Run from a terminal with Python 3."""
 import argparse
 from concurrent.futures import FIRST_EXCEPTION, ThreadPoolExecutor, wait
-from contextlib import contextmanager, nullcontext
+from contextlib import closing, contextmanager
+import errno
 import hashlib
 import hmac
 import ipaddress
@@ -14,6 +15,7 @@ from queue import Empty, Queue
 import shutil
 import signal
 import socket
+import stat
 import sqlite3
 import ssl
 import subprocess
@@ -28,11 +30,17 @@ from urllib.request import Request
 from urllib.parse import parse_qs, quote, urlsplit
 from uuid import uuid4
 
-from lan import Broker, RenderHTTPServer, open_endpoint, pairing_details, serve_workers, worker_loop
-from asset_paths import PLATFORMS, absolute, mapped_path, platform_name, validate_mappings
+from lan import (LEASE_SECONDS, Broker, RenderHTTPServer, open_endpoint, pairing_details,
+                 serve_workers, supports_execution, worker_loop)
+import verified_assets
+from asset_paths import PLATFORMS, absolute, dependency_key, mapped_path, platform_name, validate_mappings
+import queue_state
+import queue_storage
 from thumbnails import image_bytes
 from updates import VERSION, check_update
-from render_modules import renderer, resolve_device
+from render_modules import (INDEPENDENT_FRAMES, SUPPORTED_PLATFORMS, preflight,
+                            read_progress, renderer, resolve_device, start_render_process,
+                            stop_render_process, validate_frame_range)
 
 DEVICES, FORMATS = renderer.DEVICES, renderer.FORMATS
 default_device, executable_version = renderer.default_device, renderer.executable_version
@@ -44,18 +52,8 @@ DASHBOARD = Path(__file__).with_name("dashboard.html")
 LOCAL_RENDER = threading.Lock()
 
 
-@contextmanager
 def database():
-    connection = sqlite3.connect(ROOT / "queue.sqlite")
-    connection.row_factory = sqlite3.Row
-    try:
-        with connection:
-            yield connection
-    finally:
-        connection.close()
-
-
-
+    return queue_storage.database(ROOT / "queue.sqlite")
 
 @contextmanager
 def manager_lock(directory):
@@ -93,35 +91,51 @@ def job_tasks(job):
     return [list(frames[start:start + size]) for start in range(0, len(frames), size)]
 
 
-def unrendered_frames(job, frames):
+def unrendered_frames(job, frames, db=None):
+    if db is None:
+        with database() as connection:
+            return unrendered_frames(job, frames, connection)
     folder = ROOT / job["id"]
-    return [frame for frame in frames if not (folder / f"frame_{frame:04d}.png").exists()
-            and not (folder / f"frame_{frame:04d}.output").exists()]
+    published = {row["frame"] for row in db.execute(
+        "SELECT frame FROM frame_grants WHERE job_id = ? AND state = 'Published'", (job["id"],))}
+    return [frame for frame in frames if frame not in published and not frame_complete(folder, frame)]
+
+
+def frame_complete(folder, frame):
+    preview = folder / f"frame_{frame:04d}.png"
+    try:
+        reference = preview.with_suffix(".output")
+        if reference.is_file():
+            target = reference.read_text(encoding="utf-8")
+            return bool(target) and Path(target).is_file()
+        return preview.is_file()
+    except (OSError, ValueError):
+        return False
 
 
 def run_blender(command, log, active, shutdown, frame, timeout=None, progress=None):
     if not active():
         return False
     deadline = monotonic() + timeout if timeout is not None else None
-    with subprocess.Popen(command, stdout=log, stderr=subprocess.STDOUT) as process:
+    with start_render_process(command, stdout=log, stderr=subprocess.STDOUT) as process:
         while process.poll() is None:
             if not active():
-                process.kill()
+                stop_render_process(process)
                 return False
             if progress:
                 try:
                     progress()
                 except Exception:
-                    process.kill()
+                    stop_render_process(process)
                     raise
             if deadline is not None and monotonic() >= deadline:
-                process.kill()
-                raise ValueError(f"Blender timed out preparing frame {frame}")
+                stop_render_process(process)
+                raise ValueError(f"{renderer.DISPLAY_NAME} timed out preparing frame {frame}")
             shutdown.wait(.25)
         if progress and active():
             progress()
         if process.wait():
-            raise ValueError(f"Blender stopped on frame {frame}")
+            raise ValueError(f"{renderer.DISPLAY_NAME} stopped on frame {frame}")
     return True
 
 
@@ -131,29 +145,14 @@ def frame_files(folder):
     return files
 
 
-def commit_output(folder, output, preview, target=None):
-    if target is None:
-        canonical = folder / output.name
-        output.replace(canonical)
-        if output != preview:
-            if preview.is_file():
-                preview.replace(folder / preview.name)
-            reference = folder / preview.with_suffix(".output").name
-            temporary = reference.with_suffix(".reference")
-            temporary.write_text(str(canonical), encoding="utf-8")
-            temporary.replace(reference)
-        return
-    if not target.is_absolute():
-        raise ValueError(f"Blender output path is not absolute: {target}")
-    reference = folder / preview.with_suffix(".output").name
-    publish_frame(output, target, reference, preview if output != preview and preview.is_file() else None)
-    output.unlink()
-
-
 def recover_outputs():
     for pending in ROOT.glob("*/frame_*.publishing"):
+        record = {}
         try:
             record = json.loads(pending.read_text(encoding="utf-8"))
+            if "attempt" in record:
+                recover_frame_publication(pending, record)
+                continue
             target = Path(record["target"])
             stat = target.stat() if target.is_file() else None
             if stat and [stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns] == record["identity"]:
@@ -169,6 +168,8 @@ def recover_outputs():
                     stage.unlink(missing_ok=True)
                 pending.unlink()
         except (OSError, ValueError, KeyError) as exc:
+            if "attempt" in record and not isinstance(exc, OSError):
+                raise RuntimeError(f"Could not reconcile {pending.name}: {exc}") from exc
             print(f"Could not recover {pending.name}: {exc}", flush=True)
 
 
@@ -205,8 +206,10 @@ def tidy_scratch(db, days, apply=False):
         folder = ROOT / job["id"]
         if not folder.is_dir() or any(folder.glob("*.publishing")):
             continue
+        retained = {f"work-{row['attempt_id']}" for row in queue_storage.received_frames(db, job["id"])}
         for directory in folder.iterdir():
-            if directory.is_symlink() or not directory.is_dir() or not directory.name.startswith(("work-", "batch-")):
+            if (directory.is_symlink() or not directory.is_dir() or directory.name in retained
+                    or not directory.name.startswith(("work-", "batch-"))):
                 continue
             files = [file for file in directory.iterdir() if file.is_file() and not file.is_symlink()]
             if directory.stat().st_mtime >= cutoff or any(file.stat().st_mtime >= cutoff for file in files):
@@ -226,16 +229,17 @@ def reassignment_pending(job_id):
         return db.execute("SELECT next_worker FROM jobs WHERE id = ?", (job_id,)).fetchone()[0] is not None
 
 
-def begin_attempt(job_id, frames, executor):
-    identifier = uuid4().hex
+class RetryableRenderError(ValueError):
+    """The queue can resume after the worker or destination returns."""
+
+
+def issue_frame_grants(folder, frames, remote, planned_frames=None):
     with database() as db:
-        db.execute("INSERT INTO attempts VALUES (?, ?, ?, ?, 'Running', ?)",
-                   (identifier, job_id, json.dumps(frames), executor, time()))
-    return identifier
-
-
-def finish_attempt(db, identifier, state):
-    db.execute("UPDATE attempts SET state = ? WHERE id = ?", (state, identifier))
+        db.execute("BEGIN IMMEDIATE")
+        attempt = queue_storage.issue_frame_grants(db, folder.name, frames, remote, planned_frames)
+    work = folder / f"work-{attempt}"
+    work.mkdir()
+    return attempt, work
 
 
 def asset_settings(folder):
@@ -243,233 +247,296 @@ def asset_settings(folder):
     return json.loads(config.read_text(encoding="utf-8")) if config.is_file() else None
 
 
+def local_asset_options(folder, assets):
+    if not assets:
+        return {}
+    if "manifest" in assets:
+        assets = dict(assets, managed_root=str(folder / "asset-files"))
+    return {"assets": assets}
+
+
+def requires_verified_assets(assets):
+    return bool(assets and "manifest" in assets)
+
+
 def configured_mappings(db):
     return json.loads(db.execute("SELECT asset_mappings FROM render_settings WHERE id = 1").fetchone()[0])
 
-def process_frames(job, take_frame, blender, device, stopped, shutdown, broker=None, lane=0, uploaded=None, delivered=None):
-    folder = ROOT / job["id"]
-    scene = folder / renderer.PROJECT_FILENAME
-    assets = asset_settings(folder)
-    asset_options = {"assets": assets} if assets else {}
-    settings = folder / "output.json"
-    destination = json.loads(settings.read_text(encoding="utf-8")) if settings.exists() else ""
+
+def output_settings(job, folder):
+    config = folder / "output.json"
     if job["mode"] == "test":
-        destination = ""
-    output_format = "PNG" if job["mode"] == "test" else job["output_format"]
+        return "PNG", ""
+    return job["output_format"], json.loads(config.read_text(encoding="utf-8")) if config.is_file() else ""
+
+
+def job_active(job_id, stopped, shutdown):
+    if stopped.is_set() or shutdown.is_set():
+        return False
+    with database() as db:
+        return db.execute("SELECT state FROM jobs WHERE id = ?", (job_id,)).fetchone()["state"] == "Rendering"
+
+
+def inspect_destinations(blender, scene, frames, output_format, destination, work, active, shutdown):
+    if not destination:
+        return {}
+    with (work.parent / "render.log").open("ab", buffering=0) as log:
+        task_args = getattr(renderer, "task_destination_args", None)
+        if task_args and len(frames) > 1:
+            record = work / "destinations.json"
+            command = renderer.inspection_command(blender, scene, task_args(destination, output_format, frames, record))
+            if not run_blender(command, log, active, shutdown, frames[0]):
+                return {}
+            return json.loads(record.read_text(encoding="utf-8"))
+        paths = {}
+        for frame in frames:
+            record = work / f"destination-{frame}.txt"
+            args = renderer.destination_args(destination, output_format, frame, record)
+            if not run_blender(renderer.inspection_command(blender, scene, args), log, active, shutdown, frame):
+                return {}
+            paths[str(frame)] = record.read_text(encoding="utf-8")
+        return paths
+
+
+def publish_receipt(job_id, frame, attempt, receipt, blender, active, shutdown, *, recovered=False):
+    folder = ROOT / job_id
+    work = folder / f"work-{attempt}"
+    output_format = receipt["format"]
     extension, _ = FORMATS[output_format]
-    work = folder / f"work-{lane}"
-    work.mkdir(exist_ok=True)
-
-    def active():
-        if stopped.is_set() or shutdown.is_set():
-            return False
-        with database() as db:
-            return db.execute("SELECT state FROM jobs WHERE id = ?", (job["id"],)).fetchone()["state"] == "Rendering"
-
-    while active():
-        if not uploaded and reassignment_pending(job["id"]):
-            return
-        try:
-            frame = take_frame()
-        except Empty:
-            return
-        filename = f"frame_{frame:04d}.png"
-        if (folder / filename).exists() or (folder / filename).with_suffix(".output").exists():
-            continue
-        output = work / f"frame_{frame:04d}{extension}"
-        if uploaded:
-            assignment, seconds = uploaded
-            output = assignment.output / output.name
-        else:
+    output = work / f"frame_{frame:04d}{extension}"
+    preview = work / f"frame_{frame:04d}.png"
+    pending = folder / f"frame_{frame:04d}.publishing"
+    try:
+        if pending.is_file():
+            record = json.loads(pending.read_text(encoding="utf-8"))
+            if "attempt" in record:
+                recover_frame_publication(pending, record)
+        if frame_complete(folder, frame):
             output.unlink(missing_ok=True)
-        path_record = work / "destination.txt"
-        output_arguments = []
-        if destination and delivered is None:
-            path_record.unlink(missing_ok=True)
-            output_arguments = renderer.destination_args(destination, output_format, frame, path_record)
-
-        attempt = begin_attempt(job["id"], [frame], "LAN" if uploaded or broker else "Manager")
-        started = monotonic()
-        remote = uploaded[0] if uploaded else None
-        target_worker = job["worker_target"]
-        attempted_remote = broker and compatible_workers(broker, job["blender_version"], output_format, target_worker)
-        if attempted_remote and not uploaded:
-            remote = broker.render(scene, output, frame, job["mode"], active, job["blender_version"], output_format, target_worker, assets)
+            return True
         if not active():
-            return
-        if (target_worker not in ("", "local") or not job.get("_allow_local", True)) and not remote:
-            raise ValueError("Assigned worker is unavailable. Reassign or retry remaining frames.")
-        with (folder / "render.log").open("ab", buffering=0) as log:
-            if remote:
-                log.write(f"queuetie · frame {frame} · rendered by LAN worker ({remote.worker_name})\n".encode())
-                command = renderer.inspection_command(blender, scene, output_arguments) if output_arguments else []
-            else:
-                if attempted_remote:
-                    log.write(f"queuetie · frame {frame} · LAN attempt ended; retrying on the manager\n".encode())
-                log.write(f"queuetie · frame {frame} · local Cycles device request: {device or 'scene default'}\n".encode())
-                command = render_args(blender, scene, work, frame, job["mode"], device, output_arguments, output_format, **asset_options)
-            if command:
-                # A fallback frame shares the manager's local render slot.
-                with (nullcontext() if remote else LOCAL_RENDER):
-                    if not run_blender(command, log, active, shutdown, frame):
-                        return
-        if not valid_frame(output, output_format):
-            raise ValueError(f"Frame {frame} did not produce valid {output_format} output")
-        preview = output if output_format == "PNG" else work / filename
-        if output_format != "PNG" and not hasattr(renderer, "thumbnail_command"):
-            preview.unlink(missing_ok=True)
-            with (folder / "render.log").open("ab") as log:
+            return False
+        if recovered and (not output.is_file() or not valid_frame(output, output_format)):
+            with database() as db:
+                queue_storage.discard_receipt(db, attempt, frame)
+            return False
+        if output_format != "PNG" and not hasattr(renderer, "thumbnail_command") and not preview.is_file():
+            scene = folder / renderer.PROJECT_FILENAME
+            with (folder / "render.log").open("ab", buffering=0) as log:
                 command = renderer.preview_command(blender, scene, output, preview)
                 if not run_blender(command, log, active, shutdown, frame, timeout=120):
-                    return
+                    return False
             if not valid_frame(preview, "PNG"):
                 raise ValueError(f"Frame {frame} did not produce a valid preview")
         with database() as db:
             db.execute("BEGIN IMMEDIATE")
-            state = db.execute("SELECT state FROM jobs WHERE id = ?", (job["id"],)).fetchone()["state"]
-            if state != "Rendering" or stopped.is_set() or shutdown.is_set():
+            grant = queue_storage.frame_grant(db, job_id, frame, attempt)
+            state = db.execute("SELECT state FROM jobs WHERE id = ?", (job_id,)).fetchone()["state"]
+            if not grant or grant["state"] != "Received" or state != "Rendering" or shutdown.is_set():
+                return False
+            if frame_complete(folder, frame):
+                return True
+            target = Path(receipt["target"]) if receipt["target"] else None
+            if target and not target.parent.is_dir():
+                prior = db.execute("""
+                    SELECT json_extract(receipt, '$.target') AS target FROM frame_grants
+                    WHERE job_id = ? AND state = 'Published' AND json_extract(receipt, '$.target') IS NOT NULL
+                """, (job_id,))
+                if any(Path(row["target"]).parent == target.parent for row in prior):
+                    raise RetryableRenderError(f"Waiting for the previous output folder to return: {target.parent}")
+            if receipt.get("remote"):
+                with (folder / "render.log").open("a", encoding="utf-8") as log:
+                    log.write(f"queuetie · frame {frame} · rendered by LAN worker ({receipt['measurement'][0]})\n")
+            pending, record = stage_frame_publication(folder, frame, attempt, output, preview,
+                                                      target, receipt["measurement"])
+            finish_frame_publication(db, pending, record)
+        pending.unlink(missing_ok=True)
+        output.unlink(missing_ok=True)
+    except OSError as exc:
+        # The verified frame remains in the queue until its publication commits.
+        raise RetryableRenderError(f"Frame {frame} could not be delivered: {exc}") from exc
+    return True
+
+
+def accept_local_frame(job, frame, attempt, output_format, destination, device, seconds, blender, active, shutdown):
+    folder = ROOT / job["id"] / f"work-{attempt}"
+    extension, _ = FORMATS[output_format]
+    output = folder / f"frame_{frame:04d}{extension}"
+    if not output.is_file() or not valid_frame(output, output_format):
+        raise ValueError(f"Frame {frame} did not produce valid {output_format} output")
+    # Windows FlushFileBuffers requires a writable handle, even for an existing file.
+    with output.open("r+b" if os.name == "nt" else "rb") as stream:
+        os.fsync(stream.fileno())
+    sync_folder(folder)
+    receipt = dict(format=output_format, target=destination,
+                   measurement=("Manager", job["blender_version"], device or "SCENE", seconds))
+    with database() as db:
+        if not queue_storage.receive_local_frame(db, attempt, frame, receipt):
+            return False
+    return publish_receipt(job["id"], frame, attempt, receipt, blender, active, shutdown)
+
+
+def resume_received_frames(job, blender, stopped, shutdown):
+    with database() as db:
+        receipts = queue_storage.received_frames(db, job["id"])
+
+    def active():
+        return job_active(job["id"], stopped, shutdown)
+    for row in receipts:
+        publish_receipt(job["id"], row["frame"], row["attempt_id"], json.loads(row["receipt"]),
+                        blender, active, shutdown, recovered=True)
+
+
+def process_frames(job, take_frame, blender, device, stopped, shutdown, broker=None):
+    job_id = job["id"]
+    folder = ROOT / job_id
+    scene = folder / renderer.PROJECT_FILENAME
+    assets = asset_settings(folder)
+    asset_options = local_asset_options(folder, assets)
+    output_format, destination = output_settings(job, folder)
+    extension, _ = FORMATS[output_format]
+    target = job["worker_target"]
+
+    def active():
+        return job_active(job_id, stopped, shutdown)
+
+    while active() and not reassignment_pending(job_id):
+        try:
+            frame = take_frame()
+        except Empty:
+            return
+        if frame_complete(folder, frame):
+            continue
+        remote = bool(broker and compatible_workers(broker, job["blender_version"], output_format, target,
+                                                     shared_assets=bool(assets),
+                                                     verified=requires_verified_assets(assets)))
+        attempt, work = issue_frame_grants(folder, [frame], remote)
+        started = monotonic()
+        if remote:
+            paths = inspect_destinations(blender, scene, [frame], output_format, destination, work, active, shutdown)
+            if not active():
                 return
-            target = delivered if delivered is not None else (Path(path_record.read_text(encoding="utf-8")) if destination else None)
-            commit_output(folder, output, preview, target)
-            worker_name = remote.worker_name if remote else "Manager"
-            backend = remote.worker_device if remote else device or "SCENE"
-            seconds = uploaded[1] if uploaded else remote.seconds if remote else 0
-            seconds = seconds or monotonic() - started
-            db.execute("INSERT OR REPLACE INTO frame_measurements VALUES (?, ?, ?, ?, ?, ?)",
-                       (job["id"], frame, worker_name, job["blender_version"], backend, seconds))
-            finish_attempt(db, attempt, "Published")
+            assignment = broker.render(scene, work / f"frame_{frame:04d}{extension}", frame, job["mode"], active,
+                                       job["blender_version"], output_format, target, assets, token=attempt,
+                                       destinations=paths)
+            if not active():
+                return
+            if assignment.done:
+                receipt = assignment.receipt(frame)
+                if publish_receipt(job_id, frame, attempt, receipt, blender, active, shutdown):
+                    shutil.rmtree(work, ignore_errors=True)
+                continue
+            if assignment.reported_error:
+                raise ValueError(f"The worker reported a renderer error on frame {frame}. See the worker log.")
+        if target not in ("", "local") or not job["_allow_local"]:
+            raise RetryableRenderError("The assigned worker disconnected. Waiting to retry the missing frames.")
+        if remote:
+            attempt, work = issue_frame_grants(folder, [frame], remote=False)
+        path_record = work / "destination.txt"
+        args = renderer.destination_args(destination, output_format, frame, path_record) if destination else []
+        with (folder / "render.log").open("ab", buffering=0) as log, LOCAL_RENDER:
+            log.write(f"queuetie · frame {frame} · local Cycles device request: {device or 'scene default'}\n".encode())
+            command = render_args(blender, scene, work, frame, job["mode"], device, args, output_format, **asset_options)
+            if not run_blender(command, log, active, shutdown, frame):
+                return
+        target_path = path_record.read_text(encoding="utf-8") if destination else None
+        if accept_local_frame(job, frame, attempt, output_format, target_path, device,
+                              monotonic() - started, blender, active, shutdown):
+            shutil.rmtree(work, ignore_errors=True)
 
 
 def process_local_task(job, frames, blender, device, stopped, shutdown):
-    folder = ROOT / job["id"]
+    job_id = job["id"]
+    folder = ROOT / job_id
     scene = folder / renderer.PROJECT_FILENAME
     assets = asset_settings(folder)
-    asset_options = {"assets": assets} if assets else {}
-    settings = folder / "output.json"
-    test = job["mode"] == "test"
-    destination = json.loads(settings.read_text(encoding="utf-8")) if settings.exists() and not test else ""
-    output_format = "PNG" if test else job["output_format"]
-    extension, _ = FORMATS[output_format]
+    asset_options = local_asset_options(folder, assets)
+    output_format, destination = output_settings(job, folder)
     batch = unrendered_frames(job, frames)
     if not batch:
         return
+    next_index = 0
 
     def active():
-        if stopped.is_set() or shutdown.is_set() or (published_in_batch and reassignment_pending(job["id"])):
-            return False
-        with database() as db:
-            return db.execute("SELECT state FROM jobs WHERE id = ?", (job["id"],)).fetchone()["state"] == "Rendering"
+        return (job_active(job_id, stopped, shutdown)
+                and not (next_index and reassignment_pending(job_id)))
 
-    published_in_batch = False
-    if not active() or reassignment_pending(job["id"]):
+    if not active() or reassignment_pending(job_id):
         return
-    attempt = begin_attempt(job["id"], batch, "Manager")
-    with tempfile.TemporaryDirectory(prefix="batch-", dir=folder) as directory:
-        work = Path(directory)
-        retain_preview = not hasattr(renderer, "thumbnail_command")
-        command = batch_args(blender, scene, work, batch, output_format, device, destination, test,
-                             preview=retain_preview, **asset_options)
-        next_index = 0
+    attempt, work = issue_frame_grants(folder, batch, remote=False, planned_frames=frames)
+    command = batch_args(blender, scene, work, batch, output_format, device, destination, job["mode"] == "test",
+                         preview=not hasattr(renderer, "thumbnail_command"), **asset_options)
 
-        def publish_ready():
-            nonlocal next_index, published_in_batch
-            while next_index < len(batch):
-                frame = batch[next_index]
-                stem = f"frame_{frame:04d}"
-                marker = work / (stem + ".json")
-                if not marker.is_file():
-                    return
-                output = work / (stem + extension)
-                preview = work / (stem + ".png")
-                if not valid_frame(output, output_format) or (retain_preview and not valid_frame(preview, "PNG")):
-                    raise ValueError(f"Frame {frame} did not produce valid output")
-                with database() as db:
-                    db.execute("BEGIN IMMEDIATE")
-                    state = db.execute("SELECT state FROM jobs WHERE id = ?", (job["id"],)).fetchone()["state"]
-                    if state != "Rendering" or shutdown.is_set():
-                        return
-                    record = json.loads(marker.read_text(encoding="utf-8"))
-                    target = Path(record["destination"]) if destination else None
-                    commit_output(folder, output, preview, target)
-                    db.execute("INSERT OR REPLACE INTO frame_measurements VALUES (?, ?, ?, ?, ?, ?)",
-                               (job["id"], frame, "Manager", job["blender_version"], device or "SCENE", record["seconds"]))
-                next_index += 1
-                published_in_batch = True
-                if reassignment_pending(job["id"]):
-                    return
-
-        with (folder / "render.log").open("ab", buffering=0) as log:
-            log.write(f"queuetie · local batch of {len(batch)} frames · Cycles device request: {device or 'scene default'}\n".encode())
-            if not run_blender(command, log, active, shutdown, batch[0], progress=publish_ready):
+    def publish_ready():
+        nonlocal next_index
+        while next_index < len(batch) and active():
+            frame = batch[next_index]
+            progress = read_progress(work, frame)
+            if progress is None:
                 return
-        if active() and next_index != len(batch):
-            raise ValueError(f"Blender did not finish frame {batch[next_index]}")
-        with database() as db:
-            finish_attempt(db, attempt, "Published" if next_index == len(batch) else "Interrupted")
+            target = progress.destination if destination else None
+            if not accept_local_frame(job, frame, attempt, output_format, target, device,
+                                      progress.seconds, blender, active, shutdown):
+                return
+            next_index += 1
 
-def process_remote_task(job, frames, blender, device, stopped, shutdown, broker, lane):
-    frames = unrendered_frames(job, frames)
-    if not frames:
-        return
-    folder = ROOT / job["id"]
+    with (folder / "render.log").open("ab", buffering=0) as log:
+        log.write(f"queuetie · local batch of {len(batch)} frames · {renderer.DISPLAY_NAME} device: {device or 'scene default'}\n".encode())
+        if not run_blender(command, log, active, shutdown, batch[0], progress=publish_ready):
+            return
+    if next_index == len(batch):
+        shutil.rmtree(work, ignore_errors=True)
+    elif active():
+        raise ValueError(f"{renderer.DISPLAY_NAME} did not finish frame {batch[next_index]}")
+
+
+def process_remote_task(job, frames, blender, device, stopped, shutdown, broker):
+    job_id = job["id"]
+    folder = ROOT / job_id
     scene = folder / renderer.PROJECT_FILENAME
-    output_format = "PNG" if job["mode"] == "test" else job["output_format"]
+    output_format, destination = output_settings(job, folder)
     target = job["worker_target"]
     assets = asset_settings(folder)
+    batch = unrendered_frames(job, frames)
+    if not batch:
+        return
     accepted = False
 
     def active():
-        if stopped.is_set() or shutdown.is_set() or (accepted and reassignment_pending(job["id"])):
-            return False
-        with database() as db:
-            return db.execute("SELECT state FROM jobs WHERE id = ?", (job["id"],)).fetchone()["state"] == "Rendering"
+        return job_active(job_id, stopped, shutdown) and not (accepted and reassignment_pending(job_id))
 
-    if not active() or reassignment_pending(job["id"]):
+    if not active() or reassignment_pending(job_id):
         return
-    attempt = begin_attempt(job["id"], frames, target or "LAN")
-    with tempfile.TemporaryDirectory(prefix="batch-lan-", dir=folder) as directory:
-        work = Path(directory)
-        destinations = {}
-        output = folder / "output.json"
-        destination_args = getattr(renderer, "task_destination_args", None)
-        if destination_args and job["mode"] != "test" and output.is_file():
-            destination = json.loads(output.read_text(encoding="utf-8"))
-            if destination:
-                record = work / "destinations.json"
-                arguments = destination_args(destination, output_format, frames, record)
-                command = renderer.inspection_command(blender, scene, arguments)
-                with (folder / "render.log").open("ab", buffering=0) as log:
-                    if not run_blender(command, log, active, shutdown, frames[0]):
-                        return
-                destinations = json.loads(record.read_text(encoding="utf-8"))
+    attempt, work = issue_frame_grants(folder, batch, remote=True, planned_frames=frames)
+    paths = inspect_destinations(blender, scene, batch, output_format, destination, work, active, shutdown)
+    if not active():
+        return
 
-        def accept(frame, assignment, seconds):
-            nonlocal accepted
-            item = Queue()
-            item.put(frame)
-            delivered = Path(destinations[str(frame)]) if destinations else None
-            process_frames(job, item.get_nowait, blender, device, stopped, shutdown, lane=lane,
-                           uploaded=(assignment, seconds), delivered=delivered)
-            accepted = True
+    def accept(frame, assignment, seconds):
+        nonlocal accepted
+        accepted = publish_receipt(job_id, frame, attempt, assignment.receipt(frame, seconds), blender, active, shutdown)
 
-        received = broker.render_batch(scene, work, frames, job["mode"], active, accept,
-                                       job["blender_version"], output_format, target, assets)
-    with database() as db:
-        finish_attempt(db, attempt, "Published" if len(received) == len(frames) else "Interrupted")
-    remaining = [frame for frame in frames if frame not in received]
-    if remaining and active() and not reassignment_pending(job["id"]):
-        if target or not job["_allow_local"]:
-            raise ValueError("A render task was interrupted. Retry to render the remaining frames.")
+    assignment = broker.render_batch(scene, work, batch, job["mode"], active, accept, job["blender_version"],
+                                     output_format, target, assets, token=attempt, destinations=paths)
+    if not active() or reassignment_pending(job_id):
+        return
+    if not unrendered_frames(job, batch):
+        shutil.rmtree(work, ignore_errors=True)
+        return
+    if assignment.reported_error:
+        raise ValueError("The worker reported a batch renderer error. See the worker log.")
+    if not target and job["_allow_local"]:
         with LOCAL_RENDER:
-            process_local_task(job, remaining, blender, device, stopped, shutdown)
+            process_local_task(job, frames, blender, device, stopped, shutdown)
+    else:
+        raise RetryableRenderError("The assigned worker disconnected. Waiting to retry the missing batch frames.")
 
 
 def process_tasks(job, blender, device, stopped, shutdown, broker, helpers, local):
     tasks = Queue()
     for frames in job_tasks(job):
-        pending = unrendered_frames(job, frames)
-        if pending:
-            tasks.put(pending)
+        if unrendered_frames(job, frames):
+            tasks.put(frames)
     total = tasks.qsize()
     if not total:
         return
@@ -492,9 +559,9 @@ def process_tasks(job, blender, device, stopped, shutdown, broker, helpers, loca
 
     with ThreadPoolExecutor(max_workers=helpers + int(local)) as pool:
         futures = [pool.submit(run_lane, local_task)] if local else []
-        for lane in range(1, helpers + 1):
-            futures.append(pool.submit(run_lane, lambda frames, slot=lane: process_remote_task(
-                job, frames, blender, device, stopped, shutdown, broker, slot)))
+        for _ in range(helpers):
+            futures.append(pool.submit(run_lane, lambda frames: process_remote_task(
+                job, frames, blender, device, stopped, shutdown, broker)))
         done, _ = wait(futures, return_when=FIRST_EXCEPTION)
         for future in done:
             if future.exception():
@@ -502,11 +569,14 @@ def process_tasks(job, blender, device, stopped, shutdown, broker, helpers, loca
                 future.result()
 
 
-def compatible_workers(broker, version, output_format, target="", batched=False):
-    return [worker for worker in broker.snapshot() if worker["online"] and not worker["draining"]
-            and (not batched or worker["batched"])
+def compatible_workers(broker, version, output_format, target="", batched=False, shared_assets=False, verified=False):
+    return matching_workers(broker.snapshot(), version, output_format, target, batched, shared_assets, verified)
+
+
+def matching_workers(workers, version, output_format, target, batched, shared_assets=False, verified=False):
+    return [worker for worker in workers if worker["online"] and not worker["draining"]
             and (not target or target in (worker["id"], f"pool:{worker['pool']}"))
-            and output_format in worker["formats"] and (not version or not worker["version"] or worker["version"] == version)]
+            and supports_execution(worker, version, output_format, batched, shared_assets, verified)]
 
 
 class Workstation:
@@ -614,81 +684,201 @@ def render_loop(blender, cycles_device, pairing, version, shutdown, workstation)
                     tidy_scratch(db, days, apply=True)
             except (OSError, sqlite3.Error) as exc:
                 print(f"Scratch cleanup: {exc}", flush=True)
+        broker = pairing.broker if pairing.listener else None
+        # The broker can write leases while holding its lock. Snapshot before taking the SQLite writer lock.
+        available_workers = broker.snapshot() if broker else []
         with database() as db:
             db.execute("BEGIN IMMEDIATE")
             job = None
-            broker = pairing.broker if pairing.listener else None
-            for candidate in db.execute("SELECT * FROM jobs WHERE state = 'Queued' ORDER BY priority DESC, COALESCE(queue_position, rowid), rowid"):
+            for candidate in db.execute(f"""
+                SELECT jobs.*, EXISTS (SELECT 1 FROM frame_grants WHERE job_id = jobs.id
+                                       AND state = 'Received' AND receipt IS NOT NULL) AS has_receipts
+                FROM jobs WHERE state = 'Queued' AND retry_at <= ? AND ? = 0 ORDER BY {queue_state.QUEUE_ORDER}
+            """, (time(), pairing.draining)):
                 target = candidate["worker_target"]
-                allow_local = workstation.available()
+                allow_local = platform_name() in SUPPORTED_PLATFORMS and workstation.available()
                 format_name = "PNG" if candidate["mode"] == "test" else candidate["output_format"]
                 needs_remote = target not in ("", "local") or not allow_local
+                inputs = ROOT / candidate["id"]
                 reason = ""
                 if target == "local" and not allow_local:
                     reason = "Waiting for this workstation to resume local rendering."
                 elif needs_remote and (
-                    not broker or not compatible_workers(broker, candidate["blender_version"] or version,
-                                                         format_name, target, batched=candidate["batch_size"] != 1)
+                    not matching_workers(available_workers, candidate["blender_version"] or version,
+                                         format_name, target, INDEPENDENT_FRAMES and candidate["batch_size"] != 1,
+                                         (inputs / "assets.json").is_file(), (inputs / ".snapshot").is_file())
                 ):
-                    reason = ("Waiting for a compatible worker that supports frame tasks." if candidate["batch_size"] != 1
-                              else "Waiting for a compatible render worker.")
-                if reason:
+                    if (inputs / ".snapshot").is_file():
+                        reason = "Waiting for a compatible worker that supports verified assets."
+                    else:
+                        reason = ("Waiting for a compatible worker that supports frame tasks." if candidate["batch_size"] != 1
+                                  else "Waiting for a compatible render worker.")
+                if reason and not candidate["has_receipts"]:
                     if candidate["error"] != reason:
                         db.execute("UPDATE jobs SET error = ? WHERE id = ?", (reason, candidate["id"]))
                     continue
                 job = dict(candidate)
                 job["_allow_local"] = allow_local
-                db.execute("UPDATE jobs SET state = 'Rendering', error = '' WHERE id = ?", (job["id"],))
+                queue_state.transition(db, "start", job["id"])
                 pairing.active_job = job["id"]
                 break
         if not job:
             shutdown.wait(.5)
             continue
         try:
+            validate_frame_range(job["start"], job["end"], job["frame_step"])
             if job["blender_version"] and version and job["blender_version"] != version:
                 raise ValueError(f"Scene requires {renderer.DISPLAY_NAME} {job['blender_version']}. The manager uses {version}.")
             job["blender_version"] = job["blender_version"] or version
             broker = pairing.broker if pairing.listener else None
             stopped = threading.Event()
+            resume_received_frames(job, blender, stopped, shutdown)
             output_format = "PNG" if job["mode"] == "test" else job["output_format"]
             target = job["worker_target"]
             local = job["_allow_local"] and target in ("", "local")
-            workers = compatible_workers(broker, job["blender_version"], output_format,
-                                         target, batched=job["batch_size"] != 1) if broker and target != "local" else []
-            if not local and not workers:
-                raise ValueError("Assigned worker is unavailable or incompatible. Choose another worker or Auto.")
-            if job["batch_size"] != 1:
+            batched = INDEPENDENT_FRAMES and job["batch_size"] != 1
+            assets = asset_settings(ROOT / job["id"])
+            workers = (compatible_workers(broker, job["blender_version"], output_format,
+                                          target, batched, bool(assets), requires_verified_assets(assets))
+                       if broker and target != "local" else [])
+            missing = unrendered_frames(job, job_frames(job))
+            outcome, error = "complete", ""
+            if missing and not local and not workers:
+                outcome, error = "wait", "Waiting for a compatible render worker."
+            elif missing and batched:
                 process_tasks(job, blender, cycles_device, stopped, shutdown, broker, min(16, len(workers)), local)
-            else:
+            elif missing:
                 frames = Queue()
-                for frame in job_frames(job):
+                for frame in missing:
                     frames.put(frame)
                 helpers = min(16, len(workers), max(0, frames.qsize() - int(local)))
                 with ThreadPoolExecutor(max_workers=helpers + int(local)) as pool:
                     futures = [pool.submit(process_frames, job, frames.get_nowait, blender, cycles_device,
                                            stopped, shutdown)] if local else []
                     futures.extend(pool.submit(process_frames, job, frames.get_nowait, blender, cycles_device,
-                                               stopped, shutdown, broker, lane) for lane in range(1, helpers + 1))
+                                               stopped, shutdown, broker) for _ in range(helpers))
                     done, _ = wait(futures, return_when=FIRST_EXCEPTION)
                     for future in done:
                         if future.exception():
                             stopped.set()
                             future.result()
-            state, error = "Complete", ""
+        except RetryableRenderError as exc:
+            outcome, error = "retry", str(exc)
         except (OSError, ValueError, subprocess.SubprocessError, sqlite3.Error) as exc:
-            state, error = "Failed", str(exc)
+            outcome, error = "fail", str(exc)
         if shutdown.is_set():
             return
         with database() as db:
             db.execute("BEGIN IMMEDIATE")
-            db.execute("UPDATE attempts SET state = 'Interrupted' WHERE job_id = ? AND state = 'Running'", (job["id"],))
-            updated = db.execute("""UPDATE jobs SET state = 'Queued', error = '', worker_target = next_worker,
-                                     next_worker = NULL WHERE id = ? AND state = 'Rendering' AND next_worker IS NOT NULL""",
-                                 (job["id"],)).rowcount
-            if not updated:
-                db.execute("UPDATE jobs SET state = ?, error = ? WHERE id = ? AND state = 'Rendering'", (state, error, job["id"]))
+            if not queue_state.transition(db, "apply_assignment", job["id"]):
+                if outcome == "complete" and unrendered_frames(job, job_frames(job), db):
+                    outcome, error = "fail", "A frame could not be published. Retry to render the missing frames."
+                if outcome == "retry":
+                    queue_state.retry(db, job["id"], error, time())
+                else:
+                    queue_state.transition(db, outcome, job["id"], value=error)
+            queue_storage.interrupt_attempts(db, job["id"])
             pairing.active_job = None
 
+
+
+def record_frame(db, job_id, frame, measurement):
+    db.execute("INSERT OR REPLACE INTO frame_measurements VALUES (?, ?, ?, ?, ?, ?)",
+               (job_id, frame, *measurement))
+    db.execute("UPDATE jobs SET retry_count = 0, retry_at = 0 WHERE id = ?", (job_id,))
+
+
+def sync_folder(folder):
+    if os.name == "nt":
+        return
+    descriptor = os.open(folder, os.O_RDONLY)
+    try:
+        os.fsync(descriptor)
+    except OSError as exc:
+        if exc.errno not in (errno.EINVAL, errno.ENOTSUP):
+            raise
+    finally:
+        os.close(descriptor)
+
+
+def write_publication_file(path, content):
+    temporary = path.with_suffix(path.suffix + ".tmp")
+    with temporary.open("w", encoding="utf-8") as stream:
+        stream.write(content)
+        stream.flush()
+        os.fsync(stream.fileno())
+    temporary.replace(path)
+    sync_folder(path.parent)
+
+
+def file_identity(path):
+    try:
+        info = path.stat()
+    except FileNotFoundError:
+        return None
+    return [info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns]
+
+
+def stage_frame_publication(folder, frame, attempt, output, preview, target, measurement):
+    mode = 0o600 if target is not None else 0o666
+    if target is None:
+        target = folder / output.name
+    if not target.is_absolute():
+        raise ValueError(f"{renderer.DISPLAY_NAME} output path is not absolute: {target}")
+    target.parent.mkdir(parents=True, exist_ok=True)
+    pending = folder / f"frame_{frame:04d}.publishing"
+    stage = target.with_name(f".queuetie-{attempt}-{frame:04d}")
+    record = dict(attempt=attempt, frame=frame, target=str(target), stage=str(stage),
+                  measurement=measurement, identity=None)
+
+    # Record the stage name before creating the file, then record its identity before rename.
+    write_publication_file(pending, json.dumps(record))
+    with (
+        open(stage, "xb", opener=lambda path, flags: os.open(path, flags, mode)) as stream,
+        output.open("rb") as source,
+    ):
+        shutil.copyfileobj(source, stream)
+        stream.flush()
+        os.fsync(stream.fileno())
+    if preview != output and preview.is_file():
+        preview.replace(pending.with_suffix(".preview"))
+    record["identity"] = file_identity(stage)
+    write_publication_file(pending, json.dumps(record))
+    stage.replace(target)
+    sync_folder(target.parent)
+    return pending, record
+
+
+def finish_frame_publication(db, pending, record):
+    preview = pending.with_suffix(".preview")
+    if preview.is_file():
+        preview.replace(pending.with_suffix(".png"))
+    if Path(record["target"]) != pending.with_suffix(".png"):
+        write_publication_file(pending.with_suffix(".output"), record["target"])
+    record_frame(db, pending.parent.name, record["frame"], record["measurement"])
+    queue_storage.publish_frame_grant(db, record["attempt"], record["frame"])
+
+
+def recover_frame_publication(pending, record):
+    target, stage = Path(record["target"]), Path(record["stage"])
+    attempt, frame = record["attempt"], record["frame"]
+    stage_names = (f".queuetie-{attempt}-{frame:04d}", f".queuetie-{attempt}")
+    if not re.fullmatch(r"[a-f0-9]{32}", attempt) or stage.parent != target.parent or stage.name not in stage_names:
+        raise ValueError("Invalid publication stage")
+    if record["identity"] and not target.parent.is_dir():
+        raise FileNotFoundError(errno.ENOENT, "Waiting for the publication folder to return", target.parent)
+    with database() as db:
+        db.execute("BEGIN IMMEDIATE")
+        grant = queue_storage.frame_grant(db, pending.parent.name, frame, attempt)
+        if (grant and grant["state"] in ("Local", "Received") and grant["attempt_state"] in ("Running", "Interrupted")
+                and record["identity"] and file_identity(target) == record["identity"]):
+            finish_frame_publication(db, pending, record)
+        try:
+            stage.unlink(missing_ok=True)
+        except NotADirectoryError:
+            pass
+        pending.with_suffix(".preview").unlink(missing_ok=True)
+    pending.unlink(missing_ok=True)
 
 
 def complete_publication(pending, target):
@@ -700,31 +890,6 @@ def complete_publication(pending, target):
     temporary.write_text(str(target), encoding="utf-8")
     temporary.replace(reference)
     pending.unlink()
-
-
-def publish_frame(source, target, reference, preview):
-    target.parent.mkdir(parents=True, exist_ok=True)
-    pending = reference.with_suffix(".publishing")
-    if preview:
-        preview.replace(pending.with_suffix(".preview"))
-    with tempfile.NamedTemporaryFile(dir=target.parent, prefix=".queuetie-", delete=False) as stream:
-        temporary = Path(stream.name)
-        try:
-            with source.open("rb") as image:
-                shutil.copyfileobj(image, stream)
-            stream.flush()
-            os.fsync(stream.fileno())
-            stream.close()
-            stat = temporary.stat()
-            record = dict(target=str(target), stage=str(temporary), source=str(source),
-                          identity=[stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns])
-            journal = pending.with_suffix(".journal")
-            journal.write_text(json.dumps(record), encoding="utf-8")
-            journal.replace(pending)
-            temporary.replace(target)
-            complete_publication(pending, target)
-        finally:
-            temporary.unlink(missing_ok=True)
 
 
 def lan_address():
@@ -751,10 +916,22 @@ class Pairing:
             self.tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
             self.tls.load_cert_chain(cert, key)
         self.key_file = ROOT / "worker-key"
-        self.broker = Broker()
+        self.broker = Broker(self.update_lease)
         self.active_job = None
+        self.draining = False
         self.listener = None
         self.lock = threading.Lock()
+
+    @staticmethod
+    def update_lease(task, worker, action, frame):
+        receipt = None
+        if action == "receive":
+            sync_folder(task.output if task.batch else task.output.parent)
+            receipt = task.receipt(frame)
+        with database() as db:
+            db.execute("BEGIN IMMEDIATE")
+            return queue_storage.update_frame_lease(db, task.token, worker, action, time(), LEASE_SECONDS,
+                                                    frame, receipt)
 
     def authorize_worker(self, token, identity):
         digest = hashlib.sha256(token.encode()).hexdigest()
@@ -876,14 +1053,13 @@ def delete_job(identifier, pairing):
             row = db.execute("SELECT state FROM jobs WHERE id = ?", (identifier,)).fetchone()
             if row is None:
                 return 404, {"error": "Job not found"}
-            if row["state"] == "Rendering" or pairing.active_job == identifier:
+            if not queue_state.can_delete(row["state"], pairing.active_job == identifier):
                 return 409, {"error": "Pause or abort the job and wait for its current work to stop before deleting."}
             if folder.exists():
                 retired.parent.mkdir(exist_ok=True)
                 folder.replace(retired)
                 moved = True
-            for table, field in (("jobs", "id"), ("attempts", "job_id"), ("activity", "job_id"), ("frame_measurements", "job_id")):
-                db.execute(f"DELETE FROM {table} WHERE {field} = ?", (identifier,))
+            queue_storage.delete_job_rows(db, identifier)
     except (OSError, sqlite3.Error):
         if moved:
             retired.replace(folder)
@@ -1057,7 +1233,7 @@ class Handler(BaseHTTPRequestHandler):
         if self.team_client() or self.server.gateway_key:
             return False
         reads = {"/jobs", "/workers", "/asset-mappings", "/render-settings", "/attempts", "/activity", "/profiles", "/job-progress"}
-        writes = {"/delete-job", "/jobs", "/queue-action", "/requeue", "/stop", "/worker-settings", "/revoke-worker",
+        writes = {"/delete-job", "/jobs", "/asset-jobs", "/queue-action", "/requeue", "/stop", "/worker-settings", "/revoke-worker",
                   "/render-settings", "/scratch", "/asset-mappings"}
         allowed = (url.path in reads or url.path.startswith(("/files/", "/thumbs/"))) if self.command == "GET" else url.path in writes
         queue = self.server.workstation.queue() if allowed else None
@@ -1131,6 +1307,13 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/asset-mappings":
             with database() as db:
                 self.respond(200, {"mappings": configured_mappings(db)})
+            return
+        if path == "/update-drain" and self.user()[1] == "admin":
+            pairing = self.server.pairing
+            with database() as db:
+                db.execute("BEGIN IMMEDIATE")
+                status = {"draining": pairing.draining, "active": pairing.active_job is not None}
+            self.respond(200, status)
             return
         if path == "/update-version":
             self.respond(200, {"installed": VERSION})
@@ -1324,9 +1507,21 @@ class Handler(BaseHTTPRequestHandler):
             else:
                 self.respond(201, {"link": link})
             return
-        admin_routes = {"/pair-worker", "/worker-settings", "/render-settings", "/scratch", "/revoke-worker", "/asset-mappings"}
+        admin_routes = {"/update-drain", "/pair-worker", "/worker-settings", "/render-settings", "/scratch", "/revoke-worker", "/asset-mappings"}
         if url.path in admin_routes and user[1] != "admin":
             self.respond(403, {"error": "This action requires an administrator"})
+            return
+        if url.path == "/update-drain" and self.headers.get("X-Queuetie-Action") == "update-drain":
+            action = parse_qs(url.query).get("action", [""])[0]
+            if action not in ("drain", "resume"):
+                self.respond(400, {"error": "Choose drain or resume"})
+                return
+            pairing = self.server.pairing
+            with database() as db:
+                db.execute("BEGIN IMMEDIATE")
+                pairing.draining = action == "drain"
+                status = {"draining": pairing.draining, "active": pairing.active_job is not None}
+            self.respond(200, status)
             return
         if url.path == "/delete-job" and self.headers.get("X-Queuetie-Action") == "delete":
             identifier = parse_qs(url.query).get("id", [""])[0]
@@ -1468,10 +1663,7 @@ class Handler(BaseHTTPRequestHandler):
                 self.respond(400, {"error": "Choose Finished or Aborted"})
                 return
             with database() as db:
-                updated = db.execute(
-                    "UPDATE jobs SET state = ? WHERE id = ? AND state IN ('Queued', 'Rendering', 'Paused')",
-                    (state, identifier),
-                ).rowcount
+                updated = queue_state.transition(db, "finish" if state == "Finished" else "abort", identifier)
             if updated:
                 self.respond(200, {"state": state})
             else:
@@ -1484,9 +1676,10 @@ class Handler(BaseHTTPRequestHandler):
             self.respond(403, {"error": "Unsupported submission"})
             return
         url = urlsplit(self.path)
-        if url.path != "/jobs":
+        if url.path not in ("/jobs", "/asset-jobs"):
             self.respond(404, {"error": "Page not found"})
             return
+        snapshot = url.path == "/asset-jobs"
         try:
             params = parse_qs(url.query)
             start, end = int(params["start"][0]), int(params["end"][0])
@@ -1531,6 +1724,11 @@ class Handler(BaseHTTPRequestHandler):
                     raise ValueError("The Blender output path must resolve to an absolute path")
             if not name or len(name) > 160 or not 0 <= start <= end <= 999999 or end - start >= 10000:
                 raise ValueError("Enter a job name and a valid range of up to 10,000 frames")
+            validate_frame_range(start, end, step)
+            if snapshot and (not source_file or not getattr(renderer, "SUPPORTS_VERIFIED_ASSETS", False)):
+                raise ValueError("Snapshot submission requires a supported Blender project and its original path")
+            if snapshot and length > verified_assets.MAX_UPLOAD:
+                raise ValueError("Snapshot exceeds the bundle size limit")
             if not 0 < length <= 2 * 1024**3:
                 raise ValueError("Scene must be between 1 byte and 2 GiB")
         except (KeyError, ValueError) as exc:
@@ -1538,51 +1736,70 @@ class Handler(BaseHTTPRequestHandler):
             return
         identifier = uuid4().hex
         folder = ROOT / identifier
-        folder.mkdir()
+        if snapshot and not verified_assets.UPLOAD_SLOTS.acquire(blocking=False):
+            self.respond(503, {"error": "Snapshot uploads are busy. Try again shortly."})
+            return
         try:
             self.connection.settimeout(30)
-            with (folder / renderer.PROJECT_FILENAME).open("wb") as target:
-                remaining = length
-                while remaining:
-                    data = self.rfile.read(min(remaining, 1024**2))
-                    if not data:
-                        raise ValueError("Upload ended before the scene arrived")
-                    target.write(data)
-                    remaining -= len(data)
-            renderer.validate_project(folder / renderer.PROJECT_FILENAME)
+            manifest = None
+            if snapshot:
+                incoming = ROOT / ".asset-incoming"
+                incoming.mkdir(exist_ok=True)
+                with tempfile.TemporaryDirectory(dir=incoming) as stage:
+                    archive = Path(stage) / "bundle.zip"
+                    self.receive_submission(archive, length)
+                    staged_job = Path(stage) / "job"
+                    staged_job.mkdir()
+                    (staged_job / ".snapshot").touch()
+                    manifest = verified_assets.ingest(
+                        ROOT, archive, staged_job, renderer.PROJECT_FILENAME,
+                        lambda path: dependency_key(path, source_system),
+                    )
+                    staged_job.rename(folder)
+            else:
+                folder.mkdir()
+                self.receive_submission(folder / renderer.PROJECT_FILENAME, length)
             destination = studio_destination(self.server.output_root, identifier, destination)
             if destination:
                 (folder / "output.json").write_text(json.dumps(destination), encoding="utf-8")
             with database() as db:
+                assets = None
                 if source_file:
                     assets = dict(source_file=source_file, platform=source_system,
                                   mappings=configured_mappings(db), bundle_roots=bundle_roots)
+                    if manifest is not None:
+                        assets["snapshot_source"] = assets.pop("source_file")
+                        assets["manifest"] = manifest
                     (folder / "assets.json").write_text(json.dumps(assets), encoding="utf-8")
-                db.execute("""INSERT INTO jobs (id, name, start, end, state, error, mode, blender_version,
-                                                  frame_step, output_format, batch_size)
-                              VALUES (?, ?, ?, ?, 'Queued', '', ?, ?, ?, ?,
-                                      (SELECT batch_size FROM render_settings WHERE id = 1))""",
-                           (identifier, name, start, end, mode, version, step, output_format))
+                preflight(folder / renderer.PROJECT_FILENAME, output_format, assets)
+                queue_state.enqueue(db, identifier, name, start, end, mode=mode, version=version,
+                                    step=step, output_format=output_format)
                 db.execute("INSERT INTO activity VALUES (?, ?, ?, ?)", (user[0], "Submitted", identifier, time()))
         except (OSError, ValueError, sqlite3.Error) as exc:
-            shutil.rmtree(folder)
+            shutil.rmtree(folder, ignore_errors=True)
             self.respond(400, {"error": str(exc)})
             return
+        finally:
+            if snapshot:
+                verified_assets.UPLOAD_SLOTS.release()
         self.respond(201, {"id": identifier})
+
+    def receive_submission(self, path, length):
+        with path.open("wb") as target:
+            remaining = length
+            while remaining:
+                data = self.rfile.read(min(remaining, 1024**2))
+                if not data:
+                    raise ValueError("Upload ended before the scene arrived")
+                target.write(data)
+                remaining -= len(data)
 
     def queue_action(self, params):
         identifier = params.get("id", [""])[0]
         action = params.get("action", [""])[0]
-        transitions = {"pause": ("Paused", ("Queued", "Rendering")),
-                       "resume": ("Queued", ("Paused", "Failed")),
-                       "accept": ("Finished", ("Complete", "Complete"))}
         with database() as db:
-            if action in transitions:
-                destination, sources = transitions[action]
-                changed = db.execute(
-                    "UPDATE jobs SET state = ?, error = '', next_worker = NULL WHERE id = ? AND state IN (?, ?)",
-                    (destination, identifier, *sources),
-                ).rowcount
+            if action in ("pause", "resume", "accept"):
+                changed = queue_state.transition(db, action, identifier)
             elif action in ("assign", "assign_after"):
                 target = params.get("value", ["auto"])[0]
                 workers = self.server.pairing.broker.snapshot()
@@ -1591,31 +1808,13 @@ class Handler(BaseHTTPRequestHandler):
                     self.respond(400, {"error": "Choose a worker listed in the dashboard"})
                     return
                 value = "" if target == "auto" else target
-                if action == "assign_after":
-                    changed = db.execute("UPDATE jobs SET next_worker = ? WHERE id = ? AND state = 'Rendering'",
-                                         (value, identifier)).rowcount
-                else:
-                    changed = db.execute(
-                        "UPDATE jobs SET worker_target = ?, next_worker = NULL, "
-                        "state = CASE WHEN state = 'Rendering' THEN 'Queued' ELSE state END "
-                        "WHERE id = ? AND state IN ('Queued', 'Paused', 'Failed', 'Rendering')",
-                        (value, identifier),
-                    ).rowcount
+                changed = queue_state.transition(db, action, identifier, value=value)
             elif action == "reorder":
                 db.execute("BEGIN IMMEDIATE")
                 before = params.get("value", [""])[0]
-                ordered = [dict(row) for row in db.execute(
-                    "SELECT id, priority FROM jobs WHERE state = 'Queued' "
-                    "ORDER BY priority DESC, COALESCE(queue_position, rowid), rowid")]
-                entries = {row["id"]: row for row in ordered}
-                if (identifier not in entries or before not in entries or before == identifier
-                        or entries[identifier]["priority"] != entries[before]["priority"]):
+                if not queue_state.reorder(db, identifier, before):
                     self.respond(409, {"error": "Reorder two queued jobs of the same priority"})
                     return
-                ordered.remove(entries[identifier])
-                ordered.insert(ordered.index(entries[before]), entries[identifier])
-                db.executemany("UPDATE jobs SET queue_position = ? WHERE id = ?",
-                               ((index, row["id"]) for index, row in enumerate(ordered, 1)))
                 changed = 1
             elif action == "batch":
                 try:
@@ -1623,15 +1822,9 @@ class Handler(BaseHTTPRequestHandler):
                 except ValueError as exc:
                     self.respond(400, {"error": str(exc)})
                     return
-                changed = db.execute(
-                    "UPDATE jobs SET batch_size = ? WHERE id = ? AND state IN ('Queued', 'Paused', 'Failed')",
-                    (value, identifier),
-                ).rowcount
+                changed = queue_state.transition(db, "batch", identifier, value=value)
             elif action == "priority" and params.get("value", [""])[0] in ("-1", "0", "1"):
-                changed = db.execute(
-                    "UPDATE jobs SET priority = ? WHERE id = ? AND state IN ('Queued', 'Paused', 'Rendering')",
-                    (int(params["value"][0]), identifier),
-                ).rowcount
+                changed = queue_state.transition(db, "priority", identifier, value=int(params["value"][0]))
             else:
                 self.respond(400, {"error": "Unknown queue action"})
                 return
@@ -1649,43 +1842,106 @@ class Handler(BaseHTTPRequestHandler):
             start, end = int(params["start"][0]), int(params["end"][0])
             if not 0 <= start <= end <= 999999 or end - start >= 10000:
                 raise ValueError("Choose a frame range starting at 0 or later with up to 10,000 frames")
-            with database() as db:
-                original = db.execute("SELECT * FROM jobs WHERE id = ?", (identifier,)).fetchone()
-            if original is None:
-                raise ValueError("Job not found")
         except (KeyError, ValueError) as exc:
             self.respond(400, {"error": str(exc)})
             return
 
         replacement = uuid4().hex
         folder = ROOT / replacement
-        folder.mkdir()
+        created = False
         try:
-            original_folder = ROOT / identifier
-            os.link(original_folder / renderer.PROJECT_FILENAME, folder / renderer.PROJECT_FILENAME)
-            if (original_folder / "assets.json").is_file():
-                shutil.copyfile(original_folder / "assets.json", folder / "assets.json")
-            if (original_folder / "output.json").exists():
-                if self.server.output_root:
-                    previous = json.loads((original_folder / "output.json").read_text(encoding="utf-8"))
-                    output = studio_destination(self.server.output_root, replacement, previous)
-                    (folder / "output.json").write_text(json.dumps(output), encoding="utf-8")
-                else:
-                    shutil.copyfile(original_folder / "output.json", folder / "output.json")
             with database() as db:
-                db.execute("UPDATE jobs SET state = 'Canceled' WHERE id = ? AND state IN ('Queued', 'Rendering', 'Paused')",
-                           (identifier,))
-                db.execute("""INSERT INTO jobs (id, name, start, end, state, error, mode, blender_version, priority, frame_step, output_format, batch_size, worker_target, source_job_id)
-                              VALUES (?, ?, ?, ?, 'Queued', '', ?, ?, ?, ?, ?, ?, ?, ?)""",
-                           (replacement, original["name"], start, end, mode or original["mode"],
-                            original["blender_version"], original["priority"], original["frame_step"], original["output_format"], original["batch_size"],
-                            original["worker_target"], original["source_job_id"] or identifier))
+                db.execute("BEGIN IMMEDIATE")
+                original = db.execute("SELECT * FROM jobs WHERE id = ?", (identifier,)).fetchone()
+                if original is None:
+                    self.respond(400, {"error": "Job not found"})
+                    return
+                try:
+                    validate_frame_range(start, end, original["frame_step"])
+                except ValueError as exc:
+                    self.respond(400, {"error": str(exc)})
+                    return
+                original_folder = ROOT / identifier
+                folder.mkdir()
+                created = True
+                os.link(original_folder / renderer.PROJECT_FILENAME, folder / renderer.PROJECT_FILENAME)
+                if (original_folder / "assets.json").is_file():
+                    if (original_folder / ".snapshot").is_file():
+                        (folder / ".snapshot").touch()
+                    shutil.copyfile(original_folder / "assets.json", folder / "assets.json")
+                if (folder / ".snapshot").is_file():
+                    shutil.copytree(original_folder / "asset-files", folder / "asset-files", copy_function=os.link)
+                if (original_folder / "output.json").exists():
+                    if self.server.output_root:
+                        previous = json.loads((original_folder / "output.json").read_text(encoding="utf-8"))
+                        output = studio_destination(self.server.output_root, replacement, previous)
+                        (folder / "output.json").write_text(json.dumps(output), encoding="utf-8")
+                    else:
+                        shutil.copyfile(original_folder / "output.json", folder / "output.json")
+                queue_state.transition(db, "cancel", identifier)
+                queue_state.enqueue(
+                    db, replacement, original["name"], start, end, mode=mode or original["mode"],
+                    version=original["blender_version"], step=original["frame_step"],
+                    output_format=original["output_format"], priority=original["priority"],
+                    batch_size=original["batch_size"], worker_target=original["worker_target"],
+                    source_job_id=original["source_job_id"] or identifier,
+                )
         except (OSError, ValueError, sqlite3.Error) as exc:
-            shutil.rmtree(folder)
+            if created:
+                shutil.rmtree(folder)
             self.respond(500, {"error": str(exc)})
             return
         self.respond(201, {"id": replacement})
 
+
+
+COPY_MARKER = ".queue-copy-incomplete"
+
+
+def copy_stopped_queue(source, destination):
+    """Make an independent queue copy while preserving its internal hardlinks."""
+    source = source.resolve(strict=True)
+    destination = destination.resolve()
+    if destination == source or destination.is_relative_to(source):
+        raise ValueError("Choose a destination outside the source queue")
+    if not (source / "queue.sqlite").is_file() or (source / COPY_MARKER).exists():
+        raise ValueError("Choose a complete Queuetie queue")
+    copied = {}
+
+    def copy_file(path, target):
+        info = os.stat(path, follow_symlinks=False)
+        if not stat.S_ISREG(info.st_mode):
+            raise ValueError("Queue copies require regular files")
+        key = (info.st_dev, info.st_ino)
+        if info.st_nlink > 1 and key in copied:
+            os.link(copied[key], target)
+        else:
+            shutil.copy2(path, target)
+            if info.st_nlink > 1:
+                copied[key] = target
+
+    with manager_lock(source):
+        with tempfile.TemporaryDirectory(prefix=".queuetie-copy-", dir=destination.parent) as stage:
+            staged = Path(stage) / "queue"
+            def reject_link(path, names):
+                for name in names:
+                    if (Path(path) / name).is_symlink():
+                        raise ValueError("Queue copies do not follow symbolic links")
+                return {"manager.lock"} if Path(path) == source else set()
+
+            shutil.copytree(source, staged, copy_function=copy_file, ignore=reject_link)
+            with closing(sqlite3.connect((staged / "queue.sqlite").as_uri() + "?mode=ro", uri=True)) as db:
+                if db.execute("PRAGMA quick_check").fetchall() != [("ok",)]:
+                    raise ValueError("Copied queue failed its SQLite integrity check")
+            destination.mkdir(mode=0o700)
+            with manager_lock(destination):
+                if any(path.name != "manager.lock" for path in destination.iterdir()):
+                    raise ValueError("The destination was modified during the copy")
+                marker = destination / COPY_MARKER
+                marker.touch()
+                for path in staged.iterdir():
+                    path.rename(destination / path.name)
+                marker.unlink()
 
 
 def main(on_ready=None):
@@ -1697,7 +1953,16 @@ def main(on_ready=None):
     parser.add_argument("--worker-port", type=int, default=8766)
     parser.add_argument("--worker-advertised-host", default=os.environ.get("QUEUETIE_WORKER_HOST"),
                         help="Private DNS name or IPv4 address advertised in pairing links")
+    parser.add_argument("--copy-queue-to", type=Path, help="Copy the stopped QUEUETIE_DATA queue to a new folder")
     options = parser.parse_args()
+    if options.copy_queue_to:
+        try:
+            copy_stopped_queue(ROOT, options.copy_queue_to)
+        except (OSError, RuntimeError, ValueError, sqlite3.Error) as exc:
+            parser.exit(1, f"{exc}\n")
+        return
+    if getattr(renderer, "REQUIRES_EXPLICIT_QUEUE", False) and not os.environ.get("QUEUETIE_DATA"):
+        parser.error("Set QUEUETIE_DATA to a separate pilot queue folder")
     cycles_device = None if options.cycles_device == "SCENE" else options.cycles_device
     blender = shutil.which(options.blender)
     if blender is None:
@@ -1708,6 +1973,8 @@ def main(on_ready=None):
         parser.error("Use a private DNS name or IPv4 address for --worker-advertised-host")
     try:
         with manager_lock(ROOT):
+            if (ROOT / COPY_MARKER).exists():
+                raise RuntimeError("The queue copy was interrupted. Restore to a new folder from a complete backup.")
             serve_manager(options, blender, cycles_device, on_ready)
     except RuntimeError as exc:
         parser.exit(1, f"{exc}\n")
@@ -1727,56 +1994,25 @@ def serve_manager(options, blender, cycles_device, on_ready):
         raise RuntimeError("QUEUETIE_GATEWAY_KEY must be at least 24 characters")
     server.blender_version = executable_version(blender)
     server.renderer_executable = blender
-    ROOT.mkdir(parents=True, exist_ok=True)
     with database() as db:
-        db.execute("""CREATE TABLE IF NOT EXISTS jobs (
-            id TEXT PRIMARY KEY, name TEXT, start INTEGER, end INTEGER, state TEXT, error TEXT, mode TEXT NOT NULL DEFAULT 'full'
-        )""")
-        db.execute("CREATE TABLE IF NOT EXISTS render_settings (id INTEGER PRIMARY KEY, batch_size INTEGER NOT NULL)")
-        db.execute("INSERT OR IGNORE INTO render_settings (id, batch_size) VALUES (1, 1)")
-        settings_columns = {column["name"] for column in db.execute("PRAGMA table_info(render_settings)")}
-        if "asset_mappings" not in settings_columns:
-            db.execute("ALTER TABLE render_settings ADD COLUMN asset_mappings TEXT NOT NULL DEFAULT '[]'")
-        if "renderer_id" not in settings_columns:
-            db.execute("ALTER TABLE render_settings ADD COLUMN renderer_id TEXT NOT NULL DEFAULT ''")
-        saved_renderer = db.execute("SELECT renderer_id FROM render_settings WHERE id = 1").fetchone()[0]
-        if saved_renderer and saved_renderer != renderer.MODULE_ID:
-            raise RuntimeError("This queue uses a different renderer module. Select another queue folder.")
-        db.execute("UPDATE render_settings SET renderer_id = ? WHERE id = 1", (renderer.MODULE_ID,))
-        if "scratch_days" not in settings_columns:
-            db.execute("ALTER TABLE render_settings ADD COLUMN scratch_days INTEGER NOT NULL DEFAULT 0")
-        db.execute("""CREATE TABLE IF NOT EXISTS attempts (
-            id TEXT PRIMARY KEY, job_id TEXT NOT NULL, frames TEXT NOT NULL,
-            executor TEXT NOT NULL, state TEXT NOT NULL, started REAL NOT NULL)""")
-        db.execute("UPDATE attempts SET state = 'Interrupted' WHERE state = 'Running'")
-        db.execute("CREATE TABLE IF NOT EXISTS activity (actor TEXT, route TEXT, job_id TEXT, occurred REAL)")
-        db.execute("CREATE TABLE IF NOT EXISTS worker_tokens (hash TEXT PRIMARY KEY, worker_id TEXT, expires REAL, revoked INTEGER)")
-        db.execute("CREATE TABLE IF NOT EXISTS worker_settings (id TEXT PRIMARY KEY, pool TEXT NOT NULL, draining INTEGER NOT NULL)")
-        if "alias" not in {row["name"] for row in db.execute("PRAGMA table_info(worker_settings)")}:
-            db.execute("ALTER TABLE worker_settings ADD COLUMN alias TEXT NOT NULL DEFAULT ''")
-        pairing.broker.worker_aliases = {row["id"]: row["alias"] for row in db.execute("SELECT id, alias FROM worker_settings")}
-        pairing.broker.worker_settings = {row["id"]: (row["pool"], bool(row["draining"]))
-                                          for row in db.execute("SELECT * FROM worker_settings")}
-        db.execute("""CREATE TABLE IF NOT EXISTS frame_measurements (
-            job_id TEXT NOT NULL, frame INTEGER NOT NULL, worker TEXT NOT NULL, version TEXT NOT NULL,
-            device TEXT NOT NULL, seconds REAL NOT NULL, PRIMARY KEY (job_id, frame))""")
-        columns = {column["name"] for column in db.execute("PRAGMA table_info(jobs)")}
-        for name, declaration in (("mode", "TEXT NOT NULL DEFAULT 'full'"),
-                                  ("priority", "INTEGER NOT NULL DEFAULT 0"),
-                                  ("queue_position", "INTEGER"),
-                                  ("frame_step", "INTEGER NOT NULL DEFAULT 1"),
-                                  ("batch_size", "INTEGER NOT NULL DEFAULT 1"),
-                                  ("worker_target", "TEXT NOT NULL DEFAULT ''"),
-                                  ("next_worker", "TEXT"),
-                                  ("source_job_id", "TEXT NOT NULL DEFAULT ''"),
-                                  ("output_format", "TEXT NOT NULL DEFAULT 'PNG'"),
-                                  ("blender_version", "TEXT NOT NULL DEFAULT ''")):
-            if name not in columns:
-                db.execute(f"ALTER TABLE jobs ADD COLUMN {name} {declaration}")
-        db.execute("""UPDATE jobs SET state = 'Queued', worker_target = COALESCE(next_worker, worker_target),
-                      next_worker = NULL WHERE state = 'Rendering'""")
+        queue_storage.migrate(db, renderer.MODULE_ID,
+                              allow_untagged_jobs=not getattr(renderer, "REQUIRES_EXPLICIT_QUEUE", False))
     recover_deleted_jobs()
+    shutil.rmtree(ROOT / ".asset-incoming", ignore_errors=True)
+    with database() as db:
+        known_jobs = {row[0] for row in db.execute("SELECT id FROM jobs")}
+    for marker in ROOT.glob("*/.snapshot"):
+        folder = marker.parent
+        if folder.name not in known_jobs and re.fullmatch(r"[a-f0-9]{32}", folder.name) and not folder.is_symlink():
+            shutil.rmtree(folder)
     recover_outputs()
+    with database() as db:
+        db.execute("BEGIN IMMEDIATE")
+        queue_storage.interrupt_attempts(db)
+        queue_state.transition(db, "recover")
+        worker_settings = list(db.execute("SELECT id, alias, pool, draining FROM worker_settings"))
+    pairing.broker.worker_aliases = {row["id"]: row["alias"] for row in worker_settings}
+    pairing.broker.worker_settings = {row["id"]: (row["pool"], bool(row["draining"])) for row in worker_settings}
     for preview in (ROOT / "preview-cache").glob("preview-*"):
         if preview.is_dir() and not preview.is_symlink():
             shutil.rmtree(preview, ignore_errors=True)

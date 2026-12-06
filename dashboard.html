@@ -90,6 +90,8 @@ dialog::backdrop{background:#000c}dialog img{max-width:100%;max-height:76vh;disp
 <span id="connection" role="status">Connecting…</span></header>
 <dialog id="updates"><div class="line"><strong>queuetie updates</strong>
 <form method="dialog"><button>Close</button></form></div>
+<div class="actions"><button type="button" id="update-drain" hidden>Drain queue for update</button></div>
+<p id="update-drain-status" role="status"></p>
 <p id="update-status" role="status"></p><div id="update-links" class="actions"></div></dialog>
 <main>
 <section id="panel-queue" aria-label="Queue"><h1>Render queue</h1>
@@ -97,6 +99,18 @@ dialog::backdrop{background:#000c}dialog img{max-width:100%;max-height:76vh;disp
 <button data-filter="active">In progress</button><button data-filter="history">History</button><button data-filter="all">All jobs</button></nav>
 <div class="controls"><input id="job-search" type="search" aria-label="Search jobs" placeholder="Search jobs">
 <nav class="view-toggle" aria-label="Queue layout"><button data-layout="list">List</button><button data-layout="board">Board</button></nav></div></div>
+<section class="empty" id="first-render" aria-labelledby="first-render-title" hidden>
+<h2 id="first-render-title">Render your first Blender frames</h2>
+<ol>
+<li>In Blender, install <strong>Install in Blender.zip</strong> via <strong>Preferences → Get Extensions → Install from Disk</strong>. Enable <strong>Allow Online Access</strong>.</li>
+<li>Save a simple scene. In <strong>Output Properties → queuetie</strong>, choose <strong>Test Frames</strong>.</li>
+<li>Click a frame to review it. To render the sequence, open <strong>Job details → Queue full render</strong>, confirm the frame range, and submit.</li>
+</ol>
+<details><summary>Render with another computer</summary>
+<p>Use <strong>Pair worker</strong> in Workers or ask your farm administrator for a link. On the other computer, open the queuetie worker launcher, paste the link, and wait for the worker to show as online before submitting. Use the same Blender version on both computers.</p>
+<div class="actions"><button type="button" id="first-render-workers">Open Workers</button></div>
+</details>
+</section>
 <div id="queue"></div></section>
 <section id="panel-workers" aria-label="Workers" hidden><div class="section-bar"><h1>Workers</h1>
 <div class="pair"><button class="primary" type="button" id="pair-worker">Pair worker</button></div></div>
@@ -149,6 +163,11 @@ const workersList = document.querySelector('#workers');
 const pairButton = document.querySelector('#pair-worker');
 const pairStatus = document.querySelector('#pair-status');
 const pairLink = document.querySelector('#pair-link');
+const firstRender = document.querySelector('#first-render');
+document.querySelector('#first-render-workers').onclick = () => {
+  selectPanel('workers');
+  (pairButton.hidden ? document.querySelector('[data-panel="workers"]') : pairButton).focus();
+};
 const filters = [...document.querySelectorAll('[data-filter]')];
 const activeStates = ['Queued', 'Rendering', 'Paused'];
 const filterNames = {active:'In progress', history:'History', all:'All jobs'};
@@ -202,7 +221,7 @@ selectPanel(location.hash === '#workers' ? 'workers' : 'queue');
 let jobs = [];
 let workerOptions = [];
 let role = "admin";
-let rendererID = 'blender';
+let rendererID = null;
 let strictPairing = false;
 let previous = '';
 let previousWorkers = '';
@@ -542,6 +561,31 @@ const updateButton = document.querySelector('#check-update');
 const updateDialog = document.querySelector('#updates');
 const updateStatus = document.querySelector('#update-status');
 const updateLinks = document.querySelector('#update-links');
+const drainButton = document.querySelector('#update-drain');
+const drainStatus = document.querySelector('#update-drain-status');
+let drainTimer;
+async function refreshDrain() {
+  const {draining, active} = await request('/update-drain');
+  drainButton.hidden = false;
+  drainButton.textContent = draining ? 'Resume queue' : 'Drain queue for update';
+  drainButton.onclick = async () => {
+    drainButton.disabled = true;
+    try {
+      await request('/update-drain', 'update-drain', {action: draining ? 'resume' : 'drain'});
+      await refreshDrain();
+    } catch (error) {
+      drainStatus.textContent = error.message;
+    } finally { drainButton.disabled = false; }
+  };
+  drainStatus.textContent = draining ? (active
+    ? 'Waiting for the current job to finish. New jobs will stay queued.'
+    : 'Queue drained. Stop the manager and back up the queue before installing.') : '';
+  clearTimeout(drainTimer);
+  if (updateDialog.open && draining && active) {
+    drainTimer = setTimeout(() => refreshDrain().catch(() => {}), 1000);
+  }
+}
+updateDialog.addEventListener('close', () => clearTimeout(drainTimer));
 request('/update-version').then(({installed}) => {
   updateButton.title = 'Installed version ' + installed;
 }).catch(() => {});
@@ -550,6 +594,7 @@ updateButton.onclick = async () => {
   updateStatus.textContent = 'Checking GitHub…';
   updateLinks.replaceChildren();
   updateDialog.showModal();
+  refreshDrain().catch(() => {});
   try {
     const result = await request('/updates');
     const messages = {
@@ -937,6 +982,7 @@ function renderJobs(force = false) {
   const matches = (filter === 'active' ? active : filter === 'history' ? history : [...active, ...history])
     .filter(job => job.name.toLowerCase().includes(search));
   const visible = matches.slice(0, visibleLimit);
+  firstRender.hidden = jobs.length > 0 || rendererID !== 'blender' || role === 'viewer';
   const scroll = new Map([...queue.querySelectorAll('.frames')].map(strip => [strip.dataset.job, strip.scrollLeft]));
   const opened = new Map([...queue.querySelectorAll('article')].map(card => [card.dataset.job,
     [...card.querySelectorAll('details')].filter(item => item.open).map(item => item.querySelector('summary').textContent)]));
@@ -951,9 +997,11 @@ function renderJobs(force = false) {
     }
     queue.replaceChildren(board);
   } else {
-    queue.replaceChildren(...(visible.length ? visible.map(jobCard) : [element('p',
-      jobs.length ? 'No jobs in this view.' : rendererID === 'blender'
-      ? 'Send a saved scene from Output Properties → queuetie in Blender.' : 'Submit a project with submit.py.', 'empty')]));
+    const emptyMessage = jobs.length ? 'No jobs in this view.'
+      : rendererID && rendererID !== 'blender' && role !== 'viewer' ? 'Submit a project with submit.py.'
+      : 'No jobs yet.';
+    queue.replaceChildren(...(visible.length ? visible.map(jobCard)
+      : firstRender.hidden && rendererID ? [element('p', emptyMessage, 'empty')] : []));
   }
   if (matches.length > visible.length) {
     const more = element('button', 'Show more jobs');
@@ -1047,7 +1095,7 @@ async function poll() {
     workerOptions = (status.workers || []).map(({id, name, online, pool, draining}) => ({id, name, online, pool, draining}));
     showWorkers(status);
     if (activePanel === 'queue') await refreshJobs();
-  } catch {
+  } catch (error) {
     connection.textContent = error.status === 502 ? 'Team host unavailable' : error.status === 403 ? 'Team access expired or revoked' : 'Manager disconnected';
   } finally {
     setTimeout(poll, activePanel === 'queue' ? 1700 : 3000);

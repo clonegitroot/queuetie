@@ -1,8 +1,10 @@
 """Cross-platform roots and Blender external asset remapping."""
 import json
+from glob import glob
 import ntpath
 import os
 import posixpath
+import re
 import sys
 from pathlib import Path
 
@@ -74,7 +76,10 @@ def mapped_path(path, source, target, mappings):
     return PLATFORMS[target].normpath(PLATFORMS[target].join(root, *parts))
 
 
-def blender_absolute(raw, original_file, system):
+def blender_absolute(raw, original_file, system, *, loaded_on=None):
+    # Windows Blender can rewrite separators while opening a POSIX-authored scene.
+    if loaded_on == "windows" and system != "windows":
+        raw = raw.replace("\\", "/")
     style = PLATFORMS[system]
     if raw.startswith("//"):
         return style.normpath(style.join(style.dirname(original_file), raw[2:]))
@@ -108,10 +113,78 @@ def blender_dependencies(bpy):
     return sorted(path for path in paths if path)
 
 
+def dependency_available(path):
+    pattern = re.sub(r"<UDIM>|<UVTILE>|#+", "*", path)
+    return Path(path).exists() or (pattern != path and bool(glob(pattern)))
+
+
+def dependency_key(path, system):
+    if not absolute(path, system):
+        raise ValueError("Snapshot dependencies must use absolute source paths")
+    return PLATFORMS[system].normcase(normalized(path, system))
+
+
+def snapshot_blocks(bpy):
+    if any(not getattr(item, "packed_file", None) for item in bpy.data.libraries):
+        raise ValueError("Pack external Blender libraries before submitting a snapshot")
+    blocks = list(external_blocks(bpy))
+    for block in blocks:
+        if (block.library or getattr(block, "source", "") in ("SEQUENCE", "TILED")
+                or getattr(block, "is_sequence", False) or re.search(r"<UDIM>|<UVTILE>|#+", block.filepath)):
+            raise ValueError("Snapshot mode requires single-file local assets: " + block.filepath)
+    return blocks
+
+
+def verified_shared_path(path, source, target, mappings):
+    result = match(path, source, mappings)
+    if not result or target not in result[1]:
+        raise ValueError("Configure a shared root for this worker to access " + path)
+    root = Path(result[1][target]).resolve(strict=True)
+    resolved = Path(mapped_path(path, source, target, mappings)).resolve(strict=True)
+    if not resolved.is_relative_to(root) or not resolved.is_file():
+        raise ValueError("Shared asset is outside its configured root or is not a regular file: " + path)
+    return resolved
+
+
+def remap_snapshot(bpy, settings):
+    from verified_assets import copy_verified
+
+    source, target = settings["platform"], platform_name()
+    manifest = settings["manifest"]
+    entries = {dependency_key(entry["path"], source): entry for entry in manifest["dependencies"]}
+    output = Path(settings["asset_workspace"])
+    output.mkdir(exist_ok=True)
+    prepared = {}
+    for block in snapshot_blocks(bpy):
+        original = blender_absolute(block.filepath, settings["snapshot_source"], source, loaded_on=target)
+        key = dependency_key(original, source)
+        entry = entries.get(key)
+        if entry is None:
+            raise ValueError("External file is missing from the submitted manifest: " + original)
+        if key not in prepared:
+            digest = entry["sha256"]
+            suffix = PLATFORMS[source].splitext(original)[1]
+            if not re.fullmatch(r"\.[a-zA-Z0-9]{1,16}", suffix):
+                suffix = ""
+            destination = output / (digest + suffix)
+            try:
+                if manifest["mode"] == "managed":
+                    asset = Path(settings["managed_root"]) / digest
+                else:
+                    asset = verified_shared_path(original, source, target, settings["mappings"])
+                copy_verified(asset, destination, entry)
+            except (OSError, ValueError) as exc:
+                raise ValueError(f"Cannot prepare {original}: {exc}") from exc
+            prepared[key] = destination
+        block.filepath = str(prepared[key])
+
+
 def remap_blender(settings):
     import bpy
-    from glob import glob
-    import re
+
+    if "manifest" in settings:
+        remap_snapshot(bpy, settings)
+        return
 
     source = settings["platform"]
     target = platform_name()
@@ -122,7 +195,7 @@ def remap_blender(settings):
     destination_bundle = bundled_roots(bpy)
 
     def translate(raw, base):
-        original = blender_absolute(raw, base, source)
+        original = blender_absolute(raw, base, source, loaded_on=target)
         bundled = match(original, source, source_bundle)
         if bundled:
             relative = bundled[2]
@@ -131,8 +204,7 @@ def remap_blender(settings):
             destination = next((str(path) for path in candidates if path.exists()), None)
         else:
             destination = mapped_path(original, source, target, mappings)
-        pattern = re.sub(r"<UDIM>|<UVTILE>|#+", "*", destination or "")
-        if not destination or not (Path(destination).exists() or (pattern != destination and glob(pattern))):
+        if not destination or not dependency_available(destination):
             missing.append(original)
         return destination
 
@@ -142,7 +214,7 @@ def remap_blender(settings):
     def original_library(library):
         if library.name not in original_libraries:
             parent = original_library(library.parent) if library.parent else origin
-            original_libraries[library.name] = blender_absolute(library.filepath, parent, source)
+            original_libraries[library.name] = blender_absolute(library.filepath, parent, source, loaded_on=target)
         return original_libraries[library.name]
 
     library_names = {library.name: original_library(library) for library in libraries}
@@ -180,9 +252,12 @@ def blender_args(settings, folder):
         return []
     source = str(Path(__file__).resolve())
     config = folder / "asset-paths.json"
+    if "manifest" in settings:
+        settings = dict(settings, asset_workspace=str(folder / "verified-inputs"))
     config.write_text(json.dumps(settings), encoding="utf-8")
     script = (
-        "import json, runpy; from pathlib import Path; "
+        "import json, runpy, sys; from pathlib import Path; "
+        f"sys.path.insert(0, {str(Path(source).parent)!r}); "
         f"config = json.loads(Path({str(config)!r}).read_text(encoding='utf-8')); "
         f"runpy.run_path({source!r})['remap_blender'](config)"
     )

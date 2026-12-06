@@ -9,10 +9,12 @@ import zlib
 
 MODULE_ID = "colorbars"
 DISPLAY_NAME = "Color Bars"
-API_VERSION = 2
+API_VERSION = 3
 PROJECT_FILENAME = "scene.json"
 DEFAULT_EXECUTABLE = sys.executable
 SUPPORTS_SHARED_ASSETS = False
+SUPPORTED_PLATFORMS = ("macos", "windows", "linux")
+INDEPENDENT_FRAMES = True
 DEVICES = ("CPU",)
 FORMATS = {"PNG": (".png", b"\x89PNG\r\n\x1a\n")}
 SCRIPT = str(Path(__file__).resolve())
@@ -41,13 +43,30 @@ def validate_project(project):
     return settings
 
 
+def preflight(project, output_format, assets):
+    validate_project(project)
+    if output_format != "PNG" or assets:
+        raise ValueError("Color Bars requires PNG output and a self-contained project")
+
+
+def read_progress(folder, frame):
+    from . import read_frame_marker
+
+    return read_frame_marker(folder, frame)
+
+
 def valid_frame(file, output_format):
-    with file.open("rb") as stream:
-        return file.stat().st_size > 32 and stream.read(8) == FORMATS[output_format][1]
+    from .png import valid_png
+
+    return output_format == "PNG" and valid_png(file)
 
 
 def destination_args(destination, output_format, frame, record):
     return ["--destination", destination, "--frames", str(frame), "--record", str(record)]
+
+
+def task_destination_args(destination, output_format, frames, record):
+    return ["--destination", destination, "--frames", ",".join(map(str, frames)), "--record-map", str(record)]
 
 
 def inspection_command(executable, project, arguments):
@@ -110,6 +129,7 @@ def main():
     parser.add_argument("--output", type=Path)
     parser.add_argument("--destination", default="")
     parser.add_argument("--record", type=Path)
+    parser.add_argument("--record-map", type=Path)
     parser.add_argument("--test", action="store_true")
     options = parser.parse_args()
     settings = validate_project(options.project)
@@ -119,6 +139,10 @@ def main():
         frames, destination = spec["frames"], spec["destination"]
     else:
         frames, destination = [int(value) for value in options.frames.split(",")], options.destination
+    if options.record_map:
+        paths = {frame: output_path(destination, frame) for frame in frames}
+        options.record_map.write_text(json.dumps(paths), encoding="utf-8")
+        return
     for frame in frames:
         started = monotonic()
         target = output_path(destination, frame) if destination else ""

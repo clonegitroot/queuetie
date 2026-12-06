@@ -4,13 +4,14 @@ from dataclasses import dataclass, field
 import hashlib
 import hmac
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.client import HTTPException
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import socket
 from socketserver import TCPServer
-import subprocess
 import sys
 import tempfile
 import threading
@@ -21,13 +22,120 @@ from urllib.request import HTTPRedirectHandler, Request, build_opener
 from uuid import uuid4
 
 
-from render_modules import renderer, resolve_device
-from asset_paths import platform_name
+from render_modules import (INDEPENDENT_FRAMES, SUPPORTED_PLATFORMS, read_progress, renderer, resolve_device,
+                            start_render_process, stop_render_process)
+import verified_assets
+from asset_paths import PLATFORMS, dependency_key, platform_name
 
 DEVICES, FORMATS = renderer.DEVICES, renderer.FORMATS
 default_device = renderer.default_device
 executable_version = renderer.executable_version
 render_args, batch_args, valid_frame = renderer.render_args, renderer.batch_args, renderer.valid_frame
+LEASE_SECONDS = 20
+UPLOAD_RETRY_SECONDS = 12
+WORKER_PROTOCOL = 2
+VERSION_PATTERN = re.compile(r"[0-9]+(?:\.[0-9]+){1,2}(?:[-+][A-Za-z0-9.-]+)?")
+
+
+class IncompatibleWorker(ValueError):
+    """The advertised renderer or platform cannot execute this queue."""
+
+
+def parse_worker_metadata(raw, address):
+    if len(raw) > 4096:
+        raise ValueError("Worker capabilities exceed the size limit")
+    data = json.loads(raw)
+    if not isinstance(data, dict):
+        raise ValueError("Worker capabilities must be an object")
+    protocol = data.get("protocol", 1)
+    if type(protocol) is not int:
+        raise ValueError("Invalid worker protocol")
+    if protocol not in (1, WORKER_PROTOCOL):
+        raise IncompatibleWorker("Unsupported worker protocol")
+    if protocol < getattr(renderer, "MIN_WORKER_PROTOCOL", 1):
+        raise IncompatibleWorker("The renderer requires a newer worker protocol")
+    module = data.get("renderer", "blender")
+    if not isinstance(module, str):
+        raise ValueError("Invalid worker renderer")
+    if module != renderer.MODULE_ID:
+        raise IncompatibleWorker("The worker uses a different renderer")
+    platform = data.get("platform")
+    if platform is not None and not isinstance(platform, str):
+        raise ValueError("Invalid worker platform")
+    if platform is not None and platform not in SUPPORTED_PLATFORMS:
+        raise IncompatibleWorker("The renderer does not support this worker platform")
+    version = data.get("version", "")
+    formats = data.get("formats", ["PNG"])
+    batching = data.get("batch", False)
+    shared = data.get("shared_assets", renderer.SUPPORTS_SHARED_ASSETS if protocol == 1 else None)
+    verified = data.get("verified_assets", False)
+    if (not isinstance(version, str) or len(version) > 30
+            or not isinstance(formats, list) or len(formats) > 32
+            or any(not isinstance(item, str) or len(item) > 32 for item in formats)
+            or type(batching) is not bool or type(shared) is not bool or type(verified) is not bool):
+        raise ValueError("Malformed renderer capabilities")
+    if protocol == WORKER_PROTOCOL:
+        adapter = data.get("adapter_api")
+        if type(adapter) is not int or not platform or not all(key in data for key in ("renderer", "formats", "batch")):
+            raise ValueError("Incomplete renderer capabilities")
+        if adapter not in (2, 3):
+            raise IncompatibleWorker("Unsupported worker adapter API")
+        if version and not VERSION_PATTERN.fullmatch(version):
+            raise ValueError("Invalid renderer version")
+    required_version = getattr(renderer, "REQUIRED_WORKER_VERSION", "")
+    platform_versions = getattr(renderer, "WORKER_VERSIONS_BY_PLATFORM", {}).get(platform)
+    if ((required_version and version != required_version)
+            or (platform_versions is not None and version not in platform_versions)):
+        raise IncompatibleWorker("The renderer requires a matching worker version")
+    return {
+        "name": (str(data.get("name", "")).strip() or address)[:80],
+        "device": str(data.get("device", "Unknown"))[:20], "version": version,
+        "formats": [name for name in FORMATS if name in formats], "batched": batching and INDEPENDENT_FRAMES,
+        "platform": platform, "protocol": protocol, "shared_assets": shared,
+        "verified_assets": verified and protocol == WORKER_PROTOCOL,
+    }
+
+
+def supports_execution(worker, version, output_format, batched, shared_assets=False, verified=False):
+    return (output_format in worker["formats"] and (not batched or worker["batched"])
+            and (not shared_assets or worker["shared_assets"])
+            and (not verified or worker.get("verified_assets", False))
+            and (not version or worker["version"] == version
+                 or (not worker["version"] and worker["protocol"] == 1)))
+
+
+def validate_assignment(task):
+    if not isinstance(task, dict):
+        raise ValueError("Invalid assignment")
+    protocol = task.get("protocol", 1)
+    token, scene, frame = task.get("token"), task.get("scene"), task.get("frame")
+    output_format = task.get("format", "PNG")
+    if (type(protocol) is not int or protocol not in (1, WORKER_PROTOCOL)
+            or not isinstance(token, str) or not re.fullmatch(r"[a-f0-9]{32}", token)
+            or not isinstance(scene, str) or not scene or len(scene) > 128
+            or type(frame) is not int or not 0 <= frame <= 999999
+            or task.get("mode") not in ("full", "test")
+            or not isinstance(output_format, str) or output_format not in FORMATS):
+        raise ValueError("Unsupported or malformed assignment")
+    if "assets" in task and (not renderer.SUPPORTS_SHARED_ASSETS or not isinstance(task["assets"], dict)):
+        raise ValueError("Unsupported assignment asset mapping")
+    assets = task.get("assets", {})
+    if "manifest" in assets:
+        source = assets.get("platform")
+        if (protocol != WORKER_PROTOCOL or not getattr(renderer, "SUPPORTS_VERIFIED_ASSETS", False)
+                or not isinstance(source, str) or source not in PLATFORMS):
+            raise ValueError("Unsupported verified asset assignment")
+        verified_assets.validate(assets["manifest"], lambda path: dependency_key(path, source))
+    if "frames" in task:
+        frames = task["frames"]
+        if (not INDEPENDENT_FRAMES or not isinstance(frames, list) or not 1 <= len(frames) <= 10000
+                or any(type(number) is not int or not 0 <= number <= 999999 for number in frames)
+                or frames[0] != frame or frames != sorted(set(frames))):
+            raise ValueError("Invalid assignment frame range")
+
+
+class LeaseLost(Exception):
+    """The worker should release its scratch without reporting a renderer error."""
 
 
 class NoRedirect(HTTPRedirectHandler):
@@ -55,12 +163,20 @@ class Assignment:
     expires: float = field(default_factory=lambda: time.monotonic() + 5)
     done: bool = False
     failed: bool = False
+    reported_error: bool = False
     batch: tuple = ()
     ready: dict = field(default_factory=dict)
+    destinations: dict = field(default_factory=dict)
+    version: str = ""
+
+    def receipt(self, frame, seconds=None):
+        return dict(format=self.output_format, target=self.destinations.get(str(frame)), remote=True,
+                    measurement=(self.worker_name, self.version, self.worker_device,
+                                 self.seconds if seconds is None else seconds))
 
 
 class Broker:
-    def __init__(self):
+    def __init__(self, update_lease=None):
         self.lock = threading.Lock()
         self.assignments = {}
         self.workers = {}
@@ -68,6 +184,11 @@ class Broker:
         self.worker_aliases = {}
         self.batch_workers = set()
         self.worker_platforms = {}
+        self.worker_contracts = {}
+        self.update_lease = update_lease
+
+    def record_lease(self, task, worker, action, frame=None):
+        return self.update_lease is None or self.update_lease(task, worker, action, frame)
 
     def display_names(self):
         names = {identity: self.worker_aliases.get(identity) or value[0]
@@ -100,12 +221,17 @@ class Broker:
                  "online": identity in busy or now - seen < 20, "frame": busy.get(identity),
                  "pool": self.worker_settings.get(identity, ("", False))[0],
                  "draining": self.worker_settings.get(identity, ("", False))[1],
-                 "batched": identity in self.batch_workers, "platform": self.worker_platforms.get(identity)}
+                 "batched": identity in self.batch_workers, "platform": self.worker_platforms.get(identity),
+                 "protocol": self.worker_contracts.get(identity, (1, renderer.SUPPORTS_SHARED_ASSETS, False))[0],
+                 "shared_assets": self.worker_contracts.get(identity, (1, renderer.SUPPORTS_SHARED_ASSETS, False))[1],
+                 "verified_assets": self.worker_contracts.get(identity, (1, True, False))[2]}
                 for identity, (label, device, version, formats, seen) in self.workers.items()
             ]
 
-    def render(self, scene, output, frame, mode, active, required_version="", output_format="PNG", target="", assets=None):
-        assignment = Assignment(scene, output, frame, mode, output_format, target=target, assets=assets)
+    def render(self, scene, output, frame, mode, active, required_version="", output_format="PNG", target="", assets=None,
+               *, token, destinations):
+        assignment = Assignment(scene, output, frame, mode, output_format, token=token, target=target, assets=assets,
+                                destinations=destinations, version=required_version)
         with self.lock:
             self.assignments[assignment.token] = (assignment, required_version)
         try:
@@ -114,16 +240,18 @@ class Broker:
                     if assignment.done:
                         return assignment
                     if assignment.failed or time.monotonic() >= assignment.expires:
-                        return None
+                        break
                 time.sleep(.25)
-            return None
+            return assignment
         finally:
             with self.lock:
                 self.assignments.pop(assignment.token, None)
 
 
-    def render_batch(self, scene, folder, frames, mode, active, on_frame, required_version, output_format, target, assets=None):
-        assignment = Assignment(scene, folder, frames[0], mode, output_format, target=target, assets=assets, batch=tuple(frames))
+    def render_batch(self, scene, folder, frames, mode, active, on_frame, required_version, output_format, target,
+                     assets=None, *, token, destinations):
+        assignment = Assignment(scene, folder, frames[0], mode, output_format, target=target, assets=assets,
+                                token=token, batch=tuple(frames), destinations=destinations, version=required_version)
         received = set()
         with self.lock:
             self.assignments[assignment.token] = (assignment, required_version)
@@ -139,7 +267,7 @@ class Broker:
                 if ended:
                     break
                 time.sleep(.25)
-            return received
+            return assignment
         finally:
             with self.lock:
                 self.assignments.pop(assignment.token, None)
@@ -180,50 +308,57 @@ class WorkerHandler(BaseHTTPRequestHandler):
         if not self.authorized():
             return
         kind, _, token = self.path.lstrip("/").partition("/")
+        digest = ""
+        if kind == "blob":
+            token, _, digest = token.partition("/")
         broker = self.server.broker
         identity = self.identity()
         with broker.lock:
             now = time.monotonic()
             if kind == "claim":
                 try:
-                    metadata = json.loads(self.headers.get("X-Queuetie-Metadata", "{}"))
-                    label = (str(metadata.get("name", "")).strip() or self.client_address[0])[:80]
-                    device = str(metadata.get("device", "Unknown"))[:20]
-                    version = str(metadata.get("version", ""))[:30]
-                    if metadata.get("renderer", "blender") != renderer.MODULE_ID:
-                        self.reply(403)
-                        return
-                    batching = metadata.get("batch") is True
-                    formats = [format_name for format_name in FORMATS if format_name in metadata.get("formats", ["PNG"])]
-                except (ValueError, AttributeError, TypeError):
+                    metadata = parse_worker_metadata(self.headers.get("X-Queuetie-Metadata", "{}"),
+                                                     self.client_address[0])
+                except IncompatibleWorker:
+                    self.reply(403)
+                    return
+                except ValueError:
                     self.reply(400)
                     return
-                broker.workers[identity] = (label, device, version, formats, now)
-                system = metadata.get("platform")
-                broker.worker_platforms[identity] = system
-                if batching:
+                broker.workers[identity] = (metadata["name"], metadata["device"], metadata["version"],
+                                            metadata["formats"], now)
+                broker.worker_platforms[identity] = metadata["platform"]
+                broker.worker_contracts[identity] = (metadata["protocol"], metadata["shared_assets"],
+                                                     metadata["verified_assets"])
+                if metadata["batched"]:
                     broker.batch_workers.add(identity)
                 else:
                     broker.batch_workers.discard(identity)
                 broker.workers = {key: value for key, value in broker.workers.items() if now - value[4] < 3600}
                 broker.batch_workers.intersection_update(broker.workers)
                 broker.worker_platforms = {key: value for key, value in broker.worker_platforms.items() if key in broker.workers}
+                broker.worker_contracts = {key: value for key, value in broker.worker_contracts.items() if key in broker.workers}
                 busy = any(task.worker == identity and self.current(task.token)
                            for task, _ in broker.assignments.values())
                 pool, draining = broker.worker_settings.get(identity, ("", False))
                 if not busy and not draining:
                     for task, required in broker.assignments.values():
                         if (task.worker or (task.target and task.target not in (identity, f"pool:{pool}"))
-                                or (task.batch and not batching)
-                                or task.expires <= now or task.output_format not in formats
-                                or (required and version and required != version)):
+                                or task.expires <= now
+                                or not supports_execution(metadata, required, task.output_format,
+                                                          bool(task.batch), bool(task.assets),
+                                                          "manifest" in (task.assets or {}))):
+                            continue
+                        if not broker.record_lease(task, identity, "claim"):
                             continue
                         task.worker = identity
                         task.worker_name = broker.display_names()[identity]
-                        task.worker_device = device
-                        task.expires = now + 20
+                        task.worker_device = metadata["device"]
+                        task.expires = now + LEASE_SECONDS
                         payload = dict(token=task.token, frame=task.frame, mode=task.mode,
                                        scene=task.scene.parent.name, format=task.output_format)
+                        if metadata["protocol"] == WORKER_PROTOCOL:
+                            payload["protocol"] = WORKER_PROTOCOL
                         if task.batch:
                             payload["frames"] = task.batch
                         if task.assets:
@@ -234,12 +369,24 @@ class WorkerHandler(BaseHTTPRequestHandler):
                 return
             task = self.current(token)
             if task and kind == "heartbeat":
-                task.expires = now + 20
+                if not broker.record_lease(task, identity, "renew"):
+                    task.failed = True
+                    self.reply(410)
+                    return
+                task.expires = now + LEASE_SECONDS
                 label, device, version, formats, _ = broker.workers[identity]
                 broker.workers[identity] = (label, device, version, formats, now)
                 self.reply(204)
                 return
-        if not task or kind != "scene":
+        if task and kind == "blob":
+            manifest = (task.assets or {}).get("manifest")
+            allowed = verified_assets.files(manifest) if manifest else {}
+            if digest not in allowed:
+                self.reply(404)
+                return
+            self.send_blob(verified_assets.pinned_file(task.scene, manifest, digest), allowed[digest])
+            return
+        if not task or kind != "scene" or (task.assets and "manifest" in task.assets):
             self.reply(410)
             return
         with task.scene.open("rb") as source:
@@ -247,6 +394,35 @@ class WorkerHandler(BaseHTTPRequestHandler):
             self.send_header("Content-Length", str(task.scene.stat().st_size))
             self.end_headers()
             shutil.copyfileobj(source, self.wfile)
+
+    def send_blob(self, path, size):
+        requested = self.headers.get("Range")
+        offset = 0
+        if requested is not None:
+            match = re.fullmatch(r"bytes=([0-9]{1,10})-", requested)
+            if not match or int(match[1]) >= size:
+                self.reply(416)
+                return
+            offset = int(match[1])
+        try:
+            source = path.open("rb")
+        except OSError:
+            self.reply(410)
+            return
+        with source:
+            if os.fstat(source.fileno()).st_size != size:
+                self.reply(410)
+                return
+            self.send_response(206 if requested is not None else 200)
+            if requested is not None:
+                self.send_header("Content-Range", f"bytes {offset}-{size - 1}/{size}")
+            self.send_header("Content-Length", str(size - offset))
+            self.end_headers()
+            source.seek(offset)
+            try:
+                shutil.copyfileobj(source, self.wfile)
+            except (ConnectionError, TimeoutError):
+                pass
 
     def do_POST(self):
         if not self.authorized():
@@ -258,6 +434,7 @@ class WorkerHandler(BaseHTTPRequestHandler):
             task = self.current(token)
             if task and kind == "failed":
                 task.failed = True
+                task.reported_error = True
                 self.reply(204)
                 return
         if not task or kind != "frame":
@@ -295,6 +472,8 @@ class WorkerHandler(BaseHTTPRequestHandler):
                         raise ValueError("Incomplete frame")
                     target.write(chunk)
                     size -= len(chunk)
+                target.flush()
+                os.fsync(target.fileno())
             if not valid_frame(temporary, task.output_format):
                 raise ValueError("Invalid render output")
             with broker.lock:
@@ -304,21 +483,27 @@ class WorkerHandler(BaseHTTPRequestHandler):
                 if frame is not None and frame in task.ready:
                     self.reply(204)
                     return
-                temporary.replace(destination)
                 seconds = 0
                 try:
                     seconds = float(self.headers.get("X-Queuetie-Seconds", "0"))
                     task.seconds = seconds if 0 < seconds <= 86400 else 0
                 except ValueError:
                     pass
+                temporary.replace(destination)
+                if not broker.record_lease(task, self.identity(), "receive", task.frame if frame is None else frame):
+                    task.failed = True
+                    self.reply(410)
+                    return
                 if frame is None:
                     task.done = True
                 else:
                     task.ready[frame] = task.seconds
                     task.done = len(task.ready) == len(task.batch)
             self.reply(204)
-        except (OSError, ValueError):
+        except ValueError:
             self.reply(400)
+        except OSError:
+            self.reply(503)
         finally:
             temporary.unlink(missing_ok=True)
 
@@ -363,20 +548,30 @@ def worker_loop(url, secret, blender, device, version="", identity=None, shutdow
     device = resolve_device(blender, device)
     if shutdown.is_set():
         return
-    metadata = json.dumps({"name": (os.environ.get("COMPUTERNAME") or socket.gethostname()), "device": device, "version": version, "formats": list(FORMATS), "batch": True, "renderer": renderer.MODULE_ID, "platform": platform_name()})
-    def connect(path, data=None, length=None, seconds=None):
+    metadata = json.dumps({
+        "name": os.environ.get("COMPUTERNAME") or socket.gethostname(),
+        "device": device, "version": version, "formats": list(FORMATS), "batch": INDEPENDENT_FRAMES,
+        "renderer": renderer.MODULE_ID, "platform": platform_name(),
+        "protocol": WORKER_PROTOCOL, "adapter_api": renderer.API_VERSION,
+        "shared_assets": renderer.SUPPORTS_SHARED_ASSETS,
+        "verified_assets": getattr(renderer, "SUPPORTS_VERIFIED_ASSETS", False),
+    })
+    def connect(path, data=None, length=None, seconds=None, timeout=15, offset=0):
         headers = {"Authorization": f"Bearer {secret}", "X-Queuetie-Worker": identity,
                    "X-Queuetie-Metadata": metadata}
         if length is not None:
             headers["Content-Length"] = str(length)
         if seconds is not None:
             headers["X-Queuetie-Seconds"] = str(seconds)
-        return open_endpoint(Request(url + path, data=data, headers=headers), timeout=15)
+        if offset:
+            headers["Range"] = f"bytes={offset}-"
+        return open_endpoint(Request(url + path, data=data, headers=headers), timeout=timeout)
 
     with tempfile.TemporaryDirectory(prefix="queuetie-worker-") as directory:
         folder = Path(directory)
         scene = folder / renderer.PROJECT_FILENAME
         cached = None
+        cache = folder / "asset-cache"
         while not shutdown.is_set():
             if can_claim is not None and not can_claim():
                 shutdown.wait(1)
@@ -384,6 +579,8 @@ def worker_loop(url, secret, blender, device, version="", identity=None, shutdow
             try:
                 with connect("/claim") as response:
                     task = json.load(response) if response.status == 200 else None
+                    if task is not None:
+                        validate_assignment(task)
                     if on_contact:
                         on_contact()
             except HTTPError as exc:
@@ -391,7 +588,7 @@ def worker_loop(url, secret, blender, device, version="", identity=None, shutdow
                     raise SystemExit("The manager rejected the worker key or renderer") from exc
                 shutdown.wait(2)
                 continue
-            except (OSError, URLError):
+            except (OSError, URLError, ValueError, TypeError):
                 shutdown.wait(2)
                 continue
             if not task:
@@ -399,23 +596,58 @@ def worker_loop(url, secret, blender, device, version="", identity=None, shutdow
                 continue
             token = task["token"]
             ended, revoked = threading.Event(), threading.Event()
+            last_seen = time.monotonic()
 
             def heartbeat():
-                last_seen = time.monotonic()
+                nonlocal last_seen
                 while not ended.wait(3):
+                    remaining = last_seen + LEASE_SECONDS - time.monotonic()
+                    if remaining <= 0:
+                        revoked.set()
+                        return
                     try:
-                        with connect("/heartbeat/" + token):
+                        with connect("/heartbeat/" + token, timeout=min(remaining, 3)):
                             last_seen = time.monotonic()
                             if on_contact:
                                 on_contact()
                     except HTTPError as exc:
-                        if exc.code in (403, 410):
+                        with exc:
+                            rejected = exc.code in (403, 410)
+                        if rejected:
                             revoked.set()
                             return
-                    except OSError:
+                    except (OSError, HTTPException):
                         if time.monotonic() - last_seen >= 20:
                             revoked.set()
                             return
+
+            def upload(path, image_path, seconds):
+                nonlocal last_seen
+                retry_until = None
+                size = image_path.stat().st_size
+                while not revoked.is_set() and not shutdown.is_set():
+                    remaining = (15 if retry_until is None else
+                                 min(5, retry_until - time.monotonic(), last_seen + LEASE_SECONDS - time.monotonic()))
+                    if remaining <= 0:
+                        break
+                    with image_path.open("rb") as image_file:
+                        try:
+                            with connect(path, image_file, size, seconds, timeout=remaining):
+                                last_seen = time.monotonic()
+                                return
+                        except HTTPError as exc:
+                            with exc:
+                                if exc.code in (403, 410):
+                                    raise LeaseLost("The manager closed this assignment.") from exc
+                                if exc.code < 500:
+                                    raise ValueError(f"The manager rejected the rendered frame ({exc.code}).") from exc
+                        except (OSError, HTTPException):
+                            pass
+                    if retry_until is None:
+                        retry_until = time.monotonic() + UPLOAD_RETRY_SECONDS
+                    if revoked.wait(.5):
+                        break
+                raise LeaseLost("The upload could not finish within the worker's reconnect window.")
 
             thread = threading.Thread(target=heartbeat, daemon=True)
             thread.start()
@@ -425,12 +657,42 @@ def worker_loop(url, secret, blender, device, version="", identity=None, shutdow
             output = folder / f"frame_{task['frame']:04d}{extension}"
             try:
                 output.unlink(missing_ok=True)
-                if cached != task["scene"]:
+                manifest = task.get("assets", {}).get("manifest")
+                if manifest:
+                    required = verified_assets.files(manifest)
+                    verified_assets.prepare_cache(cache, required)
+
+                    def fetch(digest, offset):
+                        return connect(f"/blob/{token}/{digest}", offset=offset, timeout=5)
+
+                    for digest, size in required.items():
+                        while not revoked.is_set() and not shutdown.is_set():
+                            try:
+                                verified_assets.download(cache, digest, size, fetch,
+                                                         lambda: not revoked.is_set() and not shutdown.is_set())
+                                break
+                            except HTTPError as exc:
+                                if exc.code in (403, 404, 410):
+                                    raise LeaseLost("Asset download lease ended.") from exc
+                                revoked.wait(.25)
+                            except (URLError, TimeoutError, ConnectionError, HTTPException):
+                                revoked.wait(.25)
+                        else:
+                            raise LeaseLost("The asset transfer did not finish before the lease ended.")
+                    scene.unlink(missing_ok=True)
+                    os.link(cache / manifest["project"]["sha256"], scene)
                     cached = None
-                    with connect("/scene/" + token) as source, scene.open("wb") as target:
-                        shutil.copyfileobj(source, target)
-                        if target.tell() != int(source.headers["Content-Length"]):
-                            raise ValueError("Incomplete scene download")
+                    asset_options = {"assets": dict(task["assets"], managed_root=str(cache))}
+                elif cached != task["scene"]:
+                    cached = None
+                    try:
+                        scene.unlink(missing_ok=True)
+                        with connect("/scene/" + token) as source, scene.open("wb") as target:
+                            shutil.copyfileobj(source, target)
+                            if target.tell() != int(source.headers["Content-Length"]):
+                                raise LeaseLost("Incomplete scene download.")
+                    except (URLError, TimeoutError, ConnectionError, HTTPException) as exc:
+                        raise LeaseLost("The manager could not send the scene.") from exc
                     cached = task["scene"]
                 if task.get("frames"):
                     frames = task["frames"]
@@ -439,34 +701,41 @@ def worker_loop(url, secret, blender, device, version="", identity=None, shutdow
                         work = Path(directory)
                         command = batch_args(blender, scene, work, task["frames"], output_format, device,
                                              test=task["mode"] == "test", preview=False, **asset_options)
-                        with subprocess.Popen(command) as process:
+                        with start_render_process(command) as process:
                             try:
                                 for frame in task["frames"]:
-                                    marker = work / f"frame_{frame:04d}.json"
-                                    while not marker.is_file():
-                                        if revoked.wait(.15) or shutdown.is_set() or process.poll() is not None:
-                                            if not marker.is_file():
-                                                raise ValueError(f"Blender stopped before frame {frame}")
-                                    seconds = json.loads(marker.read_text(encoding="utf-8"))["seconds"]
+                                    progress = read_progress(work, frame)
+                                    while progress is None:
+                                        if revoked.wait(.15) or shutdown.is_set():
+                                            raise LeaseLost("The assignment ended before rendering finished.")
+                                        progress = read_progress(work, frame)
+                                        if progress is None and process.poll() is not None:
+                                            progress = read_progress(work, frame)
+                                            if progress is None:
+                                                raise ValueError(f"{renderer.DISPLAY_NAME} stopped before frame {frame}")
                                     image_path = work / f"frame_{frame:04d}{extension}"
-                                    with image_path.open("rb") as image:
-                                        with connect(f"/frame/{token}/{frame}", image, image_path.stat().st_size, seconds):
-                                            pass
+                                    upload(f"/frame/{token}/{frame}", image_path, progress.seconds)
                             except BaseException:
-                                process.kill()
+                                stop_render_process(process)
                                 raise
                     continue
                 started = time.monotonic()
                 print(f"Rendering frame {task['frame']}", flush=True)
-                with subprocess.Popen(render_args(blender, scene, folder, task["frame"], task["mode"], device, output_format=output_format, **asset_options)) as process:
-                    while process.poll() is None:
-                        if revoked.wait(.25) or shutdown.is_set():
-                            process.kill()
+                command = render_args(blender, scene, folder, task["frame"], task["mode"], device,
+                                      output_format=output_format, **asset_options)
+                with start_render_process(command) as process:
+                    try:
+                        while process.poll() is None:
+                            if revoked.wait(.25) or shutdown.is_set():
+                                raise LeaseLost("The assignment ended before rendering finished.")
+                    except BaseException:
+                        stop_render_process(process)
+                        raise
                     if process.wait():
-                        raise ValueError("Blender stopped")
-                with output.open("rb") as image:
-                    with connect("/frame/" + token, image, output.stat().st_size, time.monotonic() - started):
-                        pass
+                        raise ValueError(f"{renderer.DISPLAY_NAME} stopped")
+                upload("/frame/" + token, output, time.monotonic() - started)
+            except LeaseLost as exc:
+                print(f"Frame {task['frame']}: {exc}", flush=True)
             except (OSError, ValueError) as exc:
                 print(f"Frame {task['frame']}: {exc}", flush=True)
                 try:
@@ -493,6 +762,8 @@ def main():
         worker_loop(options.manager.rstrip("/"), secret, blender, options.cycles_device, executable_version(blender))
     except KeyboardInterrupt:
         pass
+    except RuntimeError as exc:
+        parser.exit(1, f"{exc}\n")
 
 
 if __name__ == "__main__":

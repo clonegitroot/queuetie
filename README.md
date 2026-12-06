@@ -34,6 +34,8 @@ Submit a scene from Blender, review a few frames, and send the full sequence to 
 
 ## Get started
 
+[**Try the 0.2.9 testing preview**](https://github.com/clonegitroot/queuetie/releases/tag/v0.2.9) for guided Blender onboarding, managed assets, recovery, and queue backup. The downloads below are for stable 0.2.8.
+
 The compact desktop dashboard has separate Queue, Workers, and Settings views. Jobs show progress and actions inline. Fixed frame tasks keep each chunk in one Blender process. Workers use their computer names by default and can be renamed. Open a rendered job’s output folder from the queue. Frame thumbnails are generated on demand and use a bounded cache.
 
 Install queuetie on each workstation. One workstation hosts the team queue and invites the others from **Settings → Share with your team**. Teammates join from **Workers → This workstation** and submit from Blender through their local queuetie endpoint. The team queue is available while its host is online.
@@ -67,11 +69,14 @@ Collapse a job to its title and status, or open **Job details → Task progress*
 
 Blender is the default renderer. **Color Bars** is a bundled reference module that renders animated PNG sequences with Python alone. It exercises submission, worker execution, previews, and delivery without Blender. One queue uses one renderer selected by its operator. [Renderer adapter contract](render_modules/README.md)
 
+The source tree also includes an opt-in **After Effects** pilot for PNG sequences on a dedicated queue. [Pilot setup and limitations](docs/AFTER_EFFECTS.md)
+
 ## Documentation
 
 - [User guide](docs/USER_GUIDE.md) for installation, the dashboard, worker pairing, shared storage, updates, and migration.
 - [Troubleshooting](docs/TROUBLESHOOTING.md) for submissions, offline workers, missing assets, outputs, and updates.
 - [Studio deployment](deploy/studio/README.md) for authenticated multi-user access, worker TLS, and the optional Kubernetes recovery deployment.
 - [Build and release guide](docs/RELEASING.md) for validation, packaging, GitHub releases, and the Vibes project.
+- [Architecture](docs/ARCHITECTURE.md), [roadmap](docs/ROADMAP.md), and [progress](docs/PROGRESS.md) for the MVP audit and consolidation plan.
 
 [Release notes and all downloads](https://github.com/clonegitroot/queuetie/releases/tag/v0.2.8)

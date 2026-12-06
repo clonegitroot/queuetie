@@ -3,9 +3,54 @@
 An adapter is a trusted Python module installed on the manager and its workers.
 Set `QUEUETIE_RENDERER_MODULE` to its import name. Use the same module on every
 host in that queue. Blender is the default. Color Bars is an independent,
-self-contained reference implementation.
+self-contained reference implementation. The manager owns scheduling,
+leases, retries and final delivery. Renderer commands write only to their
+assigned scratch directory.
 
-## API version 2
+## API version 3
+
+Blender, Color Bars and the [After Effects pilot](../docs/AFTER_EFFECTS.md)
+implement v3. A v3 adapter retains the v2 entry points and adds these
+declarations and hooks.
+
+- Set `API_VERSION = 3` and declare `SUPPORTED_PLATFORMS` as a tuple using
+  `macos`, `windows` and `linux`. Set `INDEPENDENT_FRAMES` to a boolean.
+  An adapter that declares false can submit single-frame jobs.
+- Implement `preflight(project, output_format, assets)` to validate the saved
+  snapshot, format and optional shared-asset settings. Reject invalid input
+  with `ValueError`. The built-in Blender submitter warns about unresolved
+  local linked files. Blender checks the mapped paths at execution time.
+- Implement `read_progress(folder, frame)`. Return a `FrameProgress` with
+  `seconds` and `destination`, or `None` if a complete frame is unavailable.
+  The built-in adapters atomically publish and decode the v2 frame marker.
+- `valid_frame(path, format)` validates worker uploads and local artifacts.
+  Blender checks PNG structure, checksums and pixel-stream length. Its OpenEXR
+  check validates single-part scanline headers, dimensions and chunk boundaries.
+  Blender decodes OpenEXR previews through its native reader.
+
+The worker announces protocol 2 with its adapter API, renderer, platform,
+version, formats, and batch and shared-asset support. The manager returns the
+selected protocol in assignments to workers that advertised it. An explicit
+unsupported protocol, renderer, adapter API or platform is rejected. Workers
+that advertise protocol 2 must match the requested renderer version when a
+version is known. The scheduler and claim handler apply the same format, batch
+and shared-asset checks. Device reporting describes the worker's render
+configuration.
+
+An adapter can require a newer worker protocol with `MIN_WORKER_PROTOCOL` and
+restrict advertised versions with `REQUIRED_WORKER_VERSION` or
+`WORKER_VERSIONS_BY_PLATFORM`. Jobs still require the selected renderer
+version. Adapters that
+launch a secondary renderer process can set `ISOLATE_RENDER_PROCESS` to have
+the manager and worker terminate the private process group or tree on abort.
+The CLI can use `add_submit_arguments(parser)` and
+`prepare_submission(options)` to prepare an adapter-specific snapshot. The
+latter is a context manager that yields the upload path and query metadata.
+
+See the [OpenEXR file layout](https://openexr.com/en/latest/OpenEXRFileLayout.html)
+for the scanline structure used in validation.
+
+## API version 2 and legacy workers
 
 - Set `MODULE_ID`, `DISPLAY_NAME`, `API_VERSION = 2`,
   `PROJECT_FILENAME`, `DEFAULT_EXECUTABLE`, `DEVICES`, and `FORMATS`.
@@ -27,7 +72,9 @@ self-contained reference implementation.
   canonical output path for remote single frames. The preview command writes
   a PNG for non-PNG outputs. For PNG-only adapters it is unused.
 
-The manager controls scheduling, staging, cancellation, delivery, and
-retries. Do not write to the final delivery location from the renderer.
-See `colorbars.py` for the smallest end-to-end example and `blender.py`
-for external assets and OpenEXR preview handling.
+The loader still accepts v2 adapters and uses their existing project validation
+and batch marker. An older worker can announce the original capability fields
+or use the minimal Blender/PNG request. The manager replies with the original
+assignment shape to those workers. A current worker accepts an assignment
+without a protocol field from an older manager. Legacy workers retain their
+earlier unknown-version fallback.

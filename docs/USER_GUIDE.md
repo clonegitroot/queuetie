@@ -4,6 +4,8 @@ A Blender render manager for a workstation or a private LAN. Submit from Blender
 
 ## Install the full suite
 
+For user testing, download the [0.2.9 prerelease](https://github.com/clonegitroot/queuetie/releases/tag/v0.2.9) and select a fresh queue folder. The table below links to stable 0.2.8. The first-render guide, asset snapshots, and queue backup commands described here are included in the preview.
+
 Install Blender 4.5 or later. Each suite includes the desktop entry point,
 a LAN worker, and the same Blender extension. The packaged launchers use
 Blender’s Python runtime.
@@ -34,9 +36,11 @@ The Workers page uses the computer name by default and adds a suffix when names 
 
 ## Render a shot
 
+An empty Blender queue shows a first-render guide with extension setup, test submission, and a shortcut to Workers. Start with a simple saved scene so you can verify the workflow before submitting a production shot.
+
 1. Save a scene in Blender and select **Output Properties → queuetie → Test Frames**.
 2. Open the [dashboard](http://127.0.0.1:8765) to inspect the first, middle, and last distinct frames at half the configured render scale.
-3. Choose **Queue full render** to render from the same scene snapshot. Production jobs support PNG and single-layer OpenEXR, respect Blender’s frame range and step, and write to the saved output path. Test images stay in the dashboard.
+3. Open **Job details → Queue full render**, confirm the frame range, and submit to render from the same scene snapshot. Production jobs support PNG and single-layer OpenEXR, respect Blender’s frame range and step, and write to the saved output path. Test images stay in the dashboard.
 
 **Pause** halts unfinished work and preserves published frames. **Resume** and **Retry remaining frames** pick up from those frames. **Mark finished** accepts the frames you have, and **Abort** ends the job. Queued jobs of equal priority run in submission order. A priority change affects the next job the manager starts.
 
@@ -102,6 +106,22 @@ Scenes with external assets queue directly. During rendering, each worker resolv
 
 This covers external Blender data paths for images, linked libraries, movie clips, sounds, fonts, cache files, and volumes exposed through Blender. Test renderer-specific caches and third-party add-on dependencies with Test Frames before queuing the full sequence.
 
+### Asset snapshots in the M6 preview
+
+In **Blender → Output Properties → queuetie → External assets**, choose the mode before submitting either a test or a full render.
+
+| Mode | What to use it for |
+| --- | --- |
+| **Shared paths** | The existing workflow. Workers use the saved mappings and resolve the files when the job renders. |
+| **Managed snapshot** | The submitter can read the scene and dependencies, and the workers may have no access to the studio share. Queuetie uploads the files and verifies and reuses their exact contents. |
+| **Verified shared** | The manager and every eligible worker can read the mapped folders. Queuetie records the dependencies’ checksums and copies them into render scratch only after verifying the bytes. A changed, missing, or unreadable file stops the render with a log entry. |
+
+Snapshot jobs require the preview extension, manager, and workers. A snapshot can include up to 256 dependencies and 512 MiB of input files. Use packed assets for dependencies without a single supported file, such as image sequences, UDIMs and external Blender libraries, or use **Shared paths**. Test third-party and simulation dependencies separately. The preview tracks Blender file paths for local images, movie clips, sound, fonts, caches, and volumes exposed by Blender.
+
+Choose **Queue full render** to keep a test job’s inputs and saved mappings. To pick up changes to either, submit from Blender again. Snapshot modes handle render inputs. The manager still needs a writable output folder when you request delivery outside the queue.
+
+Try the preview on a disposable queue or a separate stopped copy of an existing queue. Back up the entire stopped folder with a tool that preserves hardlinks, and back up external outputs separately. Keep the matching manager for any pending snapshot jobs. Restore the pre-preview copy if you go back to an older manager.
+
 ## Storage and performance
 
 Open **Settings → Scratch storage** to set a retention window and estimate how much space can be cleaned. Cleanup covers inactive jobs’ worker scratch directories. It preserves scene snapshots, logs, previews, and published output. Existing files from older releases are kept.
@@ -136,7 +156,21 @@ Use the dashboard’s pairing link to add LAN workers running the same module. F
 
 Choose **Settings → Check for updates** in the shared dashboard. queuetie checks the latest stable GitHub release and links to the available platform packages. It uses an existing GitHub CLI login when available. Operators can set `QUEUETIE_UPDATE_TOKEN` to a read-only GitHub token with access to the private repository. Without API access, open **GitHub Releases** in a browser signed into GitHub.
 
+In the update dialog, administrators can choose **Drain queue for update**. Let the active job finish and wait for **Queue drained**. Newly submitted jobs stay queued. Stop the manager, make the stopped-queue backup, then replace the app. A manager restart resumes scheduling. Select **Resume queue** to cancel a drain without restarting.
+
 Stop any active manager or worker before replacing its app or launcher files. Queue and worker pairing settings are stored outside the portable packages. Install the extension ZIP from the new package in Blender when the extension changes.
+
+Before upgrading an existing queue, let active jobs finish and back up the stopped queue folder and any renders delivered to external folders. Keep the original backup for rollback and test the upgrade on a separate copy. External output references retain their saved paths when you move the queue directory. To roll back a schema upgrade, open a fresh copy of the pre-upgrade backup with the older manager. See the [backup and restore rehearsal](TESTING.md#rehearse-a-stopped-queue-restore) for the procedure and verified source versions.
+
+### Copy or restore a stopped queue
+
+Run the command below from the source or packaged runtime directory after stopping the manager. Set `QUEUETIE_DATA` to the queue you want to copy and choose a new destination folder under an existing parent directory.
+
+```sh
+QUEUETIE_DATA="/path/to/stopped/queue" python3 queuetie.py --copy-queue-to "/path/to/new/backup"
+```
+
+The copy preserves internal hardlinks and checks SQLite integrity before making the destination available. To restore, run the same command with the backup as the source and a fresh destination, then start the matching manager using that destination. Keep the backup private because it contains pairing state. Back up files delivered outside the queue separately. Their saved paths do not change during restore.
 
 ## Build and verify
 

@@ -39,7 +39,7 @@ for size, label in ((16, b"icp4"), (32, b"icp5"), (128, b"ic07"), (256, b"ic08")
 contents = b"".join(chunks)
 Path(sys.argv[2]).write_bytes(pack(">4sI", b"icns", len(contents) + 8) + contents)
 PYICON
-cp queuetie.py lan.py updates.py thumbnails.py asset_paths.py submit.py dashboard.html "$app/Contents/Resources/"
+cp queuetie.py queue_state.py queue_storage.py lan.py updates.py thumbnails.py asset_paths.py verified_assets.py submit.py dashboard.html "$app/Contents/Resources/"
 mkdir -p "$app/Contents/Resources/render_modules"
 cp render_modules/*.py render_modules/README.md "$app/Contents/Resources/render_modules/"
 version="$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' "$app/Contents/Info.plist")"

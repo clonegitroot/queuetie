@@ -25,6 +25,16 @@ class AssetPathTest(unittest.TestCase):
         self.assertEqual(mapped_path(path, "windows", "macos", self.mappings), "/Volumes/Media/a.png")
         self.assertIsNone(mapped_path(path, "windows", "linux", self.mappings))
 
+    def test_windows_blender_rewrites_posix_asset_separators(self):
+        project = "/Volumes/Studio/Shot 01/scene.blend"
+        for raw in (r"/Volumes\Studio\Shot 01\tile.exr", r"//.\tile.exr"):
+            with self.subTest(raw=raw):
+                path = blender_absolute(raw, project, "macos", loaded_on="windows")
+                self.assertEqual(mapped_path(path, "macos", "windows", self.mappings),
+                                 r"\\server\Studio\Shot 01\tile.exr")
+        raw = r"/Volumes/Studio/Back\slash.exr"
+        self.assertEqual(blender_absolute(raw, project, "macos", loaded_on="macos"), raw)
+
     def test_blender_command_uses_valid_python(self):
         with tempfile.TemporaryDirectory() as folder:
             command = blender_args({"mappings": self.mappings}, Path(folder))

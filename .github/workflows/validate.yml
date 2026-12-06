@@ -17,10 +17,14 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - run: python -m compileall -q queuetie.py lan.py render_modules addon packaging
+      - run: python -m compileall -q queuetie.py queue_state.py queue_storage.py lan.py render_modules addon packaging
       - run: python tests/test_asset_paths.py -v
+      - run: python tests/test_verified_assets.py -v
       - run: python tests/test_render_devices.py -v
+      - run: python tests/test_render_contract.py -v
+      - run: python tests/test_after_effects.py -v
       - run: python tests/test_thumbnails.py -v
+      - run: python tests/test_queue_storage.py -v
       - run: python tests/test_farm.py -v
 
   windows-launchers:
@@ -160,3 +164,8 @@ jobs:
           $process = Start-Process (Join-Path $installed 'Uninstall.exe') -ArgumentList '/S' -Wait -PassThru
           if ($process.ExitCode -ne 0) { exit $process.ExitCode }
           if (Test-Path (Join-Path $installed 'Start-queuetie-manager.cmd')) { throw 'Launcher was not uninstalled' }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-validated-installer
+          path: ${{ runner.temp }}/queuetie-installer/queuetie-setup.exe
+          if-no-files-found: error

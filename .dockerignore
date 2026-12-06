@@ -1,5 +1,7 @@
 **
 !queuetie.py
+!queue_state.py
+!queue_storage.py
 !updates.py
 !thumbnails.py
 !asset_paths.py
