@@ -4,7 +4,8 @@ import tempfile
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from asset_paths import blender_args, blender_absolute, mapped_path, validate_mappings
+from asset_paths import (GEOMETRY_NODES_ESSENTIALS, blender_args, blender_absolute,
+                         installed_geometry_nodes_library, mapped_path, validate_mappings)
 
 
 class AssetPathTest(unittest.TestCase):
@@ -48,6 +49,22 @@ class AssetPathTest(unittest.TestCase):
 
     def test_sibling_is_not_shared(self):
         self.assertIsNone(mapped_path("/Volumes/Studio2/file.png", "macos", "windows", self.mappings))
+
+    def test_stale_geometry_nodes_library_requires_installation_layout_and_matching_version(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder) / "5.2" / "datafiles"
+            library = root / GEOMETRY_NODES_ESSENTIALS
+            library.parent.mkdir(parents=True)
+            installation = "X:/Sync/Blender.app/Contents/Resources/5.2/datafiles/"
+            stale = (installation + GEOMETRY_NODES_ESSENTIALS).replace("/", "\\")
+            self.assertIsNone(installed_geometry_nodes_library(stale, [root]))
+            library.touch()
+            self.assertEqual(installed_geometry_nodes_library(stale, [root]), str(library))
+            self.assertEqual(installed_geometry_nodes_library(installation + GEOMETRY_NODES_ESSENTIALS, [root]),
+                             str(library))
+            self.assertIsNone(installed_geometry_nodes_library(stale.replace("5.2", "5.1"), [root]))
+            self.assertIsNone(installed_geometry_nodes_library("/studio/" + GEOMETRY_NODES_ESSENTIALS, [root]))
+            self.assertIsNone(installed_geometry_nodes_library(installation + "assets/nodes/custom.blend", [root]))
 
 
 if __name__ == "__main__":

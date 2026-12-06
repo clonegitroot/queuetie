@@ -1,5 +1,17 @@
 # Progress
 
+## M6 follow-up — Blender Geometry Nodes essentials links
+
+Shared-path renders now recover stale links to Blender's bundled Geometry Nodes essentials library when the same Blender major and minor version provides that file locally. Available configured paths take precedence. Existing jobs can use the fallback without resubmission or queue migration. The fix is included in the 0.2.10 user-testing build.
+
+On macOS arm64 with Blender 5.2.3, a disposable scene with an unavailable Windows-style installation path reloaded its linked node group. The manager then delivered both PNGs in a single local Metal batch and preserved the submitted scene bytes. All 11 asset-path and verified-assets tests passed. Native Windows and Linux execution of the fallback remain unverified.
+
+## 0.2.9 user-testing preview
+
+Published the [GitHub prerelease](https://github.com/clonegitroot/queuetie/releases/tag/v0.2.9) from commit `33fa4336b0a69e0000ca3b99f3233a2e89464061`. It includes macOS, Windows, Linux, Windows worker, and Blender extension packages. All eight downloaded packages matched the release's SHA-256 manifest. The stable update channel still points to 0.2.8.
+
+All 70 local tests and all five [GitHub Actions jobs](https://github.com/clonegitroot/queuetie/actions/runs/47710654363) passed. The packaged macOS runtime and extension delivered three Blender 5.2.3 test PNGs. Windows CI installed, started and stopped the manager with Blender, and uninstalled it. Linux CI verified Debian package contents and ran the synthetic farm suite. Native Linux rendering and M7 onboarding and upgrade acceptance remain open. Use a disposable queue or a copy of a stopped queue for testing.
+
 ## M7 first render, upgrade drain, and stopped-queue copies
 
 **Status** Open. The update dialog now offers a manager-wide drain for administrators. It lets the active job finish, holds queued jobs, and reports when the manager can be stopped for a backup. It can be canceled and clears on restart. The manager stores no new queue fields, and direct updates and existing job controls retain their entry points.

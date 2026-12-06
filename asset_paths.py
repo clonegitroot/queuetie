@@ -89,11 +89,31 @@ def blender_absolute(raw, original_file, system, *, loaded_on=None):
 
 
 BLENDER_COLLECTIONS = ("images", "movieclips", "sounds", "fonts", "cache_files", "volumes")
+GEOMETRY_NODES_ESSENTIALS = "assets/nodes/geometry_nodes_essentials.blend"
 
 
 def bundled_roots(bpy):
     return list(dict.fromkeys(str(Path(directory) / "datafiles") for kind in ("SYSTEM", "LOCAL")
                               if (directory := bpy.utils.resource_path(kind))))
+
+
+def installed_geometry_nodes_library(raw, roots):
+    # A scene can retain a link from an older Blender installation or another
+    # OS, outside the submitting Blender's current resource roots.
+    path = raw.replace("\\", "/")
+    if not (absolute(raw, "windows") or absolute(path, "linux")):
+        return None
+    installation = re.search(
+        r"/(?:blender\.app/contents/resources|blender(?:[- ][^/]*)?)/"
+        r"(\d+\.\d+)/datafiles/" + re.escape(GEOMETRY_NODES_ESSENTIALS) + r"$",
+        path, re.IGNORECASE,
+    )
+    if installation:
+        for root in map(Path, roots):
+            candidate = root / GEOMETRY_NODES_ESSENTIALS
+            if root.parent.name == installation[1] and candidate.is_file():
+                return str(candidate)
+    return None
 
 
 def external_blocks(bpy):
@@ -194,7 +214,7 @@ def remap_blender(settings):
     source_bundle = [{source: root} for root in settings.get("bundle_roots", [])]
     destination_bundle = bundled_roots(bpy)
 
-    def translate(raw, base):
+    def translate(raw, base, *, library=False):
         original = blender_absolute(raw, base, source, loaded_on=target)
         bundled = match(original, source, source_bundle)
         if bundled:
@@ -204,6 +224,9 @@ def remap_blender(settings):
             destination = next((str(path) for path in candidates if path.exists()), None)
         else:
             destination = mapped_path(original, source, target, mappings)
+        if library and (not destination or not dependency_available(destination)):
+            destination = (installed_geometry_nodes_library(raw, destination_bundle)
+                           or installed_geometry_nodes_library(original, destination_bundle))
         if not destination or not dependency_available(destination):
             missing.append(original)
         return destination
@@ -223,7 +246,7 @@ def remap_blender(settings):
         if getattr(library, "packed_file", None):
             continue
         base = library_names[library.parent.name] if library.parent else origin
-        replacement = translate(library.filepath, base)
+        replacement = translate(library.filepath, base, library=True)
         if replacement and replacement != library.filepath:
             library.filepath = replacement
             if library.parent is None:

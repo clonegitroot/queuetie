@@ -4,7 +4,7 @@ A Blender render manager for a workstation or a private LAN. Submit from Blender
 
 ## Install the full suite
 
-For user testing, download the [0.2.9 prerelease](https://github.com/clonegitroot/queuetie/releases/tag/v0.2.9) and select a fresh queue folder. The table below links to stable 0.2.8. The first-render guide, asset snapshots, and queue backup commands described here are included in the preview.
+For user testing, download the [0.2.10 prerelease](https://github.com/clonegitroot/queuetie/releases/tag/v0.2.10) and select a fresh queue folder. The table below links to stable 0.2.8. The first-render guide, asset snapshots, and queue backup commands described here are included in the preview.
 
 Install Blender 4.5 or later. Each suite includes the desktop entry point,
 a LAN worker, and the same Blender extension. The packaged launchers use

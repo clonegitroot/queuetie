@@ -1,6 +1,6 @@
 schema_version = "1.0.0"
 id = "queuety"
-version = "0.2.9"
+version = "0.2.10"
 name = "queuetie"
 tagline = "Send Blender scenes to queuetie"
 maintainer = "queuetie"
