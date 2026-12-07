@@ -75,6 +75,18 @@ jobs:
           test -x "$stage/root/usr/bin/queuetie-manager"
           test -x "$stage/root/usr/bin/queuetie-worker"
           test -f "$stage/root/usr/share/applications/queuetie-manager.desktop"
+          install_root="$stage/install-root"
+          mkdir -p "$install_root/var/lib/dpkg" "$install_root/home/test/.local/share/queuetie/Queue"
+          touch "$install_root/var/lib/dpkg/status"
+          queue="$install_root/home/test/.local/share/queuetie/Queue"
+          printf 'disposable queue fixture\n' > "$queue/preserved"
+          cp "$queue/preserved" "$stage/expected"
+          sudo dpkg --root="$install_root" --install "$stage/queuetie.deb"
+          dashboard="$install_root/opt/queuetie/Runtime/dashboard.html"
+          printf '\nreplacement check\n' | sudo tee -a "$dashboard" >/dev/null
+          sudo dpkg --root="$install_root" --install "$stage/queuetie.deb"
+          cmp "$dashboard" "$stage/queuetie for Linux/Runtime/dashboard.html"
+          cmp "$queue/preserved" "$stage/expected"
 
   windows-installer:
     runs-on: windows-latest
@@ -161,6 +173,21 @@ jobs:
           $process = Start-Process (Join-Path $installed 'queuetie.exe') -ArgumentList '--startup-check' -Wait -PassThru
           Get-Content (Join-Path $env:LOCALAPPDATA 'queuetie\manager.log')
           if ($process.ExitCode -ne 0) { throw 'Installed Windows app did not start and stop with Blender' }
+          $queueDatabase = Join-Path $env:QUEUETIE_DATA 'queue.sqlite'
+          $before = (Get-FileHash $queueDatabase -Algorithm SHA256).Hash
+          $installedDashboard = Join-Path $installed 'Runtime\dashboard.html'
+          $packagedDashboard = Join-Path $suite 'Runtime\dashboard.html'
+          Add-Content $installedDashboard 'replacement check'
+          $process = Start-Process $installer -ArgumentList '/S' -Wait -PassThru
+          if ($process.ExitCode -ne 0) { throw 'Windows replacement install failed' }
+          if ((Get-FileHash $installedDashboard).Hash -ne (Get-FileHash $packagedDashboard).Hash) {
+            throw 'Windows replacement did not restore the packaged dashboard'
+          }
+          if ((Get-FileHash $queueDatabase -Algorithm SHA256).Hash -ne $before) {
+            throw 'Windows replacement changed the stopped queue database'
+          }
+          $process = Start-Process (Join-Path $installed 'queuetie.exe') -ArgumentList '--startup-check' -Wait -PassThru
+          if ($process.ExitCode -ne 0) { throw 'Reinstalled Windows app did not start and stop with Blender' }
           $process = Start-Process (Join-Path $installed 'Uninstall.exe') -ArgumentList '/S' -Wait -PassThru
           if ($process.ExitCode -ne 0) { exit $process.ExitCode }
           if (Test-Path (Join-Path $installed 'Start-queuetie-manager.cmd')) { throw 'Launcher was not uninstalled' }

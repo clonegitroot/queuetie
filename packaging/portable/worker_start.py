@@ -1,24 +1,92 @@
 """Interactive worker launcher run by Blender's bundled Python."""
+from getpass import getpass
+import json
 import os
 from pathlib import Path
+import socket
 import sys
 from uuid import uuid4
+from urllib.error import HTTPError
+from urllib.request import Request
 
 import bpy
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from lan import DEVICES, default_device, pairing_details, worker_loop
+from lan import DEVICES, default_device, discover_pairing_hosts, open_endpoint, pairing_details, worker_loop
 from runtime_paths import data_directory
+
+
+def pair_nearby(hosts, identity):
+    selection = input("Confirm the manager hostname. Enter its number to become discoverable, or press Enter to go back: ").strip()
+    if not selection.isascii() or not selection.isdecimal() or len(selection) > 2:
+        return ""
+    index = int(selection) - 1
+    if not 0 <= index < len(hosts):
+        return ""
+    endpoint = hosts[index].rstrip("/")
+    identifier = uuid4().hex
+
+    def request(path, **values):
+        body = json.dumps(dict(id=identifier, worker=identity, **values)).encode()
+        with open_endpoint(Request(endpoint + path, data=body, headers={"Content-Type": "application/json"}), timeout=5) as response:
+            return json.load(response)
+
+    hostname = os.environ.get("COMPUTERNAME") or socket.gethostname()
+    name = "".join(char for char in hostname if char.isascii() and (char.isalnum() or char in " ._-"))
+    request("/nearby/request", name=name[:63] or "Worker")
+    print(f"Discoverable for three minutes. Ask your administrator to match request {identifier[-6:]} in Nearby workers.")
+    while code := getpass("Passcode (Enter to go back): ").strip():
+        try:
+            result = request("/nearby/complete", code=code)
+        except HTTPError as exc:
+            with exc:
+                status = exc.code
+            print({403: "Incorrect passcode.", 409: "Ask your administrator to set a passcode first."}
+                  .get(status, "Pairing request ended. Start discovery again."))
+            if status not in (403, 409):
+                break
+        else:
+            return endpoint + "/#" + result["token"]
+    return ""
 
 
 def main():
     directory = data_directory()
+    directory.mkdir(parents=True, exist_ok=True)
+    identity_file = directory / "worker-id"
+    if not identity_file.exists():
+        try:
+            with identity_file.open("x", encoding="utf-8") as file:
+                file.write(uuid4().hex)
+        except FileExistsError:
+            pass
+    identity = identity_file.read_text(encoding="utf-8").strip()
     settings = directory / "pairing.txt"
     previous = settings.read_text(encoding="utf-8").strip() if settings.is_file() else ""
     print("\nqueuetie LAN worker\n")
     while True:
-        prompt = "Press Enter to reconnect, or paste a new pairing link: " if previous else "Paste the pairing link from the manager dashboard: "
-        link = input(prompt).strip() or previous
+        prompt = "Press Enter to reconnect, or paste a new pairing link" if previous else "Paste the pairing link from the manager dashboard"
+        link = input(prompt + " (type ? to find managers): ").strip()
+        if link == "?":
+            try:
+                hosts = discover_pairing_hosts()
+            except OSError:
+                hosts = []
+            for index, host in enumerate(hosts, 1):
+                print(f"{index}. {host}")
+            if not hosts:
+                print("No managers found. You can still paste a pairing link.")
+            else:
+                try:
+                    link = pair_nearby(hosts, identity)
+                except OSError:
+                    print("Could not start nearby pairing. Check the manager and its HTTPS certificate, or paste a pairing link.")
+                    link = ""
+                if link:
+                    address, secret = pairing_details(link)
+                    break
+            continue
+        link = link or previous
         try:
             address, secret = pairing_details(link)
         except ValueError as exc:
@@ -28,16 +96,7 @@ def main():
     device = os.environ.get("QUEUETIE_CYCLES_DEVICE", default_device()).strip().upper()
     if device not in DEVICES:
         raise ValueError(f"Unknown Cycles device: {device}")
-    directory.mkdir(parents=True, exist_ok=True)
     settings.write_text(link, encoding="utf-8")
-    identity_file = directory / "worker-id"
-    if not identity_file.exists():
-        try:
-            with identity_file.open("x", encoding="utf-8") as file:
-                file.write(uuid4().hex)
-        except FileExistsError:
-            pass
-    identity = identity_file.read_text(encoding="utf-8").strip()
     print(f"Waiting for frames from {address}. Press Control-C to stop.", flush=True)
     try:
         worker_loop(address, secret, bpy.app.binary_path, device, ".".join(map(str, bpy.app.version)), identity=identity)

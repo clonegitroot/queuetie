@@ -34,7 +34,7 @@ Submit a scene from Blender, review a few frames, and send the full sequence to 
 
 ## Get started
 
-[**Try the 0.2.10 testing preview**](https://github.com/clonegitroot/queuetie/releases/tag/v0.2.10) for guided Blender onboarding, managed assets, recovery, and queue backup. The downloads below are for stable 0.2.8.
+[**Try the 0.2.11 testing preview**](https://github.com/clonegitroot/queuetie/releases/tag/v0.2.11) for nearby passcode pairing, workstation pause and resume, and producer access. The downloads below are for stable 0.2.8.
 
 The compact desktop dashboard has separate Queue, Workers, and Settings views. Jobs show progress and actions inline. Fixed frame tasks keep each chunk in one Blender process. Workers use their computer names by default and can be renamed. Open a rendered job’s output folder from the queue. Frame thumbnails are generated on demand and use a bounded cache.
 

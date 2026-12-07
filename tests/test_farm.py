@@ -1,16 +1,19 @@
 """Integration checks with a synthetic Blender executable and a disposable queue."""
 from contextlib import closing, contextmanager
 from http.client import HTTPConnection
+import hashlib
 import json
 import os
 from pathlib import Path
 import secrets
 import shutil
 import signal
+import socket
 import sqlite3
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from unittest.mock import patch
@@ -140,6 +143,38 @@ path.write_bytes(image)
 
 
 class ListenerTest(unittest.TestCase):
+    def test_nearby_passcode_is_single_use_and_bound_to_the_worker(self):
+        from queuetie import Pairing
+
+        pairing = Pairing("127.0.0.1", 0, "test-secret")
+        register, complete = "/nearby/request", "/nearby/complete"
+        worker = "1" * 32
+        invite = {"id": "2" * 32, "name": "Fixture worker", "worker": worker}
+        approval = {"id": invite["id"], "code": "12345678"}
+        valid = {**approval, "worker": worker}
+        with closing(sqlite3.connect(":memory:")) as db, patch("queuetie.database", return_value=db):
+            db.row_factory = sqlite3.Row
+            db.execute("CREATE TABLE worker_tokens (hash TEXT, worker_id TEXT, expires REAL, revoked INTEGER)")
+            self.assertEqual(pairing.nearby_request(register, invite)[0], 201)
+            self.assertEqual(pairing.nearby_request(complete, valid)[0], 409)
+            pairing.approve_nearby(approval)
+            self.assertEqual(pairing.nearby_request(complete, {**valid, "worker": "3" * 32})[0], 404)
+            status, response = pairing.nearby_request(complete, valid)
+            self.assertEqual(status, 200)
+            self.assertEqual(pairing.nearby_request(complete, valid)[0], 404)
+            self.assertTrue(pairing.authorize_worker(response["token"], worker))
+            self.assertFalse(pairing.authorize_worker(response["token"], "3" * 32))
+            self.assertEqual(pairing.nearby_request(register, invite)[0], 201)
+            pairing.approve_nearby(approval)
+            wrong = {**valid, "code": "11111111"}
+            self.assertEqual([pairing.nearby_request(complete, wrong)[0] for _ in range(5)],
+                             [403, 403, 403, 403, 404])
+            self.assertEqual(pairing.nearby_request(complete, valid)[0], 404)
+            with patch("queuetie.monotonic", return_value=100):
+                self.assertEqual(pairing.nearby_request(register, invite)[0], 201)
+            with patch("queuetie.monotonic", return_value=281):
+                self.assertEqual(pairing.nearby_request(complete, valid)[0], 404)
+
     def test_numeric_listener_binds_without_reverse_dns(self):
         from lan import RenderHTTPServer, WorkerHandler
 
@@ -147,6 +182,28 @@ class ListenerTest(unittest.TestCase):
             with RenderHTTPServer(("127.0.0.1", 0), WorkerHandler) as listener:
                 self.assertEqual(listener.server_name, "127.0.0.1")
                 self.assertGreater(listener.server_port, 0)
+
+    def test_discovery_returns_only_the_public_https_endpoint(self):
+        from lan import DISCOVERY_PREFIX, answer_discovery, discover_pairing_hosts
+
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as listener:
+            listener.bind(("127.0.0.1", 0))
+            address, port = listener.getsockname()
+            endpoint = "https://manager.test:8766/"
+            shutdown = threading.Event()
+            responder = threading.Thread(target=answer_discovery, args=(listener, endpoint, shutdown))
+            responder.start()
+            try:
+                with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
+                    probe.settimeout(.3)
+                    probe.sendto(DISCOVERY_PREFIX + b"invalid", (address, port))
+                    with self.assertRaises(socket.timeout):
+                        probe.recvfrom(512)
+                self.assertEqual(discover_pairing_hosts(address, port), [endpoint])
+            finally:
+                shutdown.set()
+                responder.join(timeout=2)
+            self.assertFalse(responder.is_alive())
 
 
 class FarmTest(unittest.TestCase):
@@ -1049,6 +1106,99 @@ class FarmTest(unittest.TestCase):
         self.assertEqual(revoked.exception.code, 403)
         revoked.exception.close()
 
+    def test_strict_pairing_expiry_restart_and_repair(self):
+        self.stop_process(self.manager)
+        self.environment["QUEUETIE_STRICT_PAIRING"] = "1"
+        self.manager = self.start_manager()
+
+        def claim(token, identity, status):
+            headers = {"Authorization": "Bearer " + token, "X-Queuetie-Worker": identity}
+            request = Request(self.worker_url + "/claim", headers=headers)
+            if status == 204:
+                with urlopen(request, timeout=5) as response:
+                    self.assertEqual(response.status, status)
+            else:
+                with self.assertRaises(HTTPError) as rejected:
+                    urlopen(request, timeout=5)
+                self.assertEqual(rejected.exception.code, status)
+                rejected.exception.close()
+
+        def expire(token):
+            with closing(sqlite3.connect(self.root / "queue" / "queue.sqlite")) as db, db:
+                result = db.execute("UPDATE worker_tokens SET expires = 0 WHERE hash = ?",
+                                    (hashlib.sha256(token.encode()).hexdigest(),))
+                self.assertEqual(result.rowcount, 1)
+
+        def invite():
+            return self.request("/pair-worker", "pair")["link"].split("/#", 1)[1]
+
+        expired = self.key
+        expire(expired)
+        claim(expired, "test-worker", 403)
+        paired = invite()
+        claim(paired, "test-worker", 204)
+        expire(paired)
+        claim(paired, "test-worker", 204)
+        claim(paired, "other-worker", 403)
+
+        self.stop_process(self.manager)
+        self.manager = self.start_manager()
+        claim(paired, "test-worker", 204)
+        self.assertEqual(self.request("/revoke-worker", "worker", id="test-worker")["revoked"], 1)
+        claim(paired, "test-worker", 403)
+        replacement = invite()
+        claim(replacement, "test-worker", 204)
+        claim(paired, "test-worker", 403)
+
+    def test_gateway_producer_prioritizes_without_controlling_jobs_or_workers(self):
+        self.stop_process(self.manager)
+        self.environment["QUEUETIE_GATEWAY_KEY"] = "disposable-gateway-key-32-characters"
+        self.gateway_headers = {"X-Queuetie-Gateway": self.environment["QUEUETIE_GATEWAY_KEY"],
+                                "X-Queuetie-User": "test-admin", "X-Queuetie-Role": "admin"}
+        self.manager = self.start_manager()
+        self.request("/update-drain", "update-drain", action="drain")
+        self.process("lan.py", self.worker_url, "--blender", self.blender,
+                     extra_env={"QUEUETIE_WORKER_KEY": self.key})
+        worker = self.until(lambda: [entry for entry in self.request("/workers")["workers"] if entry["online"]])[0]["id"]
+        self.gateway_headers.update({"X-Queuetie-Role": "artist", "X-Queuetie-User": "test-artist"})
+        first = self.submit("Earlier job", end=2)
+        urgent = self.submit("Urgent delivery", end=4)
+        for job in (first, urgent):
+            self.request("/queue-action", "queue", id=job, action="assign", value=worker)
+        self.gateway_headers.update({"X-Queuetie-Role": "producer", "X-Queuetie-User": "test-producer"})
+        self.assertEqual(self.request("/workers")["role"], "producer")
+        self.assertTrue(self.request("/queue-action", "queue", id=urgent, action="priority", value=1)["ok"])
+        for route, command, values in (
+            ("/queue-action", "queue", {"id": urgent, "action": "pause"}),
+            ("/delete-job", "delete", {"id": urgent}),
+            ("/jobs", "submit", {"name": "Denied", "start": 1, "end": 1}),
+            ("/update-drain", "update-drain", {"action": "resume"}),
+            ("/pair-worker", "pair", {}),
+        ):
+            with self.subTest(route=route), self.assertRaises(HTTPError) as denied:
+                self.request(route, command, **values)
+            self.assertEqual(denied.exception.code, 403)
+            denied.exception.close()
+        self.assertEqual(self.job(urgent)["priority"], 1)
+        self.assertEqual(self.job(urgent)["state"], "Queued")
+        self.assertTrue(any(event["actor"] == "test-producer" and event["route"] == "/queue-action priority"
+                            for event in self.request("/activity", id=urgent)))
+        self.gateway_headers.update({"X-Queuetie-Role": "admin", "X-Queuetie-User": "test-admin"})
+        self.request("/worker-settings", "worker", id=worker, pool="", drain=1)
+        self.request("/update-drain", "update-drain", action="resume")
+        self.until(lambda: self.job(urgent)["error"] == "Waiting for a compatible render worker.")
+        self.assertEqual(self.job(first)["state"], "Queued")
+        self.request("/worker-settings", "worker", id=worker, pool="", drain=0)
+        self.until(lambda: self.job(urgent)["state"] == "Rendering")
+        self.assertEqual(self.job(first)["state"], "Queued")
+        self.until(lambda: self.job(first)["state"] == "Complete")
+        reference = self.fixture_png()
+        for job, count in ((urgent, 4), (first, 2)):
+            folder = self.root / "queue" / job
+            self.assertIn("rendered by LAN worker", (folder / "render.log").read_text())
+            self.assertEqual([frame.read_bytes() for frame in sorted(folder.glob("frame_*.png"))],
+                             [reference] * count)
+
     def test_asset_folder_browser_lists_readable_local_directories(self):
         mount = self.root / "Studio"
         (mount / "Assets").mkdir(parents=True)
@@ -1077,21 +1227,37 @@ class FarmTest(unittest.TestCase):
         workers = self.until(lambda: [entry for entry in self.request("/workers")["workers"] if entry["online"]])
         self.assertTrue(workers[0]["batched"])
         self.assertTrue(self.request("/workstation?action=pause", "workstation")["paused"])
-        submission = Request(workstation + "/jobs?name=Workstation&start=0&end=1",
+        submission = Request(workstation + "/jobs?name=Workstation&start=1&end=1",
                              data=b"disposable test scene", headers={"Content-Type": "application/octet-stream"})
         with urlopen(submission, timeout=5) as response:
             job = json.load(response)["id"]
+        self.until(lambda: any(worker["frame"] == 1 for worker in self.request("/workers")["workers"]))
+        self.assertTrue(configure("pause")["shared_queue"])
         self.until(lambda: self.job(job)["state"] == "Complete")
         log = (self.root / "queue" / job / "render.log").read_text()
         self.assertIn("rendered by LAN worker", log)
+        frame = self.root / "queue" / job / "frame_0001.png"
+        original = frame.read_bytes(), frame.stat().st_mtime_ns
         with urlopen(workstation + "/jobs", timeout=5) as response:
             self.assertEqual([entry["id"] for entry in json.load(response)], [job])
-        self.assertTrue(configure("pause")["shared_queue"])
+        self.until(lambda: any(worker["online"] and worker["paused"]
+                               for worker in self.request("/workers")["workers"]))
+        self.assertTrue(configure("pause")["online"])
         queued = self.submit("Waiting for resume", end=1)
-        time.sleep(2)
+        self.until(lambda: self.job(queued)["error"] == "Waiting for a compatible render worker.")
+        self.assertEqual(self.job(queued)["state"], "Queued")
         self.assertFalse(self.job(queued)["frames"])
         self.assertFalse(configure("resume")["paused"])
         self.until(lambda: self.job(queued)["state"] == "Complete")
+        self.assertEqual((frame.read_bytes(), frame.stat().st_mtime_ns), original)
+        worker = workers[0]["id"]
+        self.request("/worker-settings", "worker", id=worker, pool="", drain=1)
+        held = self.submit("Waiting for administrator", end=1)
+        self.until(lambda: self.job(held)["error"] == "Waiting for a compatible render worker.")
+        self.assertTrue(any(entry["online"] and entry["draining"]
+                            for entry in self.request("/workers")["workers"] if entry["id"] == worker))
+        self.request("/worker-settings", "worker", id=worker, pool="", drain=0)
+        self.until(lambda: self.job(held)["state"] == "Complete")
         self.request("/team/stop", "team")
         with self.assertRaises(HTTPError) as disconnected:
             urlopen(workstation + "/workers", timeout=5)
@@ -1126,6 +1292,7 @@ class FarmTest(unittest.TestCase):
 
         viewer, viewer_cookie = join("viewer")
         artist, artist_cookie = join("artist")
+        producer, producer_cookie = join("producer")
         job = self.submit("Team test", end=30)
         self.assertIn(job, {entry["id"] for entry in remote(viewer, viewer_cookie, "/jobs")})
         self.assertEqual(remote(artist, artist_cookie, "/workers")["role"], "artist")
@@ -1136,6 +1303,9 @@ class FarmTest(unittest.TestCase):
         denied.exception.close()
         self.assertTrue(remote(artist, artist_cookie, route, "queue")["ok"])
         self.assertEqual(self.job(job)["priority"], 1)
+        self.assertEqual(remote(producer, producer_cookie, "/workers")["role"], "producer")
+        self.assertTrue(remote(producer, producer_cookie, route.replace("value=1", "value=-1"), "queue")["ok"])
+        self.assertEqual(self.job(job)["priority"], -1)
         self.request("/team/stop", "team")
 
     def test_manager_restart_and_scratch_retention(self):

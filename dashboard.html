@@ -108,6 +108,7 @@ dialog::backdrop{background:#000c}dialog img{max-width:100%;max-height:76vh;disp
 </ol>
 <details><summary>Render with another computer</summary>
 <p>Use <strong>Pair worker</strong> in Workers or ask your farm administrator for a link. On the other computer, open the queuetie worker launcher, paste the link, and wait for the worker to show as online before submitting. Use the same Blender version on both computers.</p>
+<p>To confirm the other computer renders the test, choose <strong>Workers → This workstation → Pause local rendering</strong> on the manager before submitting. Check the completed job’s <strong>Activity and attempts</strong> for the worker, then resume local rendering.</p>
 <div class="actions"><button type="button" id="first-render-workers">Open Workers</button></div>
 </details>
 </section>
@@ -115,6 +116,15 @@ dialog::backdrop{background:#000c}dialog img{max-width:100%;max-height:76vh;disp
 <section id="panel-workers" aria-label="Workers" hidden><div class="section-bar"><h1>Workers</h1>
 <div class="pair"><button class="primary" type="button" id="pair-worker">Pair worker</button></div></div>
 <p id="pair-status" role="status" hidden></p><input id="pair-link" aria-label="Worker pairing link" readonly hidden>
+<details class="settings-card" id="nearby-pairing" hidden><summary>Nearby workers</summary>
+<p>On the worker, type <strong>?</strong> in the launcher and choose this manager.</p>
+<form id="nearby-approve" hidden>
+<label>Worker <select name="worker" required></select></label>
+<label>One-time passcode <input name="code" inputmode="numeric" pattern="[0-9]{8}" maxlength="8" autocomplete="off" required></label>
+<button type="submit">Set passcode</button>
+</form>
+<p id="nearby-status" role="status"></p>
+</details>
 <details class="settings-card" id="workstation-settings" hidden><summary>This workstation</summary>
 <p id="workstation-state" role="status"></p>
 <div class="actions"><button type="button" id="workstation-pause">Pause local rendering</button></div>
@@ -135,7 +145,7 @@ dialog::backdrop{background:#000c}dialog img{max-width:100%;max-height:76vh;disp
 <p>Invite teammates on your trusted local network. Keep this manager open while they work.</p>
 <form id="team-invite">
 <label>Name <input name="name" required maxlength="80" autocomplete="off"></label>
-<label>Access <select name="role"><option value="viewer">View queue</option><option value="artist">Manage jobs</option><option value="admin">Manage jobs and workers</option></select></label>
+<label>Access <select name="role"><option value="viewer">View queue</option><option value="producer">View and prioritize jobs</option><option value="artist">Manage jobs</option><option value="admin">Manage jobs and workers</option></select></label>
 <label><input name="render" type="checkbox" value="yes" checked> Allow workstation rendering</label>
 <button type="submit">Create invite</button>
 </form>
@@ -163,6 +173,59 @@ const workersList = document.querySelector('#workers');
 const pairButton = document.querySelector('#pair-worker');
 const pairStatus = document.querySelector('#pair-status');
 const pairLink = document.querySelector('#pair-link');
+const nearbyPanel = document.querySelector('#nearby-pairing');
+const nearbyForm = document.querySelector('#nearby-approve');
+const nearbyStatus = document.querySelector('#nearby-status');
+let nearbySnapshot = '';
+function suggestNearbyCode() {
+  const number = crypto.getRandomValues(new Uint32Array(1))[0] % 100000000;
+  nearbyForm.elements.code.value = String(number).padStart(8, '0');
+}
+nearbyForm.elements.worker.onchange = () => {
+  suggestNearbyCode();
+  nearbyStatus.textContent = '';
+};
+function showNearby(workers) {
+  nearbyPanel.hidden = !Array.isArray(workers);
+  if (nearbyPanel.hidden) return;
+  const snapshot = JSON.stringify(workers);
+  if (snapshot === nearbySnapshot) return;
+  nearbySnapshot = snapshot;
+  const select = nearbyForm.elements.worker;
+  const selected = select.value;
+  select.replaceChildren(...workers.map(worker => new Option(
+    worker.name + ' · ' + worker.id.slice(-6) + (worker.ready ? ' · Passcode set' : ''), worker.id)));
+  const keptSelection = workers.some(worker => worker.id === selected);
+  if (keptSelection) select.value = selected;
+  nearbyForm.hidden = !workers.length;
+  if (!workers.length) {
+    nearbyForm.elements.code.value = '';
+    nearbyStatus.textContent = 'No workers waiting to pair.';
+  } else if (!keptSelection) {
+    suggestNearbyCode();
+    nearbyStatus.textContent = '';
+  }
+}
+nearbyForm.onsubmit = async event => {
+  event.preventDefault();
+  const id = nearbyForm.elements.worker.value;
+  const code = nearbyForm.elements.code;
+  const button = event.submitter;
+  button.disabled = true;
+  try {
+    const response = await fetch('/nearby/approve', {
+      method:'POST', headers:{'X-Queuetie-Action':'pair','Content-Type':'application/json'},
+      body:JSON.stringify({id, code:code.value}), cache:'no-store'
+    });
+    const result = await response.json();
+    if (!response.ok) throw Error(result.error || 'Could not set the passcode.');
+    nearbyStatus.textContent = 'Passcode set. Enter it on the worker.';
+  } catch (error) {
+    nearbyStatus.textContent = error.message;
+  } finally {
+    button.disabled = false;
+  }
+};
 const firstRender = document.querySelector('#first-render');
 document.querySelector('#first-render-workers').onclick = () => {
   selectPanel('workers');
@@ -259,9 +322,9 @@ const workstationError = document.querySelector('#workstation-error');
 
 function showWorkstation(state) {
   workstationConnect.hidden = state.helping;
-  workstationPause.hidden = state.helping;
   workstationLeave.hidden = !state.helping;
-  workstationPause.textContent = state.paused ? 'Resume local rendering' : 'Pause local rendering';
+  const rendering = state.helping ? 'workstation rendering' : 'local rendering';
+  workstationPause.textContent = (state.paused ? 'Resume ' : 'Pause ') + rendering;
   workstationPause.dataset.action = state.paused ? 'resume' : 'pause';
   document.querySelector('#workstation-state').textContent = state.paused
     ? 'Rendering paused. Current work can finish.'
@@ -329,19 +392,23 @@ document.querySelector('#team-stop').onclick = async () => {
 };
 pairButton.onclick = async () => {
   pairButton.disabled = true;
+  pairLink.hidden = true;
+  pairLink.value = '';
   pairStatus.hidden = false;
   pairStatus.textContent = 'Preparing pairing link…';
   try {
     const {link} = await request('/pair-worker', 'pair');
+    const instructions = strictPairing
+      ? ' Paste it into one worker launcher. An unused link expires in 10 minutes.'
+      : ' Paste it into the worker launcher.';
     try {
       await navigator.clipboard.writeText(link);
-      pairLink.hidden = true;
-      pairStatus.textContent = 'Link copied. Paste it into the worker launcher.';
+      pairStatus.textContent = 'Link copied.' + instructions;
     } catch {
       pairLink.value = link;
       pairLink.hidden = false;
       pairLink.select();
-      pairStatus.textContent = 'Copy this link and paste it into the worker launcher.';
+      pairStatus.textContent = 'Copy this link.' + instructions;
     }
   } catch (error) {
     pairStatus.textContent = error.message;
@@ -743,6 +810,9 @@ function jobProgress(job) {
   return panel;
 }
 
+function canManageJobs() {
+  return role === 'artist' || role === 'admin';
+}
 function jobCard(job) {
   const card = element('article', '', 'job-card');
   card.dataset.job = job.id;
@@ -765,7 +835,7 @@ function jobCard(job) {
   progress.max = job.total;
   progress.value = job.frames.length;
   progress.setAttribute('aria-label', 'Frames rendered');
-  if (role !== 'viewer' && job.state === 'Queued') {
+  if (canManageJobs() && job.state === 'Queued') {
     heading.draggable = true;
     heading.title = 'Drag to reorder queued jobs of the same priority';
     heading.ondragstart = event => event.dataTransfer.setData('text/plain', job.id);
@@ -824,7 +894,7 @@ function jobCard(job) {
   secondary.append(jobProgress(job), advanced);
   const toolbar = element('div', '', 'job-toolbar');
   toolbar.append(actions, secondary);
-  if (job.frames.length && job.output_folder && canOpenFolder && role !== 'viewer') {
+  if (job.frames.length && job.output_folder && canOpenFolder && canManageJobs()) {
     actions.append(actionButton('Open output folder', status, () => request('/open-output','folder',{id:job.id})));
   }
   if (!showPreviews && job.frames.length) {
@@ -842,12 +912,27 @@ function jobCard(job) {
     log.target = '_blank';
     advanced.append(log);
   }
-  if (role === 'viewer') {
+  const change = (action, value) => request('/queue-action', 'queue', {id: job.id, action, value: value ?? ''});
+  if (role !== 'viewer' && activeStates.includes(job.state)) {
+    const select = element('select');
+    select.setAttribute('aria-label', 'Queue priority');
+    for (const [value, label] of [[1,'High priority'], [0,'Normal priority'], [-1,'Low priority']]) {
+      const option = element('option', label);
+      option.value = value;
+      select.append(option);
+    }
+    select.value = job.priority;
+    select.onchange = async () => {
+      try { await change('priority', select.value); select.blur(); await refreshJobs(true); }
+      catch (error) { select.value = job.priority; status.textContent = error.message; }
+    };
+    advanced.append(select);
+  }
+  if (!canManageJobs()) {
     secondary.append(jobActivity(job));
     card.append(toolbar, status);
     return card;
   }
-  const change = (action, value) => request('/queue-action', 'queue', {id: job.id, action, value: value ?? ''});
   if (['Queued', 'Rendering'].includes(job.state)) actions.append(actionButton('Pause', status, () => change('pause')));
   if (job.state === 'Paused') actions.append(actionButton('Resume', status, () => change('resume'), 'primary'));
   if (['Queued', 'Rendering', 'Paused', 'Failed'].includes(job.state)) {
@@ -855,7 +940,8 @@ function jobCard(job) {
     assign.setAttribute('aria-label', 'Assign worker');
     const options = [['','Auto assign'], ['local','Manager only'],
       ...[...new Set(workerOptions.map(worker => worker.pool).filter(Boolean))].map(pool => ['pool:' + pool, 'Pool · ' + pool]),
-      ...workerOptions.map(worker => [worker.id, worker.name + (worker.online ? worker.draining ? ' · draining' : '' : ' · offline')])];
+      ...workerOptions.map(worker => [worker.id, worker.name + (!worker.online ? ' · offline'
+        : worker.draining ? ' · draining' : worker.paused ? ' · paused' : '')])];
     if (job.worker_target && !options.some(([value]) => value === job.worker_target)) {
       options.push([job.worker_target, 'Previously assigned worker']);
     }
@@ -883,19 +969,6 @@ function jobCard(job) {
   if (job.state === 'Complete') actions.append(actionButton('Accept render', status, () => change('accept')));
   if (job.state === 'Failed') actions.append(actionButton('Retry remaining frames', status, () => change('resume'), 'primary'));
   if (activeStates.includes(job.state)) {
-    const select = element('select');
-    select.setAttribute('aria-label', 'Queue priority');
-    for (const [value, label] of [[1,'High priority'], [0,'Normal priority'], [-1,'Low priority']]) {
-      const option = element('option', label);
-      option.value = value;
-      select.append(option);
-    }
-    select.value = job.priority;
-    select.onchange = async () => {
-      try { await change('priority', select.value); select.blur(); await refreshJobs(true); }
-      catch (error) { select.value = job.priority; status.textContent = error.message; }
-    };
-    advanced.append(select);
     for (const [label, target] of [['Mark finished','Finished'], ['Abort','Aborted']]) {
       const stop = () => request('/stop', 'stop', {id: job.id, state: target});
       advanced.append(actionButton(label, status, stop, target === 'Aborted' ? 'danger' : ''));
@@ -982,7 +1055,7 @@ function renderJobs(force = false) {
   const matches = (filter === 'active' ? active : filter === 'history' ? history : [...active, ...history])
     .filter(job => job.name.toLowerCase().includes(search));
   const visible = matches.slice(0, visibleLimit);
-  firstRender.hidden = jobs.length > 0 || rendererID !== 'blender' || role === 'viewer';
+  firstRender.hidden = jobs.length > 0 || rendererID !== 'blender' || !canManageJobs();
   const scroll = new Map([...queue.querySelectorAll('.frames')].map(strip => [strip.dataset.job, strip.scrollLeft]));
   const opened = new Map([...queue.querySelectorAll('article')].map(card => [card.dataset.job,
     [...card.querySelectorAll('details')].filter(item => item.open).map(item => item.querySelector('summary').textContent)]));
@@ -998,7 +1071,7 @@ function renderJobs(force = false) {
     queue.replaceChildren(board);
   } else {
     const emptyMessage = jobs.length ? 'No jobs in this view.'
-      : rendererID && rendererID !== 'blender' && role !== 'viewer' ? 'Submit a project with submit.py.'
+      : rendererID && rendererID !== 'blender' && canManageJobs() ? 'Submit a project with submit.py.'
       : 'No jobs yet.';
     queue.replaceChildren(...(visible.length ? visible.map(jobCard)
       : firstRender.hidden && rendererID ? [element('p', emptyMessage, 'empty')] : []));
@@ -1034,7 +1107,10 @@ function showWorkers(status) {
     item.append(element('span', worker.name, 'worker-name'));
     const version = worker.version ? (status.renderer_name || 'Blender') + ' ' + worker.version : 'Renderer version unknown';
     const compatible = !worker.version || !status.manager_version || worker.version === status.manager_version;
-    const state = !worker.online ? 'Offline' : worker.draining ? 'Draining' : !compatible ? 'Version mismatch' : worker.frame == null ? 'Idle' : 'Frame ' + worker.frame;
+    const state = !worker.online ? 'Offline'
+      : worker.draining ? (worker.frame == null ? 'Drained by administrator' : 'Draining after current task')
+      : worker.paused ? 'Paused by workstation'
+      : !compatible ? 'Version mismatch' : worker.frame == null ? 'Idle' : 'Frame ' + worker.frame;
     item.append(element('small', [state, worker.device, version, worker.pool].filter(Boolean).join(' · ')));
     const actions = element('div', '', 'actions');
     const status = element('small');
@@ -1086,13 +1162,14 @@ async function poll() {
     role = status.role || 'admin';
     rendererID = status.renderer_id || 'blender';
     strictPairing = status.strict_pairing;
+    showNearby(status.nearby_workers);
     canOpenFolder = !!status.can_open_folder;
     pairButton.hidden = role !== 'admin';
     teamSettings.hidden = !status.can_invite_team;
     scratch.hidden = role !== 'admin';
     sharedFolders.hidden = role !== 'admin';
     document.querySelector('#default-batch').closest('details').hidden = role !== 'admin';
-    workerOptions = (status.workers || []).map(({id, name, online, pool, draining}) => ({id, name, online, pool, draining}));
+    workerOptions = (status.workers || []).map(({id, name, online, pool, draining, paused}) => ({id, name, online, pool, draining, paused}));
     showWorkers(status);
     if (activePanel === 'queue') await refreshJobs();
   } catch (error) {

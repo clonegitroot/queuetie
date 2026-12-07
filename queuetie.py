@@ -30,7 +30,7 @@ from urllib.request import Request
 from urllib.parse import parse_qs, quote, urlsplit
 from uuid import uuid4
 
-from lan import (LEASE_SECONDS, Broker, RenderHTTPServer, open_endpoint, pairing_details,
+from lan import (DISCOVERY_PORT, LEASE_SECONDS, Broker, RenderHTTPServer, answer_discovery, open_endpoint, pairing_details, pairing_payload,
                  serve_workers, supports_execution, worker_loop)
 import verified_assets
 from asset_paths import PLATFORMS, absolute, dependency_key, mapped_path, platform_name, validate_mappings
@@ -574,7 +574,7 @@ def compatible_workers(broker, version, output_format, target="", batched=False,
 
 
 def matching_workers(workers, version, output_format, target, batched, shared_assets=False, verified=False):
-    return [worker for worker in workers if worker["online"] and not worker["draining"]
+    return [worker for worker in workers if worker["online"] and not worker["draining"] and not worker.get("paused")
             and (not target or target in (worker["id"], f"pool:{worker['pool']}"))
             and supports_execution(worker, version, output_format, batched, shared_assets, verified)]
 
@@ -921,6 +921,61 @@ class Pairing:
         self.draining = False
         self.listener = None
         self.lock = threading.Lock()
+        self.discovery_stop = threading.Event()
+        self.discovery_thread = None
+        self.nearby_enabled = bool(self.strict and self.tls and os.environ.get("QUEUETIE_DISCOVERY") == "1")
+        self.nearby = {}
+
+    def nearby_workers(self):
+        self.nearby = {key: entry for key, entry in self.nearby.items() if entry["expires"] > monotonic()}
+        return [{"id": key, "name": entry["name"], "ready": bool(entry["code"])}
+                for key, entry in self.nearby.items()]
+
+    def nearby_request(self, path, data):
+        identifier = data.get("id")
+        if not isinstance(identifier, str) or not re.fullmatch(r"[a-f0-9]{32}", identifier):
+            return 400, {"error": "Invalid nearby pairing request"}
+        with self.lock:
+            self.nearby_workers()
+            if path == "/nearby/request":
+                name, worker = data.get("name"), data.get("worker")
+                if (not isinstance(name, str) or not re.fullmatch(r"[A-Za-z0-9 ._-]{1,63}", name)
+                        or not isinstance(worker, str) or not re.fullmatch(r"[a-f0-9]{32}", worker)):
+                    return 400, {"error": "Invalid worker name or identity"}
+                if identifier in self.nearby or len(self.nearby) >= 32:
+                    return 409, {"error": "Too many pending requests. Try again shortly."}
+                self.nearby[identifier] = dict(name=name, worker=worker, expires=monotonic() + 180,
+                                               code=None, attempts=0)
+                return 201, {"ok": True}
+            entry = self.nearby.get(identifier)
+            if not entry or data.get("worker") != entry["worker"]:
+                return 404, {"error": "Pairing request expired. Start again."}
+            if not entry["code"]:
+                return 409, {"error": "Ask your administrator to set a passcode first."}
+            code = data.get("code")
+            if not isinstance(code, str) or not hmac.compare_digest(
+                    entry["code"], hashlib.sha256(code.encode()).digest()):
+                entry["attempts"] += 1
+                if entry["attempts"] >= 5:
+                    del self.nearby[identifier]
+                    return 404, {"error": "Too many attempts. Start again."}
+                return 403, {"error": "Incorrect passcode. Try again."}
+            token = secrets.token_urlsafe(32)
+            with database() as db:
+                db.execute("INSERT INTO worker_tokens VALUES (?, ?, ?, 0)",
+                           (hashlib.sha256(token.encode()).hexdigest(), entry["worker"], time()))
+            del self.nearby[identifier]
+            return 200, {"token": token}
+
+    def approve_nearby(self, data):
+        identifier, code = data.get("id"), data.get("code")
+        if not isinstance(identifier, str) or not isinstance(code, str) or not re.fullmatch(r"[0-9]{8}", code):
+            raise ValueError("Set an eight-digit passcode.")
+        with self.lock:
+            self.nearby_workers()
+            if identifier not in self.nearby:
+                raise ValueError("Pairing request expired. Ask the worker to try again.")
+            self.nearby[identifier]["code"] = hashlib.sha256(code.encode()).digest()
 
     @staticmethod
     def update_lease(task, worker, action, frame):
@@ -961,7 +1016,8 @@ class Pairing:
                         with os.fdopen(os.open(self.key_file, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as key:
                             key.write(secret)
                 authorize = self.authorize_worker if self.strict else None
-                self.listener = serve_workers(address, self.port, secret, self.broker, authorize, self.tls)
+                self.listener = serve_workers(address, self.port, secret, self.broker, authorize, self.tls,
+                                              self.nearby_request if self.nearby_enabled else None)
                 self.address, self.secret = address, secret
             if self.advertised_host:
                 address = self.advertised_host
@@ -970,7 +1026,19 @@ class Pairing:
             else:
                 address = self.address
             prefix = "https" if self.tls else "http"
-            return f"{prefix}://{address}:{self.listener.server_port}/"
+            endpoint = f"{prefix}://{address}:{self.listener.server_port}/"
+            if self.discovery_thread is None and self.nearby_enabled:
+                probe = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+                try:
+                    probe.bind(("127.0.0.1" if self.address == "127.0.0.1" else "0.0.0.0", DISCOVERY_PORT))
+                except OSError as exc:
+                    probe.close()
+                    print(f"Worker discovery unavailable: {exc}", flush=True)
+                else:
+                    self.discovery_thread = threading.Thread(target=answer_discovery,
+                        args=(probe, endpoint, self.discovery_stop), daemon=True)
+                    self.discovery_thread.start()
+            return endpoint
 
     def link(self):
         endpoint = self.enable()
@@ -1225,7 +1293,7 @@ class Handler(BaseHTTPRequestHandler):
         actor, role = self.headers.get("X-Queuetie-User", ""), self.headers.get("X-Queuetie-Role", "")
         if not hmac.compare_digest(supplied.encode(), secret.encode()) or not actor or len(actor) > 160:
             return None
-        if role not in ("viewer", "artist", "admin"):
+        if role not in ("viewer", "producer", "artist", "admin"):
             return None
         return actor, role
 
@@ -1364,11 +1432,16 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/workers":
             pairing = self.server.pairing
             workers = pairing.broker.snapshot()
+            nearby = None
+            if pairing.nearby_enabled and self.user()[1] == "admin":
+                with pairing.lock:
+                    nearby = pairing.nearby_workers()
             self.respond(200, {"lan_enabled": pairing.listener is not None,
                                "lan_online": any(worker["online"] for worker in workers),
                                "workers": workers, "manager_version": self.server.blender_version,
                                "renderer_name": renderer.DISPLAY_NAME, "renderer_id": renderer.MODULE_ID,
                                "strict_pairing": pairing.strict, "role": self.user()[1],
+                               "nearby_workers": nearby,
                                "manager_name": os.environ.get("COMPUTERNAME") or socket.gethostname(),
                                "can_open_folder": bool(desktop_opener()) and not self.server.gateway_key and not self.team_client(),
                                "can_invite_team": not self.server.gateway_key and not self.team_client()})
@@ -1436,6 +1509,12 @@ class Handler(BaseHTTPRequestHandler):
         if not self.valid_host() or not user or user[1] == "viewer":
             self.respond(403, {"error": "This action requires an authorized artist or administrator"})
             return
+        if user[1] == "producer":
+            params = parse_qs(url.query)
+            if not (url.path == "/queue-action" and self.headers.get("X-Queuetie-Action") == "queue"
+                    and params.get("action") == ["priority"]):
+                self.respond(403, {"error": "Producers can only change queue priority"})
+                return
         if url.path == "/desktop-stop" and not self.team_client() and not self.server.gateway_key:
             key = os.environ.get("QUEUETIE_DESKTOP_STOP_KEY", "")
             supplied = self.headers.get("X-Queuetie-Desktop-Key", "")
@@ -1496,7 +1575,7 @@ class Handler(BaseHTTPRequestHandler):
                 return
             params = parse_qs(url.query)
             name, role = params.get("name", [""])[0].strip(), params.get("role", [""])[0]
-            if not 0 < len(name) <= 80 or role not in ("viewer", "artist", "admin"):
+            if not 0 < len(name) <= 80 or role not in ("viewer", "producer", "artist", "admin"):
                 self.respond(400, {"error": "Enter a teammate name and select a role"})
                 return
             try:
@@ -1507,7 +1586,7 @@ class Handler(BaseHTTPRequestHandler):
             else:
                 self.respond(201, {"link": link})
             return
-        admin_routes = {"/update-drain", "/pair-worker", "/worker-settings", "/render-settings", "/scratch", "/revoke-worker", "/asset-mappings"}
+        admin_routes = {"/update-drain", "/pair-worker", "/nearby/approve", "/worker-settings", "/render-settings", "/scratch", "/revoke-worker", "/asset-mappings"}
         if url.path in admin_routes and user[1] != "admin":
             self.respond(403, {"error": "This action requires an administrator"})
             return
@@ -1585,6 +1664,7 @@ class Handler(BaseHTTPRequestHandler):
                     if assignment.worker == identity:
                         assignment.failed = True
                 broker.workers.pop(identity, None)
+                broker.paused_workers.discard(identity)
             self.respond(200, {"revoked": changed})
             return
         if url.path in admin_routes | {"/queue-action", "/requeue", "/stop"} and self.headers.get("X-Queuetie-Action"):
@@ -1601,6 +1681,14 @@ class Handler(BaseHTTPRequestHandler):
                 self.respond(400, {"error": str(exc)})
             else:
                 self.respond(200, {"link": link})
+            return
+        if url.path == "/nearby/approve" and self.headers.get("X-Queuetie-Action") == "pair" and self.server.pairing.nearby_enabled:
+            try:
+                self.server.pairing.approve_nearby(pairing_payload(self))
+            except (ValueError, OSError) as exc:
+                self.respond(400, {"error": str(exc)})
+            else:
+                self.respond(200, {"ok": True})
             return
         if url.path == "/render-settings" and self.valid_host() and self.headers.get("X-Queuetie-Action") == "settings":
             try:
@@ -2016,7 +2104,7 @@ def serve_manager(options, blender, cycles_device, on_ready):
     for preview in (ROOT / "preview-cache").glob("preview-*"):
         if preview.is_dir() and not preview.is_symlink():
             shutil.rmtree(preview, ignore_errors=True)
-    if options.worker_bind or pairing.key_file.is_file():
+    if options.worker_bind or pairing.key_file.is_file() or pairing.nearby_enabled:
         try:
             pairing.enable()
         except (OSError, ValueError) as exc:
@@ -2044,6 +2132,9 @@ def serve_manager(options, blender, cycles_device, on_ready):
         render_thread.join(timeout=3)
         server.server_close()
         server.team.stop()
+        pairing.discovery_stop.set()
+        if pairing.discovery_thread:
+            pairing.discovery_thread.join(timeout=1)
         if pairing.listener:
             pairing.listener.shutdown()
             pairing.listener.server_close()

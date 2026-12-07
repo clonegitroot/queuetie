@@ -82,16 +82,30 @@ final class ManagerDelegate: NSObject, NSApplicationDelegate, ObservableObject {
     private var probe: Task<Void, Never>?
     private var deferredTermination = false
     private let defaults = UserDefaults.standard
-    private let dashboard = URL(string: "http://127.0.0.1:8765")!
+    private let dashboard: URL
     private let support: URL
+    private let startupCheck: Bool
     var log: URL { support.appendingPathComponent("manager.log") }
     var status: String { online ? "Manager online" : starting ? "Starting…" : ownsProcess ? "Stopping…" : "Manager stopped" }
 
     override init() {
         let home = FileManager.default.homeDirectoryForCurrentUser
-        support = home.appendingPathComponent("Library/Application Support/queuetie", isDirectory: true)
+        let process = ProcessInfo.processInfo
+        let checking = process.arguments.contains("--startup-check")
+        let queueOverride = process.environment["QUEUETIE_DATA"].map {
+            URL(fileURLWithPath: $0, isDirectory: true)
+        }
+        let port = process.environment["QUEUETIE_PORT"].flatMap(Int.init)
+        if checking && (process.environment["QUEUETIE_DATA"]?.hasPrefix("/") != true ||
+                        !(port.map { (1024...65535).contains($0) && $0 != 8765 } ?? false)) {
+            fputs("Startup check requires an isolated QUEUETIE_DATA and QUEUETIE_PORT.\n", stderr)
+            exit(2)
+        }
+        startupCheck = checking
+        dashboard = URL(string: "http://127.0.0.1:\(checking ? port! : 8765)")!
+        support = checking ? queueOverride! : home.appendingPathComponent("Library/Application Support/queuetie", isDirectory: true)
         let defaults = UserDefaults.standard
-        queue = defaults.url(forKey: "queueFolder") ?? support.appendingPathComponent("Queue", isDirectory: true)
+        queue = checking ? queueOverride! : defaults.url(forKey: "queueFolder") ?? support.appendingPathComponent("Queue", isDirectory: true)
         blender = defaults.url(forKey: "blenderApp") ??
             [URL(fileURLWithPath: "/Applications/Blender.app"), home.appendingPathComponent("Applications/Blender.app")]
             .first { FileManager.default.isExecutableFile(atPath: $0.appendingPathComponent("Contents/MacOS/Blender").path) }
@@ -99,7 +113,45 @@ final class ManagerDelegate: NSObject, NSApplicationDelegate, ObservableObject {
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        if startupCheck {
+            Task { await runStartupCheck() }
+            return
+        }
         start()
+    }
+
+    private func runStartupCheck() async {
+        guard !(await detectManager()) else {
+            fputs("Startup check port already hosts a manager.\n", stderr)
+            exit(1)
+        }
+        do {
+            try launch()
+        } catch {
+            fputs("Startup check failed: \(error.localizedDescription)\n", stderr)
+            exit(1)
+        }
+        let launched = child
+        let clock = ContinuousClock()
+        let deadline = clock.now + .seconds(25)
+        var ready = false
+        while launched?.isRunning == true && clock.now < deadline {
+            if await detectManager(), launched?.isRunning == true {
+                ready = true
+                break
+            }
+            try? await Task.sleep(for: .milliseconds(200))
+        }
+        stop()
+        let stopped = clock.now + .seconds(8)
+        while launched?.isRunning == true && clock.now < stopped {
+            try? await Task.sleep(for: .milliseconds(100))
+        }
+        if launched?.isRunning == true {
+            launched?.terminate()
+            exit(1)
+        }
+        exit(ready && launched?.terminationStatus == 0 ? 0 : 1)
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
@@ -180,7 +232,11 @@ final class ManagerDelegate: NSObject, NSApplicationDelegate, ObservableObject {
         try output.truncate(atOffset: 0)
         let process = Process()
         process.executableURL = python
-        process.arguments = ["-u", program.path, "--blender", blender.appendingPathComponent("Contents/MacOS/Blender").path]
+        process.arguments = ["-u", program.path, "--blender", blender.appendingPathComponent("Contents/MacOS/Blender").path,
+                             "--port", String(dashboard.port ?? 8765)]
+        if startupCheck {
+            process.arguments?.append(contentsOf: ["--worker-bind", "127.0.0.1", "--worker-port", "0"])
+        }
         process.environment = ProcessInfo.processInfo.environment.merging(["QUEUETIE_DATA": queue.path]) { _, value in value }
         process.standardOutput = output
         process.standardError = output

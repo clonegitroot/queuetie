@@ -3,6 +3,7 @@ import argparse
 from dataclasses import dataclass, field
 import hashlib
 import hmac
+import ipaddress
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from http.client import HTTPException
 import json
@@ -35,6 +36,55 @@ LEASE_SECONDS = 20
 UPLOAD_RETRY_SECONDS = 12
 WORKER_PROTOCOL = 2
 VERSION_PATTERN = re.compile(r"[0-9]+(?:\.[0-9]+){1,2}(?:[-+][A-Za-z0-9.-]+)?")
+DISCOVERY_PORT = 8767
+DISCOVERY_PREFIX = b"queuetie-discover-v1 "
+DISCOVERY_NETWORKS = tuple(ipaddress.IPv4Network(network) for network in
+                           ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "127.0.0.0/8"))
+
+
+def private_discovery_peer(address):
+    return any(ipaddress.IPv4Address(address) in network for network in DISCOVERY_NETWORKS)
+
+
+def answer_discovery(listener, endpoint, shutdown):
+    """Advertise a public HTTPS endpoint. Discovery never issues a pairing link."""
+    with listener:
+        listener.settimeout(.25)
+        while not shutdown.is_set():
+            try:
+                message, peer = listener.recvfrom(65535)
+                if (private_discovery_peer(peer[0]) and
+                        re.fullmatch(DISCOVERY_PREFIX + b"[a-f0-9]{32}", message)):
+                    listener.sendto(message + b" " + endpoint.encode("ascii"), peer)
+            except socket.timeout:
+                continue
+            except OSError:
+                break
+
+
+def discover_pairing_hosts(address="255.255.255.255", port=DISCOVERY_PORT):
+    """Return display-only suggestions. The launcher still requires a full pairing link."""
+    query = DISCOVERY_PREFIX + uuid4().hex.encode("ascii")
+    prefix = query + b" "
+    results = set()
+    deadline = time.monotonic() + 1
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
+        probe.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
+        probe.sendto(query, (address, port))
+        while len(results) < 12 and (remaining := deadline - time.monotonic()) > 0:
+            probe.settimeout(remaining)
+            try:
+                reply, peer = probe.recvfrom(65535)
+            except socket.timeout:
+                break
+            if not reply.startswith(prefix) or not private_discovery_peer(peer[0]):
+                continue
+            location = reply[len(prefix):]
+            if re.fullmatch(rb"https://[A-Za-z0-9.-]{1,253}:[0-9]{1,5}/", location):
+                endpoint = location.decode("ascii")
+                if 1 <= int(endpoint.rsplit(":", 1)[1][:-1]) <= 65535:
+                    results.add(endpoint)
+    return sorted(results)
 
 
 class IncompatibleWorker(ValueError):
@@ -183,6 +233,7 @@ class Broker:
         self.worker_settings = {}
         self.worker_aliases = {}
         self.batch_workers = set()
+        self.paused_workers = set()
         self.worker_platforms = {}
         self.worker_contracts = {}
         self.update_lease = update_lease
@@ -221,6 +272,7 @@ class Broker:
                  "online": identity in busy or now - seen < 20, "frame": busy.get(identity),
                  "pool": self.worker_settings.get(identity, ("", False))[0],
                  "draining": self.worker_settings.get(identity, ("", False))[1],
+                 "paused": identity in self.paused_workers,
                  "batched": identity in self.batch_workers, "platform": self.worker_platforms.get(identity),
                  "protocol": self.worker_contracts.get(identity, (1, renderer.SUPPORTS_SHARED_ASSETS, False))[0],
                  "shared_assets": self.worker_contracts.get(identity, (1, renderer.SUPPORTS_SHARED_ASSETS, False))[1],
@@ -278,6 +330,8 @@ class WorkerHandler(BaseHTTPRequestHandler):
         body = json.dumps(data).encode() if data is not None else b""
         self.send_response(status)
         self.send_header("Content-Type", "application/json")
+        if self.path.startswith("/nearby/"):
+            self.send_header("Cache-Control", "no-store")
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         if body:
@@ -315,7 +369,7 @@ class WorkerHandler(BaseHTTPRequestHandler):
         identity = self.identity()
         with broker.lock:
             now = time.monotonic()
-            if kind == "claim":
+            if kind in ("claim", "presence"):
                 try:
                     metadata = parse_worker_metadata(self.headers.get("X-Queuetie-Metadata", "{}"),
                                                      self.client_address[0])
@@ -336,8 +390,14 @@ class WorkerHandler(BaseHTTPRequestHandler):
                     broker.batch_workers.discard(identity)
                 broker.workers = {key: value for key, value in broker.workers.items() if now - value[4] < 3600}
                 broker.batch_workers.intersection_update(broker.workers)
+                broker.paused_workers.intersection_update(broker.workers)
                 broker.worker_platforms = {key: value for key, value in broker.worker_platforms.items() if key in broker.workers}
                 broker.worker_contracts = {key: value for key, value in broker.worker_contracts.items() if key in broker.workers}
+                if kind == "presence":
+                    broker.paused_workers.add(identity)
+                    self.reply(204)
+                    return
+                broker.paused_workers.discard(identity)
                 busy = any(task.worker == identity and self.current(task.token)
                            for task, _ in broker.assignments.values())
                 pool, draining = broker.worker_settings.get(identity, ("", False))
@@ -425,6 +485,17 @@ class WorkerHandler(BaseHTTPRequestHandler):
                 pass
 
     def do_POST(self):
+        if self.path in ("/nearby/request", "/nearby/complete") and getattr(self.server, "nearby_pairing", None):
+            if not private_discovery_peer(self.client_address[0]):
+                self.reply(403)
+                return
+            try:
+                status, result = self.server.nearby_pairing(self.path, pairing_payload(self))
+            except (ValueError, OSError):
+                self.reply(400, {"error": "Invalid nearby pairing request"})
+            else:
+                self.reply(status, result)
+            return
         if not self.authorized():
             return
         kind, _, token = self.path.lstrip("/").partition("/")
@@ -524,13 +595,25 @@ class RenderHTTPServer(ThreadingHTTPServer):
             super().handle_error(request, client_address)
 
 
-def serve_workers(address, port, secret, broker, authorize=None, tls=None):
+def serve_workers(address, port, secret, broker, authorize=None, tls=None, nearby_pairing=None):
     server = RenderHTTPServer((address, port), WorkerHandler)
     server.secret, server.broker, server.authorize = secret, broker, authorize
+    server.nearby_pairing = nearby_pairing
     if tls:
         server.socket = tls.wrap_socket(server.socket, server_side=True)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     return server
+
+
+def pairing_payload(handler):
+    length = int(handler.headers.get("Content-Length", "0"))
+    if not 0 < length <= 2048:
+        raise ValueError("Invalid pairing request size")
+    handler.connection.settimeout(3)
+    data = json.loads(handler.rfile.read(length))
+    if not isinstance(data, dict):
+        raise ValueError("Invalid pairing request")
+    return data
 
 
 def pairing_details(value):
@@ -573,11 +656,9 @@ def worker_loop(url, secret, blender, device, version="", identity=None, shutdow
         cached = None
         cache = folder / "asset-cache"
         while not shutdown.is_set():
-            if can_claim is not None and not can_claim():
-                shutdown.wait(1)
-                continue
+            paused = can_claim is not None and not can_claim()
             try:
-                with connect("/claim") as response:
+                with connect("/presence" if paused else "/claim") as response:
                     task = json.load(response) if response.status == 200 else None
                     if task is not None:
                         validate_assignment(task)
@@ -592,7 +673,7 @@ def worker_loop(url, secret, blender, device, version="", identity=None, shutdow
                 shutdown.wait(2)
                 continue
             if not task:
-                shutdown.wait(1)
+                shutdown.wait(3 if paused else 1)
                 continue
             token = task["token"]
             ended, revoked = threading.Event(), threading.Event()

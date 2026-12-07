@@ -119,6 +119,19 @@ Generate a saved Blender scene with an unpacked, single-file texture and render 
 2. Save a generated Blender scene with three PNG frames and a disposable output destination. Use the extension's **Test Frames** operator. Verify the guide gives way to the job, the job reaches Complete, and a preview opens. Under **Job details → Queue full render**, confirm the range and submit. Verify the full job completes and writes exactly three images to the chosen destination.
 3. For M7 distributed acceptance, have a creative unfamiliar with Queuetie install the manager, extension and worker on the platforms under test. Have them pair the worker, submit a test render and verify from the job activity that the worker actually rendered a frame. Record elapsed time, assistance, platform versions, and both discovery and manual pairing outcomes.
 
+Run `python3 tests/test_farm.py FarmTest.test_strict_pairing_expiry_restart_and_repair -v` for the manual-link protocol. The test expires a token record in a disposable queue so the check can run without waiting ten minutes. It verifies rejection of an unused expired link, reconnect with a paired identity after the invitation window and a restart, rejection of a different worker identity, and successful re-pairing after revocation.
+
+### Verify HTTPS worker pairing
+
+1. Generate a temporary certificate with a DNS subject alternative name of `localhost`. Start an isolated manager with a disposable queue, `--worker-bind 127.0.0.1`, a fixed unused worker port, `QUEUETIE_WORKER_HOST=localhost`, `QUEUETIE_STRICT_PAIRING=1`, and the test certificate and key configured through `QUEUETIE_TLS_CERT` and `QUEUETIE_TLS_KEY`.
+2. Obtain a fresh pairing link and confirm it advertises HTTPS. Verify that a client without trust in the test certificate rejects the listener. Trust that certificate for the test client only, then verify that connecting by IP instead of the advertised hostname still fails certificate validation.
+3. Keep the approved hostname and use a separate worker process with the test certificate trusted. Pair using the link, pause the manager's local renderer, and submit a disposable job. Confirm the worker rendered the frame and compare its bytes to the reference.
+4. Restart the manager on the same worker port. Reconnect using the original token and worker identity. Confirm the worker delivers new work and the first frame still matches its reference. Remove the disposable queue and temporary certificate material when the test ends.
+
+For discovery, enable `QUEUETIE_DISCOVERY=1` with strict pairing and trusted HTTPS. On another machine on the same private IPv4 LAN, type `?` in the worker launcher. Confirm it displays only manager endpoints and leaves you at the pairing prompt. Paste an administrator-provided link to pair and render. Turn off discovery and verify that the same manual workflow still works. Run `python3 tests/test_farm.py ListenerTest -v` for the loopback discovery and listener checks.
+
+For passcode pairing, select a trusted manager from the launcher and match the request label in **Workers → Nearby workers**. Set a passcode in the dashboard and enter it on the worker. Verify the request disappears, the worker renders, and restarting it with the saved pairing reconnects. Separate requests should fail after five incorrect passcodes or three minutes, and entering a passcode before the administrator sets one should leave the request pending. Verify a manual pairing link still works.
+
 ## Rehearse a stopped-queue restore
 
 1. Generate a disposable queue on the source manager and complete a test render. Record job IDs, state, settings, output paths and a checksum of the delivered frames. Keep the example's external outputs under a disposable folder. Stop the manager and disconnect its workers.
@@ -128,3 +141,18 @@ Generate a saved Blender scene with an unpacked, single-file texture and render 
 5. To roll back, stop the target manager. Restore a fresh copy of the pre-upgrade backup and use the original manager version and configuration. Recover external output files independently if they changed. Jobs and settings added after the backup require separate reconciliation.
 
 Document the compatibility window and pending-work behavior before shipping a schema change. Verify strict pairing, external deployment settings, and platform-specific paths separately if the installation uses them.
+
+For a preview-to-preview rehearsal, run both packaged manager versions with separate disposable queue paths. Complete a render to an external output folder, activate update drain, and submit a second job that stays queued. Stop the source manager and use `--copy-queue-to` to create the backup and separate upgrade and rollback copies. Verify the upgraded manager picks up the held job and preserves the earlier output's checksum, modification time, and queue settings. Move the rehearsal's new outputs aside before testing rollback so the older manager has a fresh destination. Compare the backup database checksum before and after the rehearsal.
+
+On macOS, run the signed test bundle's `Contents/MacOS/queuetie --startup-check`
+with `QUEUETIE_DATA` set to the absolute path of the disposable upgrade copy
+and `QUEUETIE_PORT` set to an unused loopback port other than 8765. The native
+launcher uses Blender's bundled Python and exits zero only after its own
+manager responds and stops. Review `manager.log` in the disposable queue if the
+check fails.
+
+## Verify studio role isolation
+
+For the studio role workflow, run `python3 tests/test_farm.py FarmTest.test_gateway_producer_prioritizes_without_controlling_jobs_or_workers FarmTest.test_team_invites_apply_roles_to_the_same_queue -v`. The gateway check holds two artist submissions with update drain. A producer prioritizes the later job, and an administrator drains and then reopens the assigned worker. The test verifies the producer's audit entry, that the urgent job runs first, and that every worker-delivered frame matches the reference. It also checks denial of submit, pause, deletion, drain changes, and worker pairing. The team check covers producer access through an invite alongside the existing viewer and artist roles.
+
+For workstation availability, run `python3 tests/test_farm.py FarmTest.test_a_workstation_runs_the_dashboard_and_helps_another_queue FarmTest.test_batch_drain_reassign_and_cancel_preserve_published_frames -v`. Pause a joined workstation with a frame in flight, confirm it publishes the frame, and confirm the worker remains online without claiming another frame. Resume it and check that queued work completes and the first frame keeps its bytes and timestamp. Repeat with the manager's **Drain worker** and **Allow jobs** controls.

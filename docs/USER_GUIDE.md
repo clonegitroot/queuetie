@@ -4,7 +4,7 @@ A Blender render manager for a workstation or a private LAN. Submit from Blender
 
 ## Install the full suite
 
-For user testing, download the [0.2.10 prerelease](https://github.com/clonegitroot/queuetie/releases/tag/v0.2.10) and select a fresh queue folder. The table below links to stable 0.2.8. The first-render guide, asset snapshots, and queue backup commands described here are included in the preview.
+For user testing, download the [0.2.11 prerelease](https://github.com/clonegitroot/queuetie/releases/tag/v0.2.11). Start with a fresh queue or a copy of a stopped queue. The table below links to stable 0.2.8.
 
 Install Blender 4.5 or later. Each suite includes the desktop entry point,
 a LAN worker, and the same Blender extension. The packaged launchers use
@@ -55,6 +55,10 @@ When a job has a configured destination, queuetie publishes one full-resolution 
 Click **Pair worker** in the manager dashboard, paste its link into the worker launcher on any supported OS, and keep the worker window open. On the next launch, press Enter to reconnect. Use the same Blender version across machines. The dashboard lists each helper’s version, device request, and current frame.
 
 Helpers online when a job starts can claim its frames. The manager supports up to 16 concurrent helpers per job and takes over assignments that expire. The worker endpoint uses authenticated HTTP for a trusted private network. Keep the pairing link private. Compatibility with earlier workers is retained for PNG jobs.
+
+On a farm with [strict pairing enabled](../deploy/studio/README.md), create a separate link for each worker. Open the link in the worker launcher within 10 minutes. After pairing, that worker can reconnect with its saved link and identity. If an administrator revokes the pairing, create a new link and paste it into the same launcher.
+
+If the administrator enables LAN discovery, type `?` at the standalone worker prompt and select the confirmed manager by number. Give the six-character request label shown by the launcher to your administrator. In **Workers → Nearby workers**, the administrator selects the matching request, accepts or edits the suggested eight-digit passcode, and clicks **Set passcode**. Enter that code on the worker within three minutes of starting the request. The worker saves its credential for reconnecting. Use a full pairing link at the prompt if discovery is unavailable.
 
 ## Terminal and server mode
 
@@ -186,11 +190,19 @@ On their workstation, open **Workers → This workstation**, paste it, and choos
 **Join team queue**. Their dashboard and local Blender endpoint now use the
 host’s team queue. They can reuse their existing Blender extension preferences.
 
+Choose **View and prioritize jobs** for a producer who needs to monitor the
+queue and move urgent work up. Producers change priority from **Job details →
+Queue priority**. The new priority applies when the manager selects its next job.
+
 Use **Render for another queue** with a worker-only pairing link when a machine
 should lend render capacity while leaving its dashboard attached to its own
-queue. **Pause rendering** lets active work finish and leaves compatible
-remote workers eligible for new jobs. **Stop helping** returns the workstation
-to its own queue.
+queue. From **Workers → This workstation**, use **Pause workstation rendering**
+to finish the current task and stop taking new work while helping another queue.
+The host labels the worker **Paused by workstation**. **Resume workstation
+rendering** makes it eligible again if the administrator also allows jobs.
+On the manager itself, **Pause local rendering** lets its current work finish
+while compatible remote workers remain eligible. **Stop helping** returns a
+helper to its own queue.
 
 An invite works once and expires in 10 minutes. Team dashboard access lasts up
 to 24 hours while the host stays running. The host can disconnect team

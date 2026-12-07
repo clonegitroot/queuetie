@@ -31,14 +31,38 @@ manager may still be writing. For studio identity, terminate HTTPS at your authe
 the gateway and manager only. Strip incoming `X-Queuetie-*` identity headers,
 then set `X-Queuetie-Gateway`, `X-Queuetie-User`, and `X-Queuetie-Role` for
 each authenticated request. Preserve `X-Queuetie-Action`. The role must be
-`viewer`, `artist`, or `admin`. Proxy to the manager through a protected
+`viewer`, `producer`, `artist`, or `admin`. Proxy to the manager through a protected
 local connection with upstream Host `127.0.0.1:8765`. Browser login and bearer
 token validation belong to the gateway. Artists can set the HTTPS URL in the
 Blender extension preferences and provide a gateway-issued bearer token via
 `QUEUETIE_SUBMIT_TOKEN`.
+
+| Role | Queue access |
+| --- | --- |
+| Viewer | Read the queue, activity, and render previews. |
+| Producer | Read the queue and change job priority. |
+| Artist | Submit and manage jobs on the shared queue, including priority. |
+| Admin | Manage jobs, workers, and farm settings. |
+
+Use the producer role when someone needs to prioritize a delivery while artists
+continue to manage their renders. A priority change affects the manager's next
+job selection and appears in job activity. Older managers accept the original
+three roles. Before rolling back, change any gateway mappings or team invitations
+that use the producer role.
 
 Set `QUEUETIE_STRICT_PAIRING=1` for individual, revocable worker credentials.
 Each pairing link expires after ten minutes if it has never been used.
 Set `QUEUETIE_TLS_CERT`, `QUEUETIE_TLS_KEY`, and `QUEUETIE_WORKER_HOST` to
 enable HTTPS for workers with a certificate they trust. Keep the queue volume
 private. The local test setup retains compatible trusted-LAN defaults.
+
+Set `QUEUETIE_DISCOVERY=1` on an HTTPS manager with strict pairing to
+answer discovery requests on UDP port 8767 on the private IPv4 LAN. In the
+standalone worker launcher, type `?` at the pairing prompt to list reported
+manager endpoints. Treat the results as hints and confirm the intended manager
+with its administrator. Selecting the manager creates a three-minute request
+over HTTPS. The administrator matches the label under **Workers → Nearby workers**
+and sets an eight-digit passcode to enter at the worker prompt. The request
+ends after successful pairing or five wrong codes. The worker continues to
+validate the manager's HTTPS certificate and hostname.
+Direct links also work on networks where broadcast discovery is unavailable.
