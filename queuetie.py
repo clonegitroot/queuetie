@@ -1436,8 +1436,6 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/":
             self.respond(200, DASHBOARD.read_bytes(), "text/html; charset=utf-8")
             return
-        with database() as db:
-            jobs = [dict(row) for row in db.execute("SELECT * FROM jobs ORDER BY rowid DESC")]
         if path == "/render-settings":
             with database() as db:
                 settings = dict(db.execute("SELECT batch_size, scratch_days FROM render_settings WHERE id = 1").fetchone())
@@ -1494,6 +1492,8 @@ class Handler(BaseHTTPRequestHandler):
             self.respond(200, self.server.team.members())
             return
         if path == "/jobs":
+            with database() as db:
+                jobs = [dict(row) for row in db.execute("SELECT * FROM jobs ORDER BY rowid DESC")]
             for job in jobs:
                 folder = ROOT / job["id"]
                 job["has_log"] = (folder / "render.log").is_file()
@@ -1510,8 +1510,13 @@ class Handler(BaseHTTPRequestHandler):
             self.respond(200, jobs)
             return
         parts = path.strip("/").split("/")
-        if len(parts) == 3 and parts[0] in ("files", "thumbs") and any(job["id"] == parts[1] for job in jobs):
+        if len(parts) == 3 and parts[0] in ("files", "thumbs"):
             kind, identifier, filename = parts
+            with database() as db:
+                known = db.execute("SELECT 1 FROM jobs WHERE id = ?", (identifier,)).fetchone()
+            if not known:
+                self.respond(404, {"error": "Page not found"})
+                return
             folder = ROOT / identifier
             file = folder / filename
             if kind == "files" and filename == "render.log" and file.is_file():

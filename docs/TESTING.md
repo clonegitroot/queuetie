@@ -162,3 +162,22 @@ check fails.
 For the studio role workflow, run `python3 tests/test_farm.py FarmTest.test_gateway_producer_prioritizes_without_controlling_jobs_or_workers FarmTest.test_team_invites_apply_roles_to_the_same_queue -v`. The gateway check holds two artist submissions with update drain. A producer prioritizes the later job, and an administrator drains and then reopens the assigned worker. The test verifies the producer's audit entry, that the urgent job runs first, and that every worker-delivered frame matches the reference. It also checks denial of submit, pause, deletion, drain changes, and worker pairing. The team check covers producer access through an invite alongside the existing viewer and artist roles.
 
 For workstation availability, run `python3 tests/test_farm.py FarmTest.test_a_workstation_runs_the_dashboard_and_helps_another_queue FarmTest.test_batch_drain_reassign_and_cancel_preserve_published_frames -v`. Pause a joined workstation with a frame in flight, confirm it publishes the frame, and confirm the worker remains online without claiming another frame. Resume it and check that queued work completes and the first frame keeps its bytes and timestamp. Repeat with the manager's **Drain worker** and **Allow jobs** controls.
+
+## Measure studio queue capacity
+
+Run `python3 tests/benchmark_studio.py 100 1000 5000` on a host that permits
+loopback listeners. It creates disposable queues with three finished one-frame
+jobs for every paused job. Each request timing is the median of five sequential
+requests. The concurrent result is elapsed time for four full queue reads
+while a separate synthetic job is active.
+
+The renderer pauses before writing the second frame. The rehearsal kills the
+manager after the first frame is published, restarts it, and verifies that the
+interrupted attempt is recorded, exactly six valid outputs are present, and
+the first frame retains its original bytes and modification time. The
+reported completion time includes the synthetic renderer's frame delay.
+
+Record OS, architecture, Python version, and storage environment. Compare
+before and after on the same host without concurrent build or test runs.
+This measures manager overhead on synthetic local queues. A live studio
+workload, transfer throughput, and remote worker scaling need separate runs.

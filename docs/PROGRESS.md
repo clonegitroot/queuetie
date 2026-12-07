@@ -44,7 +44,21 @@ completed PNG kept its exact bytes and modification time. The browser check
 confirmed that disconnecting one teammate left the other teammate listed.
 Schema 4 requires
 a matching manager, and pre-update team sessions require one new invite.
-All 76 regression tests passed on macOS arm64. This change is included in the 0.2.12 preview.
+All 76 regression tests passed on macOS arm64. The [0.2.12 GitHub prerelease](https://github.com/clonegitroot/queuetie/releases/tag/v0.2.12) is published at commit `05abca1`. Its GitHub Actions run passed and all eight uploaded packages matched their checksums. The packaged macOS runtime passed the schema 3 to 4 upgrade and rollback rehearsal.
+
+### Studio capacity and recovery baseline
+
+Ran the [synthetic capacity rehearsal](TESTING.md#measure-studio-queue-capacity) on macOS 27.3 arm64 with Python 3.14.6 on local disk. Compared published 0.2.12 to the local change, using 100, 1,000, and 5,000 saved jobs. The manager now loads the full job table only for `/jobs`. File and thumbnail reads look up their own job ID. Endpoint responses and queue schema are unchanged.
+
+| 5,000 saved jobs | 0.2.12 | Local change |
+| --- | ---: | ---: |
+| Worker status, median | 11.32 ms | 0.37 ms |
+| Single-job progress, median | 11.35 ms | 0.44 ms |
+| Full job list, median | 228.44 ms | 226.98 ms |
+| Four concurrent full job lists | 1,453 ms | 1,481 ms |
+| Manager restart to ready | 162 ms | 161 ms |
+
+At each size, the interrupted job produced exactly six PNGs after recovery and retained the first PNG's bytes and modification time. At 5,000 saved jobs, restart through completion took about 4.6 seconds in both runs, including synthetic render time. All 76 regression tests passed on the updated manager. Full job polling remains the main measured cost. Remote worker scaling, asset transfer load, and a real multi-user studio workload remain open. No schema migration is required.
 
 ## M6 follow-up — Blender Geometry Nodes essentials links
 
