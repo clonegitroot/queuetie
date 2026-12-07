@@ -73,6 +73,12 @@ Existing attempts link to the exact frame group recorded at execution. If an old
 
 Drain running work and back up the entire stopped queue plus external output locations before upgrading. Keep publication journals and their stages until the matching manager has reconciled them. A batch that is still running across upgrade or restart gets a fresh grant for missing frames. Existing workers use the same HTTP protocol. Only M4 workers retry an interrupted upload within the original lease. To roll back, restore the pre-upgrade backup with the matching older manager and keep the upgraded copy to reconcile work completed after the backup.
 
+### Schema 4 and persistent team access
+
+Schema 4 adds the team listener port and hashed membership credentials to the queue database. Earlier managers cannot open a schema 4 queue. Keep a stopped schema 3 backup for rollback. Existing in-memory sessions from earlier versions need one new invitation after upgrading. Restoring an older backup can restore the team access recorded at the time of that backup. Review the member list before making a restored queue reachable on the LAN.
+
+Run `python3 tests/test_farm.py FarmTest.test_team_dashboard_members_survive_restart_and_can_be_revoked_individually FarmTest.test_a_workstation_runs_the_dashboard_and_helps_another_queue -v`. The rehearsal verifies reuse of the original team address and saved browser and workstation credentials after restart, individual revocation, rejection of unused pre-restart invites, and preservation of existing render output.
+
 ### Single-frame publication checks
 
 ```sh

@@ -1205,6 +1205,7 @@ if (token) {
     .catch(() => document.getElementById('status').textContent = 'This invite is invalid or expired. Ask the host for a new one.');
 }
 </script>"""
+TEAM_COOKIE = "queuetie_team={}; Path=/; HttpOnly; SameSite=Strict; Max-Age=31536000"
 
 
 class TeamAccess:
@@ -1212,24 +1213,41 @@ class TeamAccess:
         self.lock = threading.Lock()
         self.listener = None
         self.invites = {}
-        self.sessions = {}
+        self.advertised_host = os.environ.get("QUEUETIE_TEAM_HOST", "")
+
+    def enable(self, manager, db):
+        if self.listener is not None:
+            return
+        saved = db.execute("SELECT port FROM team_settings WHERE id = 1").fetchone()
+        listener = RenderHTTPServer((lan_address(), saved["port"] if saved else 0), Handler)
+        try:
+            if not saved:
+                db.execute("INSERT INTO team_settings VALUES (1, ?)", (listener.server_port,))
+        except sqlite3.Error:
+            listener.server_close()
+            raise
+        listener.team = self
+        listener.is_team_listener = True
+        listener.gateway_key = ""
+        for attr in ("pairing", "output_root", "blender_version", "renderer_executable"):
+            setattr(listener, attr, getattr(manager, attr))
+        self.listener = listener
+        threading.Thread(target=listener.serve_forever, daemon=True).start()
+
+    def restore(self, manager):
+        with self.lock, database() as db:
+            if db.execute("SELECT 1 FROM team_members LIMIT 1").fetchone():
+                self.enable(manager, db)
 
     def invite(self, manager, name, role, worker_link=""):
-        with self.lock:
-            if self.listener is None:
-                self.listener = RenderHTTPServer((lan_address(), 0), Handler)
-                self.listener.team = self
-                self.listener.is_team_listener = True
-                self.listener.gateway_key = ""
-                for attr in ("pairing", "output_root", "blender_version", "renderer_executable"):
-                    setattr(self.listener, attr, getattr(manager, attr))
-                threading.Thread(target=self.listener.serve_forever, daemon=True).start()
+        with self.lock, database() as db:
+            self.enable(manager, db)
             now = monotonic()
             self.invites = {key: value for key, value in self.invites.items() if value[2] > now}
             token = secrets.token_urlsafe(32)
             self.invites[token] = (name, role, now + 600, worker_link)
             host, port = self.listener.server_address
-            return f"http://{host}:{port}/#{token}"
+            return f"http://{self.advertised_host or host}:{port}/#{token}"
 
     def join(self, token):
         with self.lock:
@@ -1237,21 +1255,36 @@ class TeamAccess:
             now = monotonic()
             if invite is None or invite[2] <= now:
                 return None
-            self.sessions = {key: value for key, value in self.sessions.items() if value[2] > now}
             session = secrets.token_urlsafe(32)
-            self.sessions[session] = (*invite[:2], now + 86400)
+            digest = hashlib.sha256(session.encode()).hexdigest()
+            with database() as db:
+                db.execute("INSERT INTO team_members VALUES (?, ?, ?, ?, ?)",
+                           (uuid4().hex, digest, *invite[:2], time()))
             return session, invite[3]
 
     def user(self, cookie):
-        with self.lock:
-            session = self.sessions.get(cookie)
-            return session[:2] if session and session[2] > monotonic() else None
+        if not re.fullmatch(r"[A-Za-z0-9_-]{43}", cookie):
+            return None
+        with database() as db:
+            session = db.execute("SELECT name, role FROM team_members WHERE credential_hash = ?",
+                                 (hashlib.sha256(cookie.encode()).hexdigest(),)).fetchone()
+        return tuple(session) if session else None
 
-    def stop(self):
+    def members(self):
+        with database() as db:
+            return [dict(row) for row in db.execute("SELECT id, name, role FROM team_members ORDER BY joined, id")]
+
+    def revoke(self, identifier):
+        with database() as db:
+            return db.execute("DELETE FROM team_members WHERE id = ?", (identifier,)).rowcount
+
+    def stop(self, *, revoke=False):
         with self.lock:
+            if revoke:
+                with database() as db:
+                    db.execute("DELETE FROM team_members")
             listener, self.listener = self.listener, None
             self.invites.clear()
-            self.sessions.clear()
             if listener:
                 listener.shutdown()
                 listener.server_close()
@@ -1267,25 +1300,36 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("X-Content-Type-Options", "nosniff")
         if self.team_client():
             self.send_header("Cache-Control", "no-store")
+            if self.command == "GET" and urlsplit(self.path).path == "/" and kind.startswith("text/html"):
+                cookie = self.team_cookie()
+                if self.server.team.user(cookie):
+                    self.send_header("Set-Cookie", TEAM_COOKIE.format(cookie))
         self.end_headers()
         self.wfile.write(data)
 
     def valid_host(self):
         host, port = self.server.server_address
-        return self.headers.get("Host") == f"{host}:{port}"
+        supplied = self.headers.get("Host", "").lower()
+        if supplied == f"{host}:{port}":
+            return True
+        advertised = self.server.team.advertised_host if self.team_client() else ""
+        return bool(advertised and supplied == f"{advertised.lower()}:{port}")
 
     def team_client(self):
         return getattr(self.server, "is_team_listener", False)
 
+    def team_cookie(self):
+        cookies = SimpleCookie()
+        try:
+            cookies.load(self.headers.get("Cookie", ""))
+        except CookieError:
+            return ""
+        cookie = cookies.get("queuetie_team")
+        return cookie.value if cookie else ""
+
     def user(self):
         if self.team_client():
-            cookies = SimpleCookie()
-            try:
-                cookies.load(self.headers.get("Cookie", ""))
-            except CookieError:
-                return None
-            cookie = cookies.get("queuetie_team")
-            return self.server.team.user(cookie.value) if cookie else None
+            return self.server.team.user(self.team_cookie())
         secret = self.server.gateway_key
         if not secret:
             return ("local", "admin")
@@ -1446,6 +1490,9 @@ class Handler(BaseHTTPRequestHandler):
                                "can_open_folder": bool(desktop_opener()) and not self.server.gateway_key and not self.team_client(),
                                "can_invite_team": not self.server.gateway_key and not self.team_client()})
             return
+        if path == "/team/members" and not self.team_client() and not self.server.gateway_key:
+            self.respond(200, self.server.team.members())
+            return
         if path == "/jobs":
             for job in jobs:
                 folder = ROOT / job["id"]
@@ -1493,7 +1540,11 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         url = urlsplit(self.path)
         if self.valid_host() and self.team_client() and url.path == "/team/join":
-            joined = self.server.team.join(self.headers.get("X-Queuetie-Invite", ""))
+            try:
+                joined = self.server.team.join(self.headers.get("X-Queuetie-Invite", ""))
+            except sqlite3.Error:
+                self.respond(503, {"error": "Team access is temporarily unavailable"})
+                return
             if not joined:
                 self.respond(403, {"error": "Invite invalid or expired"})
                 return
@@ -1502,7 +1553,7 @@ class Handler(BaseHTTPRequestHandler):
                 self.respond(200, {"session": session, "worker_link": worker_link})
                 return
             self.send_response(204)
-            self.send_header("Set-Cookie", f"queuetie_team={session}; Path=/; HttpOnly; SameSite=Strict; Max-Age=86400")
+            self.send_header("Set-Cookie", TEAM_COOKIE.format(session))
             self.end_headers()
             return
         user = self.user()
@@ -1567,13 +1618,21 @@ class Handler(BaseHTTPRequestHandler):
             else:
                 self.respond(200, self.server.workstation.status())
             return
-        if (url.path in ("/team/invite", "/team/stop") and not self.team_client()
+        if (url.path in ("/team/invite", "/team/stop", "/team/revoke") and not self.team_client()
                 and not self.server.gateway_key and self.headers.get("X-Queuetie-Action") == "team"):
             if url.path == "/team/stop":
-                self.server.team.stop()
+                try:
+                    self.server.team.stop(revoke=True)
+                except sqlite3.Error:
+                    self.respond(500, {"error": "Could not revoke team access"})
+                    return
                 self.respond(200, {"ok": True})
                 return
             params = parse_qs(url.query)
+            if url.path == "/team/revoke":
+                identifier = params.get("id", [""])[0]
+                self.respond(200, {"revoked": self.server.team.revoke(identifier)})
+                return
             name, role = params.get("name", [""])[0].strip(), params.get("role", [""])[0]
             if not 0 < len(name) <= 80 or role not in ("viewer", "producer", "artist", "admin"):
                 self.respond(400, {"error": "Enter a teammate name and select a role"})
@@ -1581,7 +1640,7 @@ class Handler(BaseHTTPRequestHandler):
             try:
                 worker_link = self.server.pairing.link() if params.get("render", [""])[0] == "yes" else ""
                 link = self.server.team.invite(self.server, name, role, worker_link)
-            except (OSError, ValueError) as exc:
+            except (OSError, ValueError, sqlite3.Error) as exc:
                 self.respond(409, {"error": str(exc)})
             else:
                 self.respond(201, {"link": link})
@@ -2055,9 +2114,8 @@ def main(on_ready=None):
     blender = shutil.which(options.blender)
     if blender is None:
         parser.error("Pass the renderer executable with --renderer-executable")
-    if options.worker_advertised_host and not all(
-        char.isascii() and (char.isalnum() or char in ".-") for char in options.worker_advertised_host
-    ):
+    if any(host and not all(char.isascii() and (char.isalnum() or char in ".-") for char in host)
+           for host in (options.worker_advertised_host, os.environ.get("QUEUETIE_TEAM_HOST"))):
         parser.error("Use a private DNS name or IPv4 address for --worker-advertised-host")
     try:
         with manager_lock(ROOT):
@@ -2111,6 +2169,11 @@ def serve_manager(options, blender, cycles_device, on_ready):
             print(f"LAN worker setup: {exc}", flush=True)
     shutdown = threading.Event()
     server.workstation = Workstation(ROOT / "workstation.json", blender, cycles_device, server.blender_version)
+    if not server.gateway_key:
+        try:
+            server.team.restore(server)
+        except (OSError, ValueError, sqlite3.Error) as exc:
+            print(f"Team access setup: {exc}", flush=True)
     render_thread = threading.Thread(target=render_loop, args=(blender, cycles_device, pairing, server.blender_version,
                                                               shutdown, server.workstation), daemon=True)
     render_thread.start()

@@ -150,6 +150,7 @@ dialog::backdrop{background:#000c}dialog img{max-width:100%;max-height:76vh;disp
 <button type="submit">Create invite</button>
 </form>
 <p id="team-status" role="status"></p><input id="team-link" aria-label="Team invite link" readonly hidden>
+<ul id="team-members" class="worker-list" aria-label="Team members"></ul>
 <button type="button" id="team-stop">Disconnect all teammates</button>
 </details>
 <details class="settings-card"><summary>Render settings</summary><div id="default-batch"></div><p><small>Default for new jobs. Each task loads the Blender scene once.</small></p></details>
@@ -380,10 +381,34 @@ document.querySelector('#team-invite').onsubmit = async event => {
     submit.disabled = false;
   }
 };
+let teamMembersSnapshot = '';
+async function refreshTeamMembers() {
+  const members = await request('/team/members');
+  const snapshot = JSON.stringify(members);
+  if (snapshot === teamMembersSnapshot) return;
+  teamMembersSnapshot = snapshot;
+  document.querySelector('#team-members').replaceChildren(...members.map(member => {
+    const item = element('li');
+    const revoke = element('button', 'Disconnect ' + member.name);
+    revoke.type = 'button';
+    revoke.onclick = async () => {
+      if (!confirm('Remove dashboard access for ' + member.name + '?')) return;
+      try {
+        await request('/team/revoke', 'team', {id: member.id});
+        await refreshTeamMembers();
+      } catch (error) {
+        teamStatus.textContent = error.message;
+      }
+    };
+    item.append(element('span', member.name), element('small', member.role), revoke);
+    return item;
+  }));
+}
 document.querySelector('#team-stop').onclick = async () => {
   if (!confirm('Disconnect all teammates and invalidate their invitation links?')) return;
   try {
     await request('/team/stop', 'team');
+    await refreshTeamMembers();
     teamLink.hidden = true;
     teamStatus.textContent = 'Team access stopped.';
   } catch (error) {
@@ -1166,6 +1191,9 @@ async function poll() {
     canOpenFolder = !!status.can_open_folder;
     pairButton.hidden = role !== 'admin';
     teamSettings.hidden = !status.can_invite_team;
+    if (activePanel === 'settings' && status.can_invite_team && teamSettings.open) {
+      await refreshTeamMembers().catch(error => { teamStatus.textContent = error.message; });
+    }
     scratch.hidden = role !== 'admin';
     sharedFolders.hidden = role !== 'admin';
     document.querySelector('#default-batch').closest('details').hidden = role !== 'admin';
@@ -1173,7 +1201,7 @@ async function poll() {
     showWorkers(status);
     if (activePanel === 'queue') await refreshJobs();
   } catch (error) {
-    connection.textContent = error.status === 502 ? 'Team host unavailable' : error.status === 403 ? 'Team access expired or revoked' : 'Manager disconnected';
+    connection.textContent = error.status === 502 ? 'Team host unavailable' : error.status === 403 ? 'Team access unavailable' : 'Manager disconnected';
   } finally {
     setTimeout(poll, activePanel === 'queue' ? 1700 : 3000);
   }

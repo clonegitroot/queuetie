@@ -20,9 +20,31 @@ A disposable gateway rehearsal used three distinct identities. The artist submit
 
 All 75 regression tests passed on macOS arm64 with Python 3.14.6 for this build.
 
-The local 0.2.11 testing build includes the signed universal macOS DMG and ZIP, Windows portable and worker ZIPs, Linux Debian and portable packages, and the standalone Blender extension. All seven package checksums passed. The native macOS app passed the startup check and a 0.2.10 → 0.2.11 → 0.2.10 upgrade and rollback rehearsal. The completed frame retained its bytes and timestamp, pending work rendered, and the queue settings and backup were preserved. The Windows build uses command launchers and awaits native installer validation. The [0.2.11 prerelease](https://github.com/clonegitroot/queuetie/releases/tag/v0.2.11) is the user-testing channel.
+The local 0.2.11 testing build includes the signed universal macOS DMG and ZIP, Windows portable and worker ZIPs, Linux Debian and portable packages, and the standalone Blender extension. All seven package checksums passed. The native macOS app passed the startup check and a 0.2.10 → 0.2.11 → 0.2.10 upgrade and rollback rehearsal. The completed frame retained its bytes and timestamp, pending work rendered, and the queue settings and backup were preserved. The Windows build uses command launchers and awaits native installer validation. This was the initial portable testing bundle.
+
+Published the [0.2.11 GitHub prerelease](https://github.com/clonegitroot/queuetie/releases/tag/v0.2.11) at commit `2f1eb21`. It includes the Windows installer and a portable suite with the native Windows app from the matching CI build. All five [platform jobs](https://github.com/clonegitroot/queuetie/actions/runs/47798861654) passed, including Windows and Debian replacement tests. All eight downloaded release packages matched the SHA-256 manifest. The stable update channel still serves 0.2.8.
 
 M8 is open. Studio capacity and recovery under load, a real multi-user studio rehearsal, and release acceptance remain pending. M7's LAN and native installer acceptance checks also remain open.
+
+### Persistent team dashboard access
+
+The host retains accepted memberships across restarts without a daily
+sign-in timer. Only unused invites expire after ten minutes. The team
+listener retains its port, and `QUEUETIE_TEAM_HOST` can advertise a stable
+hostname for new invitations. Browser cookies renew when the dashboard
+opens. The host can disconnect individual dashboard members or everyone
+from Settings.
+
+Three targeted farm tests and seven storage tests passed. The original
+browser and workstation credentials survived a host restart, individual
+revocation survived a second restart, and existing render output remained
+intact. A real Blender rehearsal upgraded a disposable queue from published
+0.2.11 schema 3 to schema 4 and rolled back from a stopped backup. The
+completed PNG kept its exact bytes and modification time. The browser check
+confirmed that disconnecting one teammate left the other teammate listed.
+Schema 4 requires
+a matching manager, and pre-update team sessions require one new invite.
+All 76 regression tests passed on macOS arm64. This change is included in the 0.2.12 preview.
 
 ## M6 follow-up — Blender Geometry Nodes essentials links
 

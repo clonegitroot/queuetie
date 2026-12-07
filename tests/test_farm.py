@@ -1258,6 +1258,11 @@ class FarmTest(unittest.TestCase):
                             for entry in self.request("/workers")["workers"] if entry["id"] == worker))
         self.request("/worker-settings", "worker", id=worker, pool="", drain=0)
         self.until(lambda: self.job(held)["state"] == "Complete")
+        self.stop_process(self.manager)
+        self.manager = self.start_manager()
+        with urlopen(workstation + "/jobs", timeout=5) as response:
+            self.assertEqual({entry["id"] for entry in json.load(response)}, {job, queued, held})
+        self.assertEqual((frame.read_bytes(), frame.stat().st_mtime_ns), original)
         self.request("/team/stop", "team")
         with self.assertRaises(HTTPError) as disconnected:
             urlopen(workstation + "/workers", timeout=5)
@@ -1307,6 +1312,50 @@ class FarmTest(unittest.TestCase):
         self.assertTrue(remote(producer, producer_cookie, route.replace("value=1", "value=-1"), "queue")["ok"])
         self.assertEqual(self.job(job)["priority"], -1)
         self.request("/team/stop", "team")
+
+    def test_team_dashboard_members_survive_restart_and_can_be_revoked_individually(self):
+        def invite(name, role):
+            base, token = self.request("/team/invite", "team", name=name, role=role)["link"].split("/#", 1)
+            login = Request(base + "/team/join", data=b"", headers={"X-Queuetie-Invite": token})
+            with urlopen(login, timeout=5) as response:
+                cookie = response.headers["Set-Cookie"]
+                self.assertIn("Max-Age=31536000", cookie)
+                return base, cookie.split(";", 1)[0]
+
+        def access(base, cookie, path="/workers"):
+            return urlopen(Request(base + path, headers={"Cookie": cookie}), timeout=5)
+
+        base, artist = invite("Fixture artist", "artist")
+        other_base, producer = invite("Fixture producer", "producer")
+        self.assertEqual(base, other_base)
+        unused = self.request("/team/invite", "team", name="Unused", role="viewer")["link"].split("/#", 1)[1]
+        self.stop_process(self.manager)
+        self.manager = self.start_manager()
+        for cookie, role in ((artist, "artist"), (producer, "producer")):
+            with access(base, cookie) as response:
+                self.assertEqual(json.load(response)["role"], role)
+            with access(base, cookie, "/") as response:
+                self.assertIn("Max-Age=31536000", response.headers["Set-Cookie"])
+        with self.assertRaises(HTTPError) as discarded:
+            urlopen(Request(base + "/team/join", data=b"", headers={"X-Queuetie-Invite": unused}), timeout=5)
+        self.assertEqual(discarded.exception.code, 403)
+        discarded.exception.close()
+        with closing(sqlite3.connect(self.root / "queue" / "queue.sqlite")) as db:
+            hashes = {row[0] for row in db.execute("SELECT credential_hash FROM team_members")}
+        self.assertEqual(hashes, {hashlib.sha256(cookie.split("=", 1)[1].encode()).hexdigest()
+                                  for cookie in (artist, producer)})
+        member = next(item for item in self.request("/team/members") if item["role"] == "artist")
+        self.assertEqual(self.request("/team/revoke", "team", id=member["id"])["revoked"], 1)
+        self.stop_process(self.manager)
+        self.manager = self.start_manager()
+        with self.assertRaises(HTTPError) as revoked:
+            access(base, artist)
+        self.assertEqual(revoked.exception.code, 403)
+        revoked.exception.close()
+        with access(base, producer) as response:
+            self.assertEqual(json.load(response)["role"], "producer")
+        self.request("/team/stop", "team")
+        self.assertEqual(self.request("/team/members"), [])
 
     def test_manager_restart_and_scratch_retention(self):
         job = self.submit("restart", end=6)

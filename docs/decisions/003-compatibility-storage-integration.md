@@ -20,3 +20,20 @@ The opt-in asset submission uses `POST /asset-jobs` with a version 1 stored ZIP 
 Store managed content by SHA-256 inside the queue root. Job directories pin verified bytes through hardlinks. Requeues retain the pins and mappings. The 8 GiB store evicts only unpinned content when necessary, and the worker cache is capped at 1 GiB. Keep the queue on a filesystem that supports hardlinks. The manager removes incomplete snapshot staging when it restarts. A stopped backup includes the entire queue root and separate external outputs. Use a copy tool that preserves hardlinks so restored snapshots retain the store’s pin and quota accounting.
 
 Verified shared jobs use a saved, explicitly mapped root on each rendering host. Resolve the file under that root and verify its bytes while copying to private render scratch. Separate render inputs from output destination configuration. Keep existing shared-path jobs available for workflows that cannot yet use a manifest, including unsupported dependency types. Downgrade by restoring the pre-preview backup with its matching manager.
+
+## M8 persistent team access
+
+Persist accepted team dashboard credentials as hashes and reuse the team's
+listener port across manager restarts. One-use invitations remain in memory
+with their ten-minute lifetime. Membership lasts until the host revokes it.
+Browser cookies have a one-year lifetime that renews when the member opens
+the dashboard. Workstation clients retain their existing saved credential
+format. An optional `QUEUETIE_TEAM_HOST` gives new invitations a stable LAN
+hostname without changing which interface the listener binds.
+
+Schema 4 stores membership and the listener port alongside the queue.
+Older managers reject the upgraded schema. Restore a stopped backup to
+roll back, and review team access before bringing a restored backup online.
+Earlier in-memory sessions require a fresh invitation after upgrading.
+The existing trusted-LAN transport and separate worker pairing policy remain
+in place. Use the HTTPS gateway for centrally managed identity.

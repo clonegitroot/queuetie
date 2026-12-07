@@ -7,7 +7,7 @@ from time import time
 from uuid import uuid4
 
 
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 
 
 @contextmanager
@@ -46,6 +46,12 @@ def migrate(db, renderer_id, *, allow_untagged_jobs=True):
             db.execute("""INSERT INTO frame_grants (job_id, frame, attempt_id, state, worker, expires)
                           SELECT job_id, frame, attempt_id, state, worker, expires FROM single_frame_grants""")
             db.execute("DROP TABLE single_frame_grants")
+    if version < 4:
+        db.execute("CREATE TABLE team_settings (id INTEGER PRIMARY KEY CHECK(id = 1), port INTEGER NOT NULL)")
+        db.execute("""CREATE TABLE team_members (
+            id TEXT PRIMARY KEY, credential_hash TEXT NOT NULL UNIQUE,
+            name TEXT NOT NULL, role TEXT NOT NULL, joined REAL NOT NULL
+        )""")
     saved_renderer = db.execute("SELECT renderer_id FROM render_settings WHERE id = 1").fetchone()[0]
     if saved_renderer and saved_renderer != renderer_id:
         raise RuntimeError("This queue uses a different renderer module. Select another queue folder.")

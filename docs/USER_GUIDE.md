@@ -4,7 +4,7 @@ A Blender render manager for a workstation or a private LAN. Submit from Blender
 
 ## Install the full suite
 
-For user testing, download the [0.2.11 prerelease](https://github.com/clonegitroot/queuetie/releases/tag/v0.2.11). Start with a fresh queue or a copy of a stopped queue. The table below links to stable 0.2.8.
+For user testing, download the [0.2.12 prerelease](https://github.com/clonegitroot/queuetie/releases/tag/v0.2.12). Start with a fresh queue or a copy of a stopped queue. The table below links to stable 0.2.8.
 
 Install Blender 4.5 or later. Each suite includes the desktop entry point,
 a LAN worker, and the same Blender extension. The packaged launchers use
@@ -204,9 +204,13 @@ On the manager itself, **Pause local rendering** lets its current work finish
 while compatible remote workers remain eligible. **Stop helping** returns a
 helper to its own queue.
 
-An invite works once and expires in 10 minutes. Team dashboard access lasts up
-to 24 hours while the host stays running. The host can disconnect team
-dashboards from Settings and manage worker pairing separately under Workers.
-Use this preview on a trusted LAN. The team queue currently requires its hosting
-workstation to stay online. For remote access and centralized identity, use the
-HTTPS studio gateway.
+An invite works once and expires in 10 minutes. After joining, dashboard
+access survives manager restarts and stays valid until the host revokes it.
+Browser sign-ins renew their saved cookie when they open the dashboard. The
+host can disconnect one teammate or everyone under **Settings → Share with
+your team**. Worker pairing is managed separately under Workers.
+
+The host must be online to serve the queue. Use a reserved LAN address, or
+set `QUEUETIE_TEAM_HOST` to a trusted LAN hostname before creating invites so
+the saved endpoint survives address changes. Use this team mode on a trusted
+LAN. For remote access and centralized identity, use the HTTPS studio gateway.
