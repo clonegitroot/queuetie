@@ -56,6 +56,17 @@ Set `QUEUETIE_TLS_CERT`, `QUEUETIE_TLS_KEY`, and `QUEUETIE_WORKER_HOST` to
 enable HTTPS for workers with a certificate they trust. Keep the queue volume
 private. The local test setup retains compatible trusted-LAN defaults.
 
+On the local queue host, **Settings → Network & pairing** can manage discovery,
+individual pairing, the worker and team hostnames, and paths to the worker HTTPS
+certificate and key. Saves apply after restarting the manager. Launch flags override
+their corresponding controls. The dashboard reads and writes this configuration
+only on the local host. Reverse-proxy credentials, network binds and ports, and
+deployment paths remain part of the service launch configuration.
+
+The queue backup includes `network-settings.json`. Back up certificates and keys
+stored outside the queue separately. When changing the address or switching from
+shared links to individual credentials, issue replacement links where needed.
+
 Set `QUEUETIE_DISCOVERY=1` on an HTTPS manager with strict pairing to
 answer discovery requests on UDP port 8767 on the private IPv4 LAN. In the
 standalone worker launcher, type `?` at the pairing prompt to list reported

@@ -4,162 +4,357 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>queuetie · Render queue</title>
 <style>
-:root{color-scheme:dark;font:15px/1.5 system-ui,sans-serif;background:#111412;color:#edf1eb;--panel:#1a1f1b;--line:#364138;--muted:#aab8ac;--green:#caf29c;--orange:#ffd6a4}
-*{box-sizing:border-box}body{max-width:1460px;margin:auto;padding:18px clamp(14px,4vw,48px) 48px}
-header,.line,.controls,.section-bar{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
-header{padding-bottom:14px;border-bottom:1px solid var(--line);margin-bottom:26px}.brand{font-weight:760;font-size:1.55rem;letter-spacing:-.08em}
-header span,.muted,p,small{color:var(--muted)}h1{font-size:clamp(2rem,4.4vw,3.8rem);line-height:1;letter-spacing:-.065em;margin:8px 0 14px}
-h2,h3,p{margin:0}h2{font-size:1.05rem}h3{font-size:1.1rem;overflow-wrap:anywhere}code{overflow-wrap:anywhere}
-button,input,select{font:inherit;border:1px solid var(--line);background:#222a24;color:inherit;padding:7px 10px;border-radius:8px}
-button{cursor:pointer}button:disabled{opacity:.55;cursor:default}button.active,.primary{background:var(--green);color:#15200f;border-color:var(--green)}
-a{color:var(--green)}:focus-visible{outline:2px solid var(--green);outline-offset:3px}
-nav{display:flex;flex-wrap:wrap;gap:5px}.tabs button{background:transparent}.tabs button.active{background:#293827;color:var(--green);border-color:#476047}
-.toolbar{display:flex;flex-wrap:wrap;justify-content:space-between;gap:10px;margin-bottom:14px}.toolbar input[type=search]{width:min(230px,100%)}.filters button,.view-toggle button{padding:5px 10px}
-article,.settings-card,.workers,.empty{background:var(--panel);border:1px solid var(--line);border-radius:11px;padding:14px;margin-bottom:9px}
-.worker-list{list-style:none;padding:0;margin:8px 0 0}.worker-list li{padding:10px 0;border-top:1px solid var(--line);overflow-wrap:anywhere}
-.worker-list small{display:block}.pair input{display:block;width:min(100%,520px);margin-top:8px}.pair p{margin-top:8px}
-.settings-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(290px,100%),1fr));gap:12px;align-items:start}
-.settings-grid details{margin-top:0}.settings-grid details[open] summary{margin-bottom:10px}
-progress{width:100%;height:7px;display:block;margin:7px 0 9px;accent-color:var(--green)}
-.state{color:var(--green);font-size:.77rem;white-space:nowrap;border:1px solid #495a49;border-radius:999px;padding:2px 8px}.state[data-state="Failed"],.state[data-state="Aborted"],.error{color:var(--orange)}
-.error{overflow-wrap:anywhere;margin-top:8px}.actions{display:flex;flex-wrap:wrap;align-items:center;gap:7px;margin:9px 0 0}.actions button,.actions a{font-size:.86rem}
-.actions label,.range label{display:grid;gap:4px;font-size:.81rem;color:var(--muted)}.danger{color:#ffb5a7}
-.job-fold{padding:1px 8px;align-self:start}.job-fold+h3{flex:1;min-width:0}.frame-ranges{max-height:140px;overflow:auto;overflow-wrap:anywhere;margin-top:8px}.frames{display:flex;gap:8px;overflow:auto;margin-top:9px;padding-bottom:3px}.frames button{position:relative;flex:none;padding:0;border:0;text-align:left;background:transparent}
-.job-toolbar{display:flex;align-items:baseline;gap:6px 12px;flex-wrap:wrap}.job-toolbar>.actions:empty,.job-card>.error:empty{display:none}.job-toolbar>.job-details[open]{flex:1 1 100%}
-.job-previews{display:flex;align-items:center;gap:6px;min-width:0}.job-previews .frames{flex:0 1 auto;min-width:0}.more-frames{flex:none}
-.frames img{display:block;width:94px;height:53px;object-fit:contain;background:#111412;border-radius:6px}.frames small{display:block;margin-top:2px}
-details{margin-top:9px}summary{cursor:pointer;color:var(--muted)}.range{display:flex;gap:8px;flex-wrap:wrap;align-items:end;margin-top:8px}.range input{width:7em}
-.job-details[open]{border-top:1px solid var(--line);padding-top:8px}.job-output{display:block;overflow-wrap:anywhere;margin-top:8px}
-dialog{background:var(--panel);color:inherit;max-width:min(95vw,1100px);border:1px solid var(--line);border-radius:14px;padding:12px}
-dialog::backdrop{background:#000c}dialog img{max-width:100%;max-height:76vh;display:block;margin:10px auto 0}
-.board{display:grid;grid-template-columns:repeat(5,minmax(210px,1fr));gap:9px;overflow-x:auto;padding-bottom:10px}
-.board-column{background:#151a16;border:1px solid #29342c;border-radius:10px;padding:8px;min-height:110px}.board-column>h2{font-size:.85rem;margin:0 0 8px}.board article{padding:9px}
-@media (min-width:800px){
-  :root{font-size:13px;line-height:1.35}
-  body{max-width:1700px;padding:12px clamp(18px,2.4vw,36px) 28px}
-  header,.line,.controls,.section-bar{gap:7px}
-  header{justify-content:flex-start;gap:16px;margin-bottom:12px;padding-bottom:8px}
-  header .tabs{margin-right:auto}.brand{font-size:18px;letter-spacing:-.04em}
-  #connection{font-size:11px}
-  h1{font-size:23px;letter-spacing:-.035em;margin:4px 0 9px}
-  h2{font-size:13px}h3{font-size:13px}small{font-size:11px}
-  button,input,select{min-height:26px;padding:3px 7px;border-radius:5px}
-  .toolbar{align-items:center;gap:6px;margin-bottom:7px}.toolbar .controls{flex-wrap:nowrap}
-  .toolbar input[type=search]{width:185px;min-width:0}
-  .filters button,.view-toggle button{padding:3px 7px}
-  article,.settings-card,.workers,.empty{border-radius:7px;padding:8px 10px;margin-bottom:5px}
-  .settings-grid{gap:7px;grid-template-columns:repeat(auto-fit,minmax(min(275px,100%),1fr))}
-  .settings-grid details[open] summary{margin-bottom:6px}
-  .worker-list{margin:4px 0 0}.worker-list li{padding:5px 0}
-  #workers>li{display:grid;grid-template-columns:minmax(135px,1fr) minmax(0,2fr) auto;align-items:baseline;gap:4px 12px}
-  #workers .worker-name{font-weight:600}#workers>li>details{margin:0}#workers>li>details[open]{grid-column:1/-1}
-  .pair input,.pair p,#pair-status,#pair-link{margin-top:5px}
-  details,.range,.error,.job-output{margin-top:5px}
-  .state{font-size:10px;padding:1px 5px}
-  .state[data-state="Rendering"]{background:#2d422b}
-  .state[data-state="Queued"],.state[data-state="Paused"]{color:var(--muted);border-color:var(--line)}
-  .actions{gap:4px;margin-top:5px}.actions button,.actions a{font-size:11px}
-  .job-fold{padding:0 5px;min-height:22px;align-self:center}
-  .job-overview{display:flex;flex-wrap:wrap;align-items:center;gap:3px 10px;min-width:0}
-  .job-heading{flex:1 1 210px;min-width:0;justify-content:flex-start}
-  .job-stats{display:flex;flex-wrap:wrap;align-items:center;gap:6px;font-variant-numeric:tabular-nums}
-  .job-stats progress{width:93px;height:4px;margin:0}
-  .job-toolbar{gap:4px 8px}
-  .job-toolbar>.actions,.job-toolbar>.job-details{margin-top:0}
-  .job-details[open]{padding-top:5px}
-  .job-previews .frames{gap:4px;margin:0;padding:0}
-  .frames img{width:58px;height:33px;border-radius:3px}.frames small{font-size:10px;margin-top:0}
-  .more-frames{font-size:11px}
-  .board{gap:5px;grid-template-columns:repeat(5,minmax(186px,1fr))}
-  .board-column{padding:5px;border-radius:7px}.board-column>h2{font-size:11px;margin:0 0 4px}.board article{padding:6px}
-  .board .job-heading{flex-basis:100%}.board .job-previews,.board .job-toolbar{margin-top:4px}
+:root {
+  color-scheme: light dark;
+  font: 14px/1.5 system-ui, -apple-system, sans-serif;
+  --canvas: #f3f2ee;
+  --panel: #fffefa;
+  --raised: #eeece6;
+  --line: #dedbd1;
+  --text: #22241e;
+  --muted: #585d52;
+  --accent: #435b32;
+  --accent-wash: #e8efdf;
+  --button-text: #fff;
+  --warm: #8c4a26;
+  --warm-wash: #faecdf;
+  --danger: #a53438;
+  --shadow: 0 2px 6px #28241909;
+  background: var(--canvas);
+  color: var(--text);
 }
-@media (min-width:980px){
-  #queue>article{display:grid;grid-template-columns:minmax(0,1fr) auto auto;column-gap:8px;row-gap:4px;align-items:center}
-  #queue>article>.job-overview{grid-column:1;grid-row:1}
-  #queue>article>.job-previews{grid-column:3;grid-row:1;width:max-content;max-width:250px;justify-self:end}
-  #queue>article>.job-toolbar{grid-column:2;grid-row:1;justify-self:end}
-  #queue>article>.job-toolbar:has(.job-details[open]){grid-column:1/-1;grid-row:2;justify-self:stretch}
-  #queue>article>.error{grid-column:1/-1;margin:0}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --canvas: #151712;
+    --panel: #1d201a;
+    --raised: #262a22;
+    --line: #373c31;
+    --text: #f1f0e9;
+    --muted: #b6b9aa;
+    --accent: #cae69f;
+    --accent-wash: #303d25;
+    --button-text: #182215;
+    --warm: #f0bf93;
+    --warm-wash: #3a2d24;
+    --danger: #ffabb0;
+    --shadow: 0 2px 8px #0002;
+  }
 }
-@media (max-width:799px){.job-stats progress{margin-top:4px}.job-toolbar>.job-details{margin-top:6px}}
-[hidden]{display:none!important}@media(max-width:680px){header{margin-bottom:18px}.toolbar{display:grid}.toolbar input[type=search]{width:100%}.board{grid-template-columns:repeat(5,minmax(190px,1fr))}}
+* { box-sizing: border-box; }
+body { max-width: 1540px; margin: auto; padding: 0 clamp(16px, 4vw, 56px) 48px; }
+h1, h2, h3, p { margin: 0; }
+h1 { font-size: clamp(2.15rem, 5vw, 3.2rem); line-height: 1.05; letter-spacing: -.06em; }
+h2 { font-size: 1.13rem; letter-spacing: -.023em; }
+h3 { font-size: 1rem; overflow-wrap: anywhere; }
+p, small, .muted, code { color: var(--muted); }
+small { font-size: .86rem; }
+code { overflow-wrap: anywhere; }
+a { color: var(--accent); text-underline-offset: .18em; }
+button, input, select {
+  max-width: 100%; min-height: 34px; padding: 5px 10px;
+  border: 1px solid var(--line); border-radius: 8px; background: var(--panel); color: inherit; font: inherit;
+}
+button { cursor: pointer; font-weight: 560; }
+button:hover:not(:disabled) { background: var(--raised); }
+button:disabled { opacity: .55; cursor: default; }
+.primary, .primary:hover:not(:disabled) { border-color: var(--accent); background: var(--accent); color: var(--button-text); }
+.primary:hover:not(:disabled) { filter: brightness(.93); }
+input[type=checkbox] { min-height: auto; margin: 0 .4em 0 0; accent-color: var(--accent); }
+input[type=search] { width: min(230px, 100%); }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+header, .line, .controls, .section-bar, .page-heading, .toolbar, .actions {
+  display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+}
+header, .line, .section-bar, .page-heading, .toolbar { justify-content: space-between; }
+header { min-height: 68px; gap: 10px 24px; border-bottom: 1px solid var(--line); }
+.brand { display: flex; align-items: center; gap: 9px; font-size: 1.55rem; font-weight: 760; letter-spacing: -.07em; }
+.brand-mark { width: 23px; height: 23px; display: grid; align-content: center; gap: 2px; padding: 4px; background: var(--accent); border-radius: 6px; }
+.brand-mark i { height: 2px; background: var(--button-text); border-radius: 1px; }
+.brand-mark i:nth-child(2) { width: 75%; }
+.brand-mark i:nth-child(3) { width: 48%; }
+nav { display: flex; flex-wrap: wrap; gap: 3px; }
+.tabs { margin-right: auto; }
+.tabs button, .filters button, .view-toggle button { border-color: transparent; background: transparent; }
+.tabs button.active, .filters button.active, .view-toggle button.active { background: var(--accent-wash); color: var(--accent); }
+.connection { display: inline-flex; gap: 7px; align-items: center; font-size: .82rem; color: var(--muted); }
+.connection::before { content: ""; width: 7px; height: 7px; background: var(--warm); border-radius: 50%; }
+.connection[data-online="true"]::before { background: var(--accent); box-shadow: 0 0 0 3px var(--accent-wash); }
+.page-heading { margin: 32px 0 22px; align-items: end; }
+.page-heading p { max-width: 56ch; margin-top: 7px; }
+.queue-overview { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); margin: 0 0 19px; }
+.queue-overview > div { display: flex; align-items: baseline; gap: 8px; padding: 2px 14px; border-left: 1px solid var(--line); }
+.queue-overview > div:first-child { padding-left: 0; border-left: 0; }
+.queue-overview dt { order: 2; color: var(--muted); }
+.queue-overview dd { margin: 0; font-size: 1.53rem; font-weight: 660; font-variant-numeric: tabular-nums; }
+.toolbar { padding: 5px; background: var(--panel); border: 1px solid var(--line); border-radius: 11px; margin-bottom: 11px; }
+.toolbar .controls { gap: 5px; flex-wrap: nowrap; }
+.view-toggle { border-left: 1px solid var(--line); padding-left: 4px; }
+article, .settings-card, .workers, .empty, .connection-card {
+  background: var(--panel); border: 1px solid var(--line); border-radius: 13px; padding: 13px 15px; box-shadow: var(--shadow);
+}
+article, .empty { margin-bottom: 7px; }
+.empty { padding: 19px; }
+#first-render { border-left: 3px solid var(--accent); }
+#first-render ol { margin: 10px 0; padding-left: 21px; }
+#first-render li + li { margin-top: 5px; }
+.settings-grid { max-width: 1060px; display: grid; grid-template-columns: repeat(2, minmax(0,1fr)); gap: 16px; }
+.settings-card > h2, .connection-card > h2 { margin-bottom: 7px; }
+.settings-card p + form, .settings-card form + p, .settings-card details p + div { margin-top: 8px; }
+.connection-card details p + form, .connection-card details p + p { margin-top: 7px; }
+.settings-section > details, .connection-card > details { margin-top: 10px; padding-top: 9px; border-top: 1px solid var(--line); }
+.settings-section > details > summary, .connection-card > details > summary { color: var(--text); font-weight: 560; }
+.settings-grid form:not(.actions), .connection-card form, .workers-layout form { display: flex; flex-wrap: wrap; gap: 8px; align-items: end; }
+.settings-grid form label, .workers-layout form label { display: grid; gap: 3px; }
+.settings-grid form label:has(input[type=checkbox]) { display: flex; align-items: center; align-self: center; }
+.workers-layout { display: grid; grid-template-columns: minmax(0, 1.45fr) minmax(280px, 1fr); gap: 16px; align-items: start; }
+.worker-sidebar { display: grid; gap: 12px; }
+.worker-list { list-style: none; padding: 0; margin: 8px 0 0; }
+.worker-list li { padding: 9px 0; border-top: 1px solid var(--line); overflow-wrap: anywhere; }
+.worker-list small { display: block; }
+.worker-name { font-weight: 650; }
+#workers > li { display: grid; grid-template-columns: minmax(105px, 1fr) minmax(0, 1.7fr) auto; align-items: baseline; gap: 4px 10px; }
+#workers > li > details { margin-top: 0; }
+#workers > li > details[open] { grid-column: 1 / -1; }
+#pair-link, #team-link { display: block; width: 100%; margin-top: 8px; }
+#pair-status, #nearby-status, #workstation-error, #team-status, #asset-status { font-size: .9rem; }
+#workstation-connect input { width: min(305px, 100%); }
+#workstation-connect label { width: 100%; }
+#nearby-approve label { min-width: 0; }
+#nearby-approve input { max-width: 110px; }
+#network-settings-form { display: block; }
+#network-fields { display: grid; gap: 10px; min-width: 0; border: 0; margin: 0; padding: 0; }
+#network-fields :is(input[type=text], details) { width: 100%; }
+#network-fields details label + label { margin-top: 7px; }
+#network-message { margin-top: 8px; }
+progress { width: 100%; height: 5px; accent-color: var(--accent); display: block; }
+.state { color: var(--muted); background: var(--raised); font-size: .77rem; white-space: nowrap; border-radius: 999px; padding: 3px 8px; }
+.state[data-state="Rendering"], .state[data-state="Complete"] { background: var(--accent-wash); color: var(--accent); }
+.state[data-state="Failed"], .state[data-state="Aborted"] { color: var(--warm); background: var(--warm-wash); }
+.error { color: var(--warm); overflow-wrap: anywhere; margin-top: 5px; }
+.danger { color: var(--danger); }
+.actions { margin: 7px 0 0; }
+.actions button, .actions a, .worker-list details { font-size: .87rem; }
+.actions label, .range label { display: grid; gap: 4px; font-size: .86rem; color: var(--muted); }
+summary { cursor: pointer; color: var(--muted); }
+details { margin-top: 7px; }
+details[open] > summary { margin-bottom: 7px; }
+.range { display: flex; gap: 8px; flex-wrap: wrap; align-items: end; margin-top: 8px; }
+.range input { width: 7em; }
+.job-overview { display: grid; gap: 4px; min-width: 0; }
+.job-heading { justify-content: flex-start; flex-wrap: nowrap; }
+.job-fold { padding: 0 4px; min-width: 24px; min-height: 24px; background: transparent; border-color: transparent; }
+.job-heading h3 { min-width: 0; }
+.job-stats { display: flex; flex-wrap: wrap; align-items: center; gap: 7px 12px; padding-left: 32px; font-variant-numeric: tabular-nums; }
+.job-stats progress { width: 88px; }
+.job-toolbar { display: flex; align-items: baseline; gap: 7px 12px; flex-wrap: wrap; }
+.job-toolbar > .actions:empty, .job-card > .error:empty { display: none; }
+.job-toolbar > .job-details[open] { flex: 1 1 100%; border-top: 1px solid var(--line); padding-top: 9px; }
+.job-toolbar > .job-details { font-size: .9rem; }
+.job-output { display: block; margin-top: 8px; }
+.frame-ranges { max-height: 140px; overflow: auto; overflow-wrap: anywhere; }
+.frames { display: flex; gap: 5px; overflow: auto; padding: 2px 3px 4px; }
+.frames button { flex: none; padding: 0; border: 0; background: transparent; }
+.frames button:hover:not(:disabled) { background: var(--accent-wash); }
+.frames img { display: block; width: 64px; height: 37px; object-fit: contain; background: #141414; border-radius: 4px; }
+.frames small { display: block; font-size: .73rem; }
+.job-previews { display: flex; align-items: center; gap: 5px; min-width: 0; }
+.job-previews .frames { min-width: 0; }
+.more-frames { flex: none; font-size: .8rem; }
+.board { display: grid; grid-template-columns: repeat(5, minmax(210px, 1fr)); gap: 8px; overflow-x: auto; padding-bottom: 9px; }
+.board-column { background: var(--raised); border: 1px solid var(--line); border-radius: 12px; padding: 8px; min-height: 110px; }
+.board-column > h2 { margin-bottom: 8px; font-size: .89rem; }
+.board article { padding: 8px; }
+dialog { background: var(--panel); color: inherit; max-width: min(94vw, 1100px); border: 1px solid var(--line); border-radius: 14px; padding: 16px; }
+dialog::backdrop { background: #181914c9; }
+dialog img { max-width: 100%; max-height: 76vh; display: block; margin: 10px auto 0; }
+[hidden] { display: none !important; }
+@media (min-width: 1090px) {
+  #queue > article { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; align-items: center; gap: 6px 12px; }
+  #queue > article > .job-overview { grid-column: 1; grid-row: 1; }
+  #queue > article > .job-previews { grid-column: 3; grid-row: 1; max-width: 270px; }
+  #queue > article > .job-toolbar { grid-column: 2; grid-row: 1; }
+  #queue > article > .job-toolbar:has(.job-details[open]) { grid-column: 1 / -1; grid-row: 2; }
+  #queue > article > .error { grid-column: 1 / -1; }
+  #queue > article > .job-toolbar > .actions, #queue > article > .job-toolbar > .job-details { margin-top: 0; }
+}
+@media (max-width: 750px) {
+  .workers-layout, .settings-grid { grid-template-columns: minmax(0, 1fr); }
+  .worker-sidebar { grid-row: 1; }
+  .page-heading { margin: 24px 0 17px; }
+}
+@media (max-width: 500px) {
+  header { gap: 4px 8px; padding: 9px 0; }
+  header .tabs { order: 3; flex-basis: 100%; }
+  .connection { margin-left: auto; }
+  .queue-overview > div { flex-direction: column; gap: 0; padding: 0 7px; font-size: .82rem; }
+  .toolbar .controls { width: 100%; justify-content: space-between; }
+  input[type=search] { width: min(180px, 55%); }
+  #workers > li { grid-template-columns: 1fr auto; }
+  #workers > li > small { grid-column: 1 / -1; }
+}
 </style>
-<header><div class="brand">queuetie</div>
+<header><div class="brand"><span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i></span>queuetie</div>
 <nav class="tabs" aria-label="Dashboard sections"><button data-panel="queue">Queue</button><button data-panel="workers">Workers</button><button data-panel="settings">Settings</button></nav>
-<span id="connection" role="status">Connecting…</span></header>
+<span id="connection" class="connection" role="status">Connecting…</span></header>
 <dialog id="updates"><div class="line"><strong>queuetie updates</strong>
 <form method="dialog"><button>Close</button></form></div>
 <div class="actions"><button type="button" id="update-drain" hidden>Drain queue for update</button></div>
 <p id="update-drain-status" role="status"></p>
 <p id="update-status" role="status"></p><div id="update-links" class="actions"></div></dialog>
 <main>
-<section id="panel-queue" aria-label="Queue"><h1>Render queue</h1>
+<section id="panel-queue" aria-labelledby="queue-title">
+<div class="page-heading"><h1 id="queue-title">Render queue</h1></div>
+<dl class="queue-overview" id="queue-overview" aria-label="Queue at a glance" hidden>
+  <div><dt>Rendering</dt><dd id="rendering-count">0</dd></div>
+  <div><dt>Waiting to start</dt><dd id="queued-count">0</dd></div>
+  <div><dt>Ready to review</dt><dd id="review-count">0</dd></div>
+</dl>
 <div class="toolbar"><nav class="filters" aria-label="Job filters">
-<button data-filter="active">In progress</button><button data-filter="history">History</button><button data-filter="all">All jobs</button></nav>
+<button data-filter="active">Active jobs</button><button data-filter="history">History</button><button data-filter="all">All jobs</button></nav>
 <div class="controls"><input id="job-search" type="search" aria-label="Search jobs" placeholder="Search jobs">
 <nav class="view-toggle" aria-label="Queue layout"><button data-layout="list">List</button><button data-layout="board">Board</button></nav></div></div>
 <section class="empty" id="first-render" aria-labelledby="first-render-title" hidden>
-<h2 id="first-render-title">Render your first Blender frames</h2>
+<h2 id="first-render-title">Your first test render</h2>
 <ol>
 <li>In Blender, install <strong>Install in Blender.zip</strong> via <strong>Preferences → Get Extensions → Install from Disk</strong>. Enable <strong>Allow Online Access</strong>.</li>
 <li>Save a simple scene. In <strong>Output Properties → queuetie</strong>, choose <strong>Test Frames</strong>.</li>
-<li>Click a frame to review it. To render the sequence, open <strong>Job details → Queue full render</strong>, confirm the frame range, and submit.</li>
+<li>Click a frame to review it. Choose <strong>Queue full render</strong> on the test job, then confirm the frame range.</li>
 </ol>
 <details><summary>Render with another computer</summary>
 <p>Use <strong>Pair worker</strong> in Workers or ask your farm administrator for a link. On the other computer, open the queuetie worker launcher, paste the link, and wait for the worker to show as online before submitting. Use the same Blender version on both computers.</p>
-<p>To confirm the other computer renders the test, choose <strong>Workers → This workstation → Pause local rendering</strong> on the manager before submitting. Check the completed job’s <strong>Activity and attempts</strong> for the worker, then resume local rendering.</p>
+<p>To confirm the other computer renders the test, choose <strong>Workers → This computer → Pause local rendering</strong> on the manager before submitting. Check the completed job’s <strong>Activity and attempts</strong> for the worker, then resume local rendering.</p>
 <div class="actions"><button type="button" id="first-render-workers">Open Workers</button></div>
 </details>
 </section>
 <div id="queue"></div></section>
-<section id="panel-workers" aria-label="Workers" hidden><div class="section-bar"><h1>Workers</h1>
-<div class="pair"><button class="primary" type="button" id="pair-worker">Pair worker</button></div></div>
-<p id="pair-status" role="status" hidden></p><input id="pair-link" aria-label="Worker pairing link" readonly hidden>
-<details class="settings-card" id="nearby-pairing" hidden><summary>Nearby workers</summary>
-<p>On the worker, type <strong>?</strong> in the launcher and choose this manager.</p>
-<form id="nearby-approve" hidden>
-<label>Worker <select name="worker" required></select></label>
-<label>One-time passcode <input name="code" inputmode="numeric" pattern="[0-9]{8}" maxlength="8" autocomplete="off" required></label>
-<button type="submit">Set passcode</button>
-</form>
-<p id="nearby-status" role="status"></p>
-</details>
-<details class="settings-card" id="workstation-settings" hidden><summary>This workstation</summary>
-<p id="workstation-state" role="status"></p>
-<div class="actions"><button type="button" id="workstation-pause">Pause local rendering</button></div>
-<form id="workstation-connect">
-<label>Team invite or worker pairing link <input name="link" type="password" required autocomplete="off" maxlength="2048"></label>
-<button type="submit" value="join-team">Join team queue</button>
-<button type="submit" value="join">Render for another queue</button>
-</form>
-<button type="button" id="workstation-leave" hidden>Stop helping</button>
-<p id="workstation-error" class="error" role="status"></p>
-</details>
-<div class="workers"><ul class="worker-list" id="workers"></ul></div>
-<details id="profiles"><summary>Worker performance</summary><ul id="profile-list" class="worker-list"></ul></details></section>
-<section id="panel-settings" aria-label="Settings" hidden><h1>Settings</h1><div class="settings-grid">
-<details class="settings-card" open><summary>Dashboard</summary><label><input id="show-previews" type="checkbox"> Show frame previews in the queue</label>
-<p><button type="button" id="check-update">Check for updates</button></p></details>
-<details class="settings-card" id="team-settings" hidden><summary>Share with your team</summary>
-<p>Invite teammates on your trusted local network. Keep this manager open while they work.</p>
-<form id="team-invite">
-<label>Name <input name="name" required maxlength="80" autocomplete="off"></label>
-<label>Access <select name="role"><option value="viewer">View queue</option><option value="producer">View and prioritize jobs</option><option value="artist">Manage jobs</option><option value="admin">Manage jobs and workers</option></select></label>
-<label><input name="render" type="checkbox" value="yes" checked> Allow workstation rendering</label>
-<button type="submit">Create invite</button>
-</form>
-<p id="team-status" role="status"></p><input id="team-link" aria-label="Team invite link" readonly hidden>
-<ul id="team-members" class="worker-list" aria-label="Team members"></ul>
-<button type="button" id="team-stop">Disconnect all teammates</button>
-</details>
-<details class="settings-card"><summary>Render settings</summary><div id="default-batch"></div><p><small>Default for new jobs. Each task loads the Blender scene once.</small></p></details>
-<details class="settings-card" id="shared-folders"><summary>Shared asset folders</summary>
-<p>Set one mapping for each shared folder. Start with the folder on this computer, then add where that same folder appears on your other machines.</p>
-<div id="asset-mappings"></div><div class="actions"><button type="button" id="add-asset">Add shared folder</button>
-<button type="button" id="save-assets">Save mappings</button></div><p id="asset-status" role="status"></p></details>
-<details class="settings-card" id="scratch-settings"><summary>Scratch storage</summary><div id="scratch-form"></div></details>
-</div></section></main>
+<section id="panel-workers" aria-labelledby="workers-title" hidden>
+  <div class="page-heading"><div><h1 id="workers-title">Rendering computers</h1><p>See which computers can help render this queue.</p></div></div>
+  <div class="workers-layout">
+    <div class="workers">
+      <h2>Computers on this queue</h2>
+      <ul class="worker-list" id="workers"></ul>
+      <details id="profiles"><summary>Render performance</summary><ul id="profile-list" class="worker-list"></ul></details>
+    </div>
+    <div class="worker-sidebar">
+      <section class="connection-card" id="pairing-card" aria-labelledby="pair-title" hidden>
+        <h2 id="pair-title">Add a computer</h2>
+        <p>On the other computer, open the queuetie worker launcher and paste the pairing link.</p>
+        <div class="actions"><button class="primary" type="button" id="pair-worker">Pair worker</button></div>
+        <p id="pair-status" role="status" hidden></p>
+        <input id="pair-link" aria-label="Worker pairing link" readonly hidden>
+        <details id="nearby-pairing">
+          <summary>Nearby workers</summary>
+          <div id="nearby-unavailable" hidden>
+            <p>Use <strong>Pair worker</strong> to add a computer by link, or turn on secure discovery in Settings.</p>
+            <div class="actions"><button type="button" id="open-network-settings" hidden>Open network settings</button></div>
+          </div>
+          <div id="nearby-controls" hidden>
+            <p>On the worker, type <strong>?</strong> in the launcher and choose this manager.</p>
+            <div class="actions"><button type="button" class="copy-host-trust" hidden>Copy host trust code</button></div>
+            <input class="host-trust-value" aria-label="Host trust code" readonly hidden>
+            <p class="host-trust-message" role="status"></p>
+            <form id="nearby-approve" hidden>
+              <label>Worker <select name="worker" required></select></label>
+              <label>One-time passcode <input name="code" inputmode="numeric" pattern="[0-9]{8}" maxlength="8" autocomplete="off" required></label>
+              <button type="submit">Set passcode</button>
+            </form>
+            <p id="nearby-status" role="status"></p>
+          </div>
+        </details>
+      </section>
+      <section class="connection-card" id="workstation-settings" aria-labelledby="workstation-title" hidden>
+        <h2 id="workstation-title">This computer</h2>
+        <p id="workstation-state" role="status"></p>
+        <div class="actions"><button type="button" id="workstation-pause">Pause local rendering</button>
+          <button type="button" id="workstation-leave" hidden>Leave the other queue</button></div>
+        <details id="workstation-join">
+          <summary>Join another queue</summary>
+          <form id="workstation-connect">
+            <label>Invite or pairing link <input name="link" type="password" required autocomplete="off" maxlength="2048"></label>
+            <button type="submit" value="join-team">Join team queue</button>
+            <button type="submit" value="join">Render for another queue</button>
+          </form>
+        </details>
+        <p id="workstation-error" class="error" role="status"></p>
+      </section>
+    </div>
+  </div>
+</section>
+<section id="panel-settings" aria-labelledby="settings-title" hidden>
+  <div class="page-heading"><h1 id="settings-title">Settings</h1></div>
+  <div class="settings-grid">
+    <section class="settings-card settings-section" id="rendering-settings">
+      <h2>Rendering &amp; files</h2>
+      <details id="shared-folders"><summary>Shared asset folders</summary>
+        <p>Add the same shared folder as it appears on each computer.</p>
+        <div id="asset-mappings"></div>
+        <div class="actions"><button type="button" id="add-asset">Add shared folder</button>
+          <button type="button" id="save-assets">Save mappings</button></div>
+        <p id="asset-status" role="status"></p>
+      </details>
+      <details id="advanced-rendering"><summary>Advanced rendering</summary>
+        <details><summary>Frames per task</summary><div id="default-batch"></div><p><small>Default for new jobs. Each task loads the scene once.</small></p></details>
+        <details id="scratch-settings"><summary>Queue storage</summary><div id="scratch-form"></div></details>
+      </details>
+    </section>
+    <section class="settings-card settings-section" id="team-section" hidden>
+      <h2>Team access</h2>
+      <p>Give teammates access to this queue from another computer.</p>
+      <details id="team-settings"><summary>Share with your team</summary>
+        <form id="team-invite">
+          <label>Name <input name="name" required maxlength="80" autocomplete="off"></label>
+          <label>Access <select name="role"><option value="viewer">View queue</option><option value="producer">View and prioritize jobs</option><option value="artist">Manage jobs</option><option value="admin">Manage jobs and workers</option></select></label>
+          <label><input name="render" type="checkbox" value="yes" checked> Allow workstation rendering</label>
+          <button type="submit">Create invite</button>
+        </form>
+        <p id="team-status" role="status"></p><input id="team-link" aria-label="Team invite link" readonly hidden>
+        <ul id="team-members" class="worker-list" aria-label="Team members"></ul>
+        <button type="button" id="team-stop">Disconnect all teammates</button>
+      </details>
+    </section>
+    <section class="settings-card settings-section" id="network-section" hidden>
+      <h2>Network &amp; pairing</h2>
+      <details id="network-settings">
+        <summary>Secure worker connections</summary>
+        <form id="network-settings-form">
+          <p id="network-managed" hidden><small>Controls set by the launch configuration are locked.</small></p>
+          <fieldset id="network-fields" disabled>
+            <div id="automatic-https" hidden>
+              <p>Let computers find this queue and connect securely. Queuetie prepares the host identity and puts it in each pairing link.</p>
+              <button type="button" class="primary" id="enable-secure-pairing">Set up secure pairing</button>
+              <p><small>After you restart the manager, give each existing worker a new pairing link.</small></p>
+            </div>
+            <div>
+              <label><input type="checkbox" name="discovery" aria-describedby="discovery-help"> Let workers find this queue on the local network</label>
+              <small id="discovery-help">Set up secure pairing first.</small>
+            </div>
+            <details id="network-https">
+              <summary>Advanced network settings</summary>
+              <label><input type="checkbox" name="strict" aria-describedby="strict-help"> Give each worker its own pairing link</label>
+              <small id="strict-help">You can revoke each link separately. Workers using a shared link need a new link when you switch.</small>
+              <label>Worker hostname or IP address <input type="text" name="worker_host" autocomplete="off"></label>
+              <label>HTTPS certificate file path <input type="text" name="certificate" autocomplete="off"></label>
+              <label>HTTPS private key file path <input type="text" name="private_key" autocomplete="off"></label>
+              <p><small>Use a certificate that matches the worker hostname and is trusted by the worker computers.</small></p>
+              <label>Team invitation hostname or IP address <input type="text" name="team_host" autocomplete="off"></label>
+              <p><small>Leave blank to use this computer’s network address.</small></p>
+            </details>
+            <div class="actions"><button type="submit" class="primary">Save network settings</button></div>
+          </fieldset>
+        </form>
+        <p id="network-message" role="status"></p>
+      </details>
+    </section>
+    <section class="settings-card settings-section">
+      <h2>Appearance</h2>
+      <label><input id="show-previews" type="checkbox"> Show frame previews in the queue</label>
+    </section>
+    <section class="settings-card settings-section">
+      <h2>App updates</h2>
+      <button type="button" id="check-update">Check for updates</button>
+    </section>
+  </div>
+</section></main>
 <dialog id="asset-browser" aria-labelledby="asset-browser-title">
 <div class="line"><strong id="asset-browser-title">Choose a shared folder</strong><form method="dialog"><button>Close</button></form></div>
 <p id="asset-browser-path" style="overflow-wrap:anywhere"></p>
@@ -174,9 +369,111 @@ const workersList = document.querySelector('#workers');
 const pairButton = document.querySelector('#pair-worker');
 const pairStatus = document.querySelector('#pair-status');
 const pairLink = document.querySelector('#pair-link');
-const nearbyPanel = document.querySelector('#nearby-pairing');
+const pairingCard = document.querySelector('#pairing-card');
+const nearbyControls = document.querySelector('#nearby-controls');
+const nearbyUnavailable = document.querySelector('#nearby-unavailable');
 const nearbyForm = document.querySelector('#nearby-approve');
 const nearbyStatus = document.querySelector('#nearby-status');
+const networkSection = document.querySelector('#network-section');
+const networkDisclosure = document.querySelector('#network-settings');
+const networkFields = document.querySelector('#network-fields');
+const networkForm = document.querySelector('#network-settings-form');
+const networkLink = document.querySelector('#open-network-settings');
+const networkMessage = document.querySelector('#network-message');
+const networkManaged = document.querySelector('#network-managed');
+const automaticHttps = document.querySelector('#automatic-https');
+const setupSecurePairing = document.querySelector('#enable-secure-pairing');
+const networkNames = ['discovery', 'strict', 'worker_host', 'certificate', 'private_key', 'team_host'];
+let networkOperation = false;
+let networkLoaded = false;
+
+function showNetworkSettings(result) {
+  for (const field of networkNames) {
+    const input = networkForm.elements[field];
+    if (input.type === 'checkbox') input.checked = result.settings[field];
+    else input.value = result.settings[field];
+    input.disabled = result.managed.includes(field);
+  }
+  networkManaged.hidden = !result.managed.length;
+  networkFields.disabled = result.managed.length === networkNames.length;
+  automaticHttps.hidden = !!(result.settings.certificate || result.settings.private_key)
+    || result.managed.some(field => field !== 'team_host');
+  networkForm.elements.discovery.disabled ||= !result.settings.certificate;
+  document.querySelector('#discovery-help').textContent = result.settings.certificate
+    ? 'Workers on this network can request pairing.' : 'Set up secure pairing first.';
+  networkMessage.textContent = result.restart ? 'After active jobs finish, restart queuetie to apply the saved settings.'
+    : result.error || (result.discovery_active
+      ? 'Discovery is on. Workers can now find this queue.'
+      : result.automatic_https ? 'Secure pairing is on. Discovery is off.' : 'Discovery is off.');
+}
+
+networkDisclosure.ontoggle = async () => {
+  if (!networkDisclosure.open || networkLoaded) return;
+  try {
+    showNetworkSettings(await request('/network-settings'));
+    networkLoaded = true;
+  } catch (error) {
+    networkMessage.textContent = error.message;
+  }
+};
+networkLink.onclick = () => {
+  selectPanel('settings');
+  networkDisclosure.open = true;
+  networkDisclosure.querySelector('summary').focus();
+};
+async function saveNetworkSettings(values) {
+  if (networkOperation || networkFields.disabled) return;
+  networkOperation = true;
+  networkFields.disabled = true;
+  networkMessage.textContent = 'Saving network settings…';
+  try {
+    const response = await fetch('/network-settings', {
+      method:'POST', headers:{'X-Queuetie-Action':'network-settings','Content-Type':'application/json'},
+      body:JSON.stringify(values), cache:'no-store'
+    });
+    const result = await response.json();
+    if (!response.ok) throw Error(result.error || 'Could not save network settings.');
+    showNetworkSettings(result);
+  } catch (error) {
+    networkFields.disabled = false;
+    networkMessage.textContent = error.message;
+  } finally {
+    networkOperation = false;
+  }
+}
+setupSecurePairing.onclick = () => saveNetworkSettings({automatic_https:true});
+networkForm.onsubmit = event => {
+  event.preventDefault();
+  return saveNetworkSettings(Object.fromEntries(networkNames.map(field => {
+    const input = networkForm.elements[field];
+    return [field, input.type === 'checkbox' ? input.checked : input.value.trim()];
+  })));
+};
+const trustButton = document.querySelector('.copy-host-trust');
+const trustValue = document.querySelector('.host-trust-value');
+const trustMessage = document.querySelector('.host-trust-message');
+document.querySelector('#nearby-pairing').addEventListener('toggle', async event => {
+  if (!event.target.open || networkSection.hidden) return;
+  try {
+    const {trust_code} = await request('/network-settings');
+    trustButton.hidden = !trust_code;
+    trustValue.value = trust_code || '';
+    trustValue.hidden = true;
+    trustMessage.textContent = '';
+  } catch {
+    trustButton.hidden = true;
+  }
+});
+trustButton.onclick = async () => {
+  try {
+    await navigator.clipboard.writeText(trustValue.value);
+    trustMessage.textContent = 'Trust code copied. Give it to the person setting up the worker.';
+  } catch {
+    trustValue.hidden = false;
+    trustValue.select();
+    trustMessage.textContent = 'Copy this code and give it to the person setting up the worker.';
+  }
+};
 let nearbySnapshot = '';
 function suggestNearbyCode() {
   const number = crypto.getRandomValues(new Uint32Array(1))[0] % 100000000;
@@ -187,8 +484,10 @@ nearbyForm.elements.worker.onchange = () => {
   nearbyStatus.textContent = '';
 };
 function showNearby(workers) {
-  nearbyPanel.hidden = !Array.isArray(workers);
-  if (nearbyPanel.hidden) return;
+  const enabled = Array.isArray(workers);
+  nearbyUnavailable.hidden = enabled;
+  nearbyControls.hidden = !enabled;
+  if (!enabled) return;
   const snapshot = JSON.stringify(workers);
   if (snapshot === nearbySnapshot) return;
   nearbySnapshot = snapshot;
@@ -230,11 +529,11 @@ nearbyForm.onsubmit = async event => {
 const firstRender = document.querySelector('#first-render');
 document.querySelector('#first-render-workers').onclick = () => {
   selectPanel('workers');
-  (pairButton.hidden ? document.querySelector('[data-panel="workers"]') : pairButton).focus();
+  (pairingCard.hidden ? document.querySelector('[data-panel="workers"]') : pairButton).focus();
 };
 const filters = [...document.querySelectorAll('[data-filter]')];
 const activeStates = ['Queued', 'Rendering', 'Paused'];
-const filterNames = {active:'In progress', history:'History', all:'All jobs'};
+const filterNames = {active:'Active jobs', history:'History', all:'All jobs'};
 function preference(key, fallback) {
   try { return localStorage.getItem('queuetie-' + key) || fallback; }
   catch { return fallback; }
@@ -316,13 +615,14 @@ async function request(path, action, values) {
   return result;
 }
 const workstationSettings = document.querySelector('#workstation-settings');
+const workstationJoin = document.querySelector('#workstation-join');
 const workstationConnect = document.querySelector('#workstation-connect');
 const workstationPause = document.querySelector('#workstation-pause');
 const workstationLeave = document.querySelector('#workstation-leave');
 const workstationError = document.querySelector('#workstation-error');
 
 function showWorkstation(state) {
-  workstationConnect.hidden = state.helping;
+  workstationJoin.hidden = state.helping;
   workstationLeave.hidden = !state.helping;
   const rendering = state.helping ? 'workstation rendering' : 'local rendering';
   workstationPause.textContent = (state.paused ? 'Resume ' : 'Pause ') + rendering;
@@ -355,6 +655,7 @@ workstationConnect.onsubmit = async event => {
   const link = new FormData(workstationConnect).get('link');
   if (await changeWorkstation(event.submitter.value, link)) {
     workstationConnect.reset();
+    workstationJoin.open = false;
     if (event.submitter.value === 'join-team') selectPanel('queue');
   }
 };
@@ -374,7 +675,7 @@ document.querySelector('#team-invite').onsubmit = async event => {
     teamLink.value = link;
     teamLink.hidden = false;
     teamLink.select();
-    teamStatus.textContent = 'Send this one-use link to your teammate. Paste it under Workers → This workstation to join from the app. It expires in 10 minutes.';
+    teamStatus.textContent = 'Send this one-use link to your teammate. In the app, they can paste it under Workers → This computer → Join another queue. It expires in 10 minutes.';
   } catch (error) {
     teamStatus.textContent = error.message;
   } finally {
@@ -484,7 +785,7 @@ scratch.ontoggle = async () => {
   try {
     const settings = await request('/render-settings');
     const form = element('form', '', 'range');
-    const label = element('label', 'Keep scratch for (days)');
+    const label = element('label', 'Keep temporary files for (days)');
     const field = element('input');
     field.type = 'number';
     field.min = 0;
@@ -507,7 +808,30 @@ scratch.ontoggle = async () => {
         status.textContent = remove ? formatBytes(result.bytes) + ' reclaimed' : 'Saved · ' + formatBytes(result.bytes) + ' reclaimable';
       } catch (error) { status.textContent = error.message; }
     };
-    panel.replaceChildren(form, status);
+    const retention = element('form', '', 'range');
+    const retentionLabel = element('label', 'Keep finished jobs for (days)');
+    const days = element('input');
+    days.type = 'number';
+    days.min = 0;
+    days.max = 3650;
+    days.required = true;
+    days.value = settings.finished_days;
+    retentionLabel.append(days, element('small', '0 = Keep indefinitely'));
+    const result = element('p', '', 'muted');
+    result.setAttribute('role', 'status');
+    retention.append(retentionLabel, element('button', 'Save retention'));
+    retention.onsubmit = async event => {
+      event.preventDefault();
+      try {
+        await request('/job-retention', 'settings', {days:days.value});
+        result.textContent = 'Retention saved.';
+      } catch (error) { result.textContent = error.message; }
+    };
+    const description = element('p', 'Expired jobs are removed from the queue along with their uploaded scenes and queue-only frames. Files delivered to a separate output folder stay there. Jobs awaiting review or retry are kept.');
+    const location = settings.queue_folder ? element('p', 'Current queue folder · ' + settings.queue_folder) : element('p');
+    panel.replaceChildren(location,
+      element('p', 'Change the queue folder from the desktop launcher after stopping the manager. Server and Linux users can set the queue folder at launch.'),
+      retention, description, result, form, status);
   } catch (error) { panel.textContent = error.message; }
 };
 function formatBytes(bytes) {
@@ -842,7 +1166,7 @@ function jobCard(job) {
   const card = element('article', '', 'job-card');
   card.dataset.job = job.id;
   const heading = element('div', '', 'line job-heading');
-  const state = element('span', job.state, 'state');
+  const state = element('span', {Complete:'Ready to review', Finished:'Done', Failed:'Needs attention'}[job.state] ?? job.state, 'state');
   state.dataset.state = job.state;
   const collapsed = collapsedJobs.has(job.id);
   const fold = element('button', collapsed ? '▸' : '▾', 'job-fold');
@@ -917,8 +1241,15 @@ function jobCard(job) {
   secondary.append(element('summary', 'Job details'));
   const advanced = element('div', '', 'actions');
   secondary.append(jobProgress(job), advanced);
+  const settings = element('details', '', 'job-details');
+  settings.append(element('summary', 'Render settings'));
+  const options = element('div', '', 'actions');
+  settings.append(options);
   const toolbar = element('div', '', 'job-toolbar');
-  toolbar.append(actions, secondary);
+  toolbar.append(actions);
+  if ((role !== 'viewer' && activeStates.includes(job.state))
+      || (canManageJobs() && job.state === 'Failed')) toolbar.append(settings);
+  toolbar.append(secondary);
   if (job.frames.length && job.output_folder && canOpenFolder && canManageJobs()) {
     actions.append(actionButton('Open output folder', status, () => request('/open-output','folder',{id:job.id})));
   }
@@ -939,8 +1270,8 @@ function jobCard(job) {
   }
   const change = (action, value) => request('/queue-action', 'queue', {id: job.id, action, value: value ?? ''});
   if (role !== 'viewer' && activeStates.includes(job.state)) {
+    const priority = element('label', 'Queue priority');
     const select = element('select');
-    select.setAttribute('aria-label', 'Queue priority');
     for (const [value, label] of [[1,'High priority'], [0,'Normal priority'], [-1,'Low priority']]) {
       const option = element('option', label);
       option.value = value;
@@ -951,7 +1282,8 @@ function jobCard(job) {
       try { await change('priority', select.value); select.blur(); await refreshJobs(true); }
       catch (error) { select.value = job.priority; status.textContent = error.message; }
     };
-    advanced.append(select);
+    priority.append(select);
+    options.append(priority);
   }
   if (!canManageJobs()) {
     secondary.append(jobActivity(job));
@@ -963,14 +1295,14 @@ function jobCard(job) {
   if (['Queued', 'Rendering', 'Paused', 'Failed'].includes(job.state)) {
     const assign = element('select');
     assign.setAttribute('aria-label', 'Assign worker');
-    const options = [['','Auto assign'], ['local','Manager only'],
+    const targets = [['','Auto assign'], ['local','Manager only'],
       ...[...new Set(workerOptions.map(worker => worker.pool).filter(Boolean))].map(pool => ['pool:' + pool, 'Pool · ' + pool]),
       ...workerOptions.map(worker => [worker.id, worker.name + (!worker.online ? ' · offline'
         : worker.draining ? ' · draining' : worker.paused ? ' · paused' : '')])];
-    if (job.worker_target && !options.some(([value]) => value === job.worker_target)) {
-      options.push([job.worker_target, 'Previously assigned worker']);
+    if (job.worker_target && !targets.some(([value]) => value === job.worker_target)) {
+      targets.push([job.worker_target, 'Previously assigned worker']);
     }
-    for (const [value, label] of options) {
+    for (const [value, label] of targets) {
       const option = element('option', label);
       option.value = value;
       assign.append(option);
@@ -981,7 +1313,9 @@ function jobCard(job) {
       try { await change(action, assign.value || 'auto'); assign.blur(); await refreshJobs(true); }
       catch (error) { assign.value = job.worker_target; status.textContent = error.message; }
     };
-    advanced.append(assign);
+    const worker = element('label', 'Render on');
+    worker.append(assign);
+    options.append(worker);
     if (job.state === 'Rendering' && job.next_worker != null) {
       actions.append(element('small', 'Reassigning after current frames'));
       actions.append(actionButton('Reassign now', status, () => {
@@ -1026,6 +1360,15 @@ function jobCard(job) {
   });
   const submit = element('button', completedTest ? 'Queue full render' : activeStates.includes(job.state) ? 'Stop & requeue' : 'Requeue');
   requeue.append(submit);
+  if (completedTest && job.state === 'Complete') {
+    const promote = element('button', 'Queue full render', 'primary');
+    promote.onclick = () => {
+      secondary.open = true;
+      details.open = true;
+      inputs[0].focus();
+    };
+    actions.prepend(promote);
+  }
   requeue.onsubmit = async event => {
     event.preventDefault();
     submit.disabled = true;
@@ -1041,16 +1384,16 @@ function jobCard(job) {
       submit.disabled = false;
     }
   };
-  if (['Queued', 'Paused', 'Failed'].includes(job.state)) {
-    const batch = element('details');
-    batch.append(element('summary', 'Frames per task'),
-      batchControl('Frames per task', job.batch_size, value => change('batch', value)));
+  if (['Queued', 'Rendering', 'Paused', 'Failed'].includes(job.state)) {
+    const batch = element('div');
+    batch.append(batchControl('Frames per task', job.batch_size, value => change('batch', value)));
     const suggestion = job.recommended_batch;
+    if (job.state === 'Rendering') batch.append(element('p', 'Changes apply to remaining frames after work in progress finishes.'));
     batch.append(element('small', suggestion == null ? 'Learning from completed frames.' : 'Suggested frames per task: ' + suggestion));
     if (suggestion != null) {
       batch.append(actionButton('Use suggestion', status, () => change('batch', suggestion)));
     }
-    secondary.append(batch);
+    settings.append(batch);
   }
   secondary.append(details, jobActivity(job));
   card.append(toolbar, status);
@@ -1066,6 +1409,10 @@ function renderJobs(force = false) {
   const current = JSON.stringify([filter, jobs, workerOptions, role, rendererID, search, layout, showPreviews, canOpenFolder, visibleLimit]);
   if (!force && previous === current) return;
   previous = current;
+  document.querySelector('#queue-overview').hidden = !jobs.length;
+  document.querySelector('#rendering-count').textContent = active.filter(job => job.state === 'Rendering').length;
+  document.querySelector('#queued-count').textContent = active.filter(job => job.state === 'Queued').length;
+  document.querySelector('#review-count').textContent = history.filter(job => job.state === 'Complete').length;
   for (const button of filters) {
     const key = button.dataset.filter;
     button.classList.toggle('active', key === filter);
@@ -1096,6 +1443,7 @@ function renderJobs(force = false) {
     queue.replaceChildren(board);
   } else {
     const emptyMessage = jobs.length ? 'No jobs in this view.'
+      : rendererID === 'after-effects' && canManageJobs() ? 'In After Effects, run the Queuetie script from File → Scripts.'
       : rendererID && rendererID !== 'blender' && canManageJobs() ? 'Submit a project with submit.py.'
       : 'No jobs yet.';
     queue.replaceChildren(...(visible.length ? visible.map(jobCard)
@@ -1121,21 +1469,26 @@ async function refreshJobs(force = false) {
 function showWorkers(status) {
   const helpers = status.workers || [];
   const count = helpers.filter(worker => worker.online).length;
-  connection.textContent = count ? 'Local manager · ' + count + ' LAN online' : 'Local manager online';
+  const connectionLabel = count ? 'Online · ' + count + ' ' + (count === 1 ? 'worker' : 'workers') : 'Online';
+  if (connection.textContent !== connectionLabel) connection.textContent = connectionLabel;
+  connection.dataset.online = 'true';
   const current = JSON.stringify(status);
   if (current === previousWorkers) return;
   previousWorkers = current;
+  const expanded = new Set([...workersList.querySelectorAll('li > details[open]')]
+    .map(details => details.parentElement.dataset.worker));
   const local = element('li');
-  local.append(element('span', status.manager_name || 'Manager', 'worker-name'), element('small', status.manager_version ? 'Manager · ' + (status.renderer_name || 'Blender') + ' ' + status.manager_version : 'Local renderer'));
+  local.append(element('span', status.manager_name || 'Queue host', 'worker-name'), element('small', status.manager_version ? 'Queue host · ' + (status.renderer_name || 'Blender') + ' ' + status.manager_version : 'Queue host'));
   workersList.replaceChildren(local, ...helpers.map(worker => {
     const item = element('li');
+    item.dataset.worker = worker.id;
     item.append(element('span', worker.name, 'worker-name'));
     const version = worker.version ? (status.renderer_name || 'Blender') + ' ' + worker.version : 'Renderer version unknown';
     const compatible = !worker.version || !status.manager_version || worker.version === status.manager_version;
     const state = !worker.online ? 'Offline'
       : worker.draining ? (worker.frame == null ? 'Drained by administrator' : 'Draining after current task')
       : worker.paused ? 'Paused by workstation'
-      : !compatible ? 'Version mismatch' : worker.frame == null ? 'Idle' : 'Frame ' + worker.frame;
+      : !compatible ? 'Different renderer version' : worker.frame == null ? 'Ready to render' : 'Rendering frame ' + worker.frame;
     item.append(element('small', [state, worker.device, version, worker.pool].filter(Boolean).join(' · ')));
     const actions = element('div', '', 'actions');
     const status = element('small');
@@ -1168,6 +1521,7 @@ function showWorkers(status) {
     }
     if (role === 'admin') {
       const details = element('details');
+      details.open = expanded.has(worker.id);
       details.append(element('summary', 'Worker settings'), actions, status);
       item.append(details);
     }
@@ -1189,18 +1543,19 @@ async function poll() {
     strictPairing = status.strict_pairing;
     showNearby(status.nearby_workers);
     canOpenFolder = !!status.can_open_folder;
-    pairButton.hidden = role !== 'admin';
-    teamSettings.hidden = !status.can_invite_team;
+    pairingCard.hidden = role !== 'admin';
+    networkSection.hidden = !status.can_invite_team;
+    networkLink.hidden = networkSection.hidden;
+    document.querySelector('#team-section').hidden = !status.can_invite_team;
     if (activePanel === 'settings' && status.can_invite_team && teamSettings.open) {
       await refreshTeamMembers().catch(error => { teamStatus.textContent = error.message; });
     }
-    scratch.hidden = role !== 'admin';
-    sharedFolders.hidden = role !== 'admin';
-    document.querySelector('#default-batch').closest('details').hidden = role !== 'admin';
+    document.querySelector('#rendering-settings').hidden = role !== 'admin';
     workerOptions = (status.workers || []).map(({id, name, online, pool, draining, paused}) => ({id, name, online, pool, draining, paused}));
     showWorkers(status);
     if (activePanel === 'queue') await refreshJobs();
   } catch (error) {
+    connection.dataset.online = 'false';
     connection.textContent = error.status === 502 ? 'Team host unavailable' : error.status === 403 ? 'Team access unavailable' : 'Manager disconnected';
   } finally {
     setTimeout(poll, activePanel === 'queue' ? 1700 : 3000);

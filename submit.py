@@ -23,6 +23,8 @@ def main():
     parser.add_argument("--start", type=int, default=1)
     parser.add_argument("--end", type=int, default=1)
     parser.add_argument("--step", type=int, default=1)
+    parser.add_argument("--priority", type=int, choices=(-1, 0, 1), default=0)
+    parser.add_argument("--frames-per-task", type=int, metavar="COUNT", help="0 groups all frames into one task")
     parser.add_argument("--output", default="", help="Absolute destination, including optional # placeholders")
     parser.add_argument("--format", choices=tuple(renderer.FORMATS), default="PNG")
     parser.add_argument("--test", action="store_true")
@@ -36,13 +38,18 @@ def main():
         parser.error("Use a local HTTP or an HTTPS manager URL")
     try:
         validate_frame_range(options.start, options.end, options.step)
+        if options.frames_per_task is not None and not 0 <= options.frames_per_task <= 10000:
+            raise ValueError("Frames per task must be between 0 and 10,000.")
         prepare = getattr(renderer, "prepare_submission", None)
         with prepare(options) if prepare is not None else nullcontext((options.project, {})) as submission:
             project, metadata = submission
             preflight(project, options.format, None)
             params = dict(name=options.project.stem, renderer=renderer.MODULE_ID, start=options.start,
                           end=options.end, step=options.step, output=options.output,
-                          output_format=options.format, mode="test" if options.test else "full", **metadata)
+                          output_format=options.format, mode="test" if options.test else "full",
+                          priority=options.priority, **metadata)
+            if options.frames_per_task is not None:
+                params["batch_size"] = options.frames_per_task
             headers = {"Content-Type": "application/octet-stream", "Content-Length": str(project.stat().st_size)}
             token = os.environ.get("QUEUETIE_SUBMIT_TOKEN")
             if token and url.scheme == "https":

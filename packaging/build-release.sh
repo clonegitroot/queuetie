@@ -45,6 +45,7 @@ cp render_modules/*.py render_modules/README.md "$app/Contents/Resources/render_
 version="$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' "$app/Contents/Info.plist")"
 cp -R "$stage/Mac/Runtime" "$app/Contents/Resources/Runtime"
 cp "$stage/Mac/Start Worker.command" "$app/Contents/Resources/Start Worker.command"
+cp "$stage/Mac/Queuetie for After Effects.jsx" "$app/Contents/Resources/Queuetie for After Effects.jsx"
 cp "queuetie-$version.zip" "$app/Contents/Resources/Install in Blender.zip"
 codesign --force --sign - "$app"
 codesign --verify --strict "$app"
@@ -60,6 +61,7 @@ if [[ "${1:-}" == "--installers" ]]; then
     ditto "$app" "$stage/dmg/queuetie.app"
     ln -s /Applications "$stage/dmg/Applications"
     cp "$stage/Mac/Read Me.txt" "$stage/dmg/Read Me.txt"
+    cp "$stage/Mac/Queuetie for After Effects.jsx" "$stage/dmg/Queuetie for After Effects.jsx"
     hdiutil create -quiet -ov -format UDZO -volname "queuetie" -srcfolder "$stage/dmg" queuetie-macos.dmg
     if [[ -n "${MAKENSIS:-}" ]]; then
         "$MAKENSIS" "-DSUITE_SOURCE=$stage/queuetie for Windows" "-DOUTPUT_FILE=$root/queuetie-windows-setup.exe"                    "-DVERSION=$version" "$root/packaging/windows/setup.nsi"

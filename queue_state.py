@@ -38,7 +38,7 @@ TRANSITIONS = {
     "recover": Transition(("Rendering",), """
         state = 'Queued', worker_target = COALESCE(next_worker, worker_target), next_worker = NULL
     """),
-    "batch": Transition(("Queued", "Paused", "Failed"), "batch_size = :value"),
+    "batch": Transition(("Queued", "Paused", "Failed", "Rendering"), "batch_size = :value"),
     "priority": Transition(ACTIVE, "priority = :value"),
 }
 

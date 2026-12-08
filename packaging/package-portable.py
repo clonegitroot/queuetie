@@ -58,6 +58,7 @@ def package(stage):
     if workstation := os.environ.get("QUEUETIE_WINDOWS_APP"):
         shutil.copyfile(workstation, windows / "queuetie.exe")
     shutil.copyfile(extension, windows / "Install in Blender.zip")
+    shutil.copyfile(PLATFORM / "after-effects" / "Queuetie.jsx", windows / "Queuetie for After Effects.jsx")
     archive_zip(ROOT / "queuetie-windows.zip", windows)
 
     windows_worker = stage / "queuetie Windows Worker"
@@ -78,6 +79,7 @@ def package(stage):
     mac = stage / "Mac"
     copy_runtime(mac)
     shutil.copy2(PLATFORM / "portable" / "Start-Worker", mac / "Start Worker.command")
+    shutil.copyfile(PLATFORM / "after-effects" / "Queuetie.jsx", mac / "Queuetie for After Effects.jsx")
 
 
 if __name__ == "__main__":

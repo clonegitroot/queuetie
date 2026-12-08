@@ -11,6 +11,8 @@ import time
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
+from urllib.error import HTTPError
+from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 from zipfile import ZipFile
 
@@ -249,6 +251,29 @@ class AfterEffectsTest(unittest.TestCase):
         self.assertEqual([image.name for image in images], ["pilot-0001.png", "pilot-0003.png"])
         with urlopen(base + f"/files/{job_id}/frame_0001.png", timeout=5) as response:
             self.assertEqual(response.read(), images[0].read_bytes())
+
+        def native_submit(data, **overrides):
+            params = dict(renderer="after-effects", renderer_version="26.5.0", native_project=1,
+                          confirm_pilot_project=1, queue_item=2, name="ScriptUI", start=1,
+                          end=3, step=2, priority=1, batch_size=2)
+            url = base + "/jobs?" + urlencode(params | overrides)
+            request = Request(url, data=data, headers={"Content-Type": "application/octet-stream"})
+            with urlopen(request, timeout=5) as response:
+                self.assertEqual(response.status, 201)
+                return json.load(response)["id"]
+
+        for data, overrides in ((b"not an AEP file", {}), (AEP, {"confirm_pilot_project": 0}),
+                                (AEP, {"queue_item": 0}), (AEP, {"renderer_version": "25.1.0"})):
+            with self.subTest(data=data, overrides=overrides), self.assertRaises(HTTPError) as rejected:
+                native_submit(data, **overrides)
+            self.assertEqual(rejected.exception.code, 400)
+            rejected.exception.close()
+        job_id = native_submit(AEP)
+        job = wait_for(finished)
+        self.assertEqual((job["state"], job["batch_size"], job["priority"]), ("Complete", 2, 1))
+        with ZipFile(self.root / "queue" / job_id / ae.PROJECT_FILENAME) as archive:
+            self.assertEqual(archive.read(ae.AEP_NAME), AEP)
+            self.assertEqual(ae.manifest(archive), 2)
 
 
 if __name__ == "__main__":

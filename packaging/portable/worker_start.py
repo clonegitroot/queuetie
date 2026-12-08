@@ -11,8 +11,11 @@ from urllib.request import Request
 
 import bpy
 
+# The worker can run from a signed macOS app bundle.
+sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from lan import DEVICES, default_device, discover_pairing_hosts, open_endpoint, pairing_details, worker_loop
+from lan import (DEVICES, default_device, discover_pairing_hosts, valid_certificate_pin,
+                 worker_endpoint, worker_loop, worker_pairing_details)
 from runtime_paths import data_directory
 
 
@@ -25,6 +28,11 @@ def pair_nearby(hosts, identity):
         return ""
     endpoint = hosts[index].rstrip("/")
     identifier = uuid4().hex
+    pin = input("Paste the host trust code from Network & pairing, or press Enter for a trusted studio host: ").strip().lower()
+    if pin and not valid_certificate_pin(pin):
+        print("That trust code is incomplete. Copy the full code from the host dashboard.")
+        return ""
+    open_endpoint = worker_endpoint(pin)
 
     def request(path, **values):
         body = json.dumps(dict(id=identifier, worker=identity, **values)).encode()
@@ -46,7 +54,7 @@ def pair_nearby(hosts, identity):
             if status not in (403, 409):
                 break
         else:
-            return endpoint + "/#" + result["token"]
+            return endpoint + "/#" + result["token"] + (f"&sha256={pin}" if pin else "")
     return ""
 
 
@@ -80,15 +88,15 @@ def main():
                 try:
                     link = pair_nearby(hosts, identity)
                 except OSError:
-                    print("Could not start nearby pairing. Check the manager and its HTTPS certificate, or paste a pairing link.")
+                    print("Could not verify or reach the manager. Check the host trust code or paste a pairing link.")
                     link = ""
                 if link:
-                    address, secret = pairing_details(link)
+                    address, secret, pin = worker_pairing_details(link)
                     break
             continue
         link = link or previous
         try:
-            address, secret = pairing_details(link)
+            address, secret, pin = worker_pairing_details(link)
         except ValueError as exc:
             print(exc)
         else:
@@ -99,7 +107,8 @@ def main():
     settings.write_text(link, encoding="utf-8")
     print(f"Waiting for frames from {address}. Press Control-C to stop.", flush=True)
     try:
-        worker_loop(address, secret, bpy.app.binary_path, device, ".".join(map(str, bpy.app.version)), identity=identity)
+        worker_loop(address, secret, bpy.app.binary_path, device, ".".join(map(str, bpy.app.version)),
+                    identity=identity, certificate_pin=pin)
     except KeyboardInterrupt:
         pass
     except SystemExit as exc:

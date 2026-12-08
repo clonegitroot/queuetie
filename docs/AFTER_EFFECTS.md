@@ -43,14 +43,24 @@ AE_RENDER="/Applications/Adobe After Effects 2026/aerender"
 python3 queuetie.py --renderer-executable "$AE_RENDER" --port 8775
 ```
 
-In a second terminal:
+### Submit from After Effects
+
+1. Open the saved project in After Effects. Choose **File → Scripts → Run Script File** and select **Queuetie for After Effects.jsx** from the macOS or Windows suite, or `packaging/after-effects/Queuetie.jsx` from source.
+2. Choose the render queue item, frame range and step, priority, and frames per task. Use the local pilot queue’s port and optionally choose a delivery folder. Leave task size blank to use the queue default. Confirm the saved PNG output and self-contained project requirements.
+3. Click **Save and Add to Queue**. The script saves the open project and sends that copy to the manager on this computer. If After Effects blocks the request, enable **Allow Scripts to Write Files and Access Network** under **Preferences → Scripting & Expressions**.
+4. Open **Render settings** on the Queuetie job card to edit priority or frames per task. For a running job, the current tasks finish before the new size is used. **Job details → Requeue a frame range** submits a different range as a separate job.
+
+### Submit from the terminal
+
+In a second terminal, run:
 
 ```sh
 export QUEUETIE_RENDERER_MODULE=render_modules.after_effects
 AE_RENDER="/Applications/Adobe After Effects 2026/aerender"
 python3 submit.py "/absolute/path/shot.aep" --manager http://127.0.0.1:8775 \
   --aerender "$AE_RENDER" --queue-item 1 --confirm-pilot-project \
-  --start 1 --end 3 --step 2 --output "/absolute/path/output/shot-####.png"
+  --start 1 --end 3 --step 2 --frames-per-task 2 --priority 1 \
+  --output "/absolute/path/output/shot-####.png"
 ```
 
 On Windows use PowerShell with `$env:QUEUETIE_RENDERER_MODULE` and
@@ -62,6 +72,9 @@ The same pilot queue can use LAN workers. Enable and pair them using the
 dashboard and the existing [worker setup](USER_GUIDE.md). Set the pilot module on
 each worker and run `python3 lan.py WORKER_URL --renderer-executable AERENDER`.
 Pass the paired key with `QUEUETIE_WORKER_KEY` as with the existing CLI.
+For automatically configured HTTPS, use the part of the link before `#` as
+the worker URL, the part between `#` and `&sha256=` as the key, and the part
+after `&sha256=` as `--host-trust-code`.
 Workers need a matching After Effects installation and worker protocol 2.
 Use a dedicated render session and only submit projects you trust.
 

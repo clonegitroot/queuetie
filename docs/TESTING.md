@@ -11,6 +11,10 @@ python3 -m unittest discover -s tests -v
 
 For static validation, check the dashboard's inline JavaScript with `node --check` after extracting the script block, run `bash -n` on packaging shell scripts, and run `plutil -lint` on the macOS bundle plist. The macOS release build compiles and type-checks Swift. Windows CI compiles the C# desktop app and exercises launcher/installer entry points. Python and JavaScript have no configured project lint or semantic type-check command. See the [CI workflow](../.github/workflows/validate.yml).
 
+Check the After Effects script with `node --check < packaging/after-effects/Queuetie.jsx`. Run the Blender ownership fixture with `Blender -b --factory-startup --disable-autoexec --python-exit-code 1 --python tests/fixtures/blender-asset-preflight.py`. It creates a scratch scene, finds a missing image through a material, and verifies its object selection and submit settings. For a graphical check, open a scratch scene with a missing linked asset and confirm **Find in Scene** selects the object and reveals it in the Outliner.
+
+In an isolated manager, set up secure pairing in Settings, restart, and use the fresh link from Workers in an updated launcher. Verify a changed host trust code fails before binding the worker, the original code survives a restart and discovery supplies only the endpoint. Test nearby pairing separately on two machines. For render settings, submit with overrides, resize a running job, and confirm the active grants finish and the remaining task plan changes without modifying published files. The temporary farm tests cover the same checks over loopback.
+
 Build from an isolated source copy or clean checkout because the release script writes archives beside the source. Follow the [build and release guide](RELEASING.md). Inspect the contents and integrity of each package before trusting it. A package build alone does not establish an install or upgrade result.
 
 ## Representative projects
@@ -122,7 +126,7 @@ Generate a saved Blender scene with an unpacked, single-file texture and render 
 ## Verify the first Blender render
 
 1. Start a Blender manager with a fresh disposable queue. Open Queue and verify that the guide appears after connecting. Expand **Render with another computer** and confirm **Open Workers** lands on the Workers panel. Verify the pairing button is available to an administrator. A viewer should see the empty queue without submission instructions.
-2. Save a generated Blender scene with three PNG frames and a disposable output destination. Use the extension's **Test Frames** operator. Verify the guide gives way to the job, the job reaches Complete, and a preview opens. Under **Job details → Queue full render**, confirm the range and submit. Verify the full job completes and writes exactly three images to the chosen destination.
+2. Save a generated Blender scene with three PNG frames and a disposable output destination. Use the extension's **Test Frames** operator. Verify the guide gives way to the job, the job is ready to review, and a preview opens. Click **Queue full render** on the test job, confirm the range, and submit. Verify the full job completes and writes exactly three images to the chosen destination.
 3. For M7 distributed acceptance, have a creative unfamiliar with Queuetie install the manager, extension and worker on the platforms under test. Have them pair the worker, submit a test render and verify from the job activity that the worker actually rendered a frame. Record elapsed time, assistance, platform versions, and both discovery and manual pairing outcomes.
 
 Run `python3 tests/test_farm.py FarmTest.test_strict_pairing_expiry_restart_and_repair -v` for the manual-link protocol. The test expires a token record in a disposable queue so the check can run without waiting ten minutes. It verifies rejection of an unused expired link, reconnect with a paired identity after the invitation window and a restart, rejection of a different worker identity, and successful re-pairing after revocation.
@@ -134,7 +138,9 @@ Run `python3 tests/test_farm.py FarmTest.test_strict_pairing_expiry_restart_and_
 3. Keep the approved hostname and use a separate worker process with the test certificate trusted. Pair using the link, pause the manager's local renderer, and submit a disposable job. Confirm the worker rendered the frame and compare its bytes to the reference.
 4. Restart the manager on the same worker port. Reconnect using the original token and worker identity. Confirm the worker delivers new work and the first frame still matches its reference. Remove the disposable queue and temporary certificate material when the test ends.
 
-For discovery, enable `QUEUETIE_DISCOVERY=1` with strict pairing and trusted HTTPS. On another machine on the same private IPv4 LAN, type `?` in the worker launcher. Confirm it displays only manager endpoints and leaves you at the pairing prompt. Paste an administrator-provided link to pair and render. Turn off discovery and verify that the same manual workflow still works. Run `python3 tests/test_farm.py ListenerTest -v` for the loopback discovery and listener checks.
+For discovery, use **Settings → Network & pairing → LAN discovery and secure pairing** on the queue host. Enable discovery and individual worker links, enter the HTTPS paths and hostname, save, and restart. For a service deployment, `QUEUETIE_DISCOVERY=1` with strict pairing and trusted HTTPS provides the same capability. On another machine on the same private IPv4 LAN, type `?` in the worker launcher. Confirm it displays only manager endpoints and leaves you at the pairing prompt. Turn off discovery and restart to verify that pairing by link still works.
+
+Run `python3 tests/test_farm.py FarmTest.test_dashboard_network_settings_enable_discovery_and_preserve_existing_worker_pairing FarmTest.test_dashboard_network_settings_respect_launch_overrides_and_deny_gateway_access ListenerTest -v` for loopback coverage. These checks use a disposable queue and an explicitly trusted fixture certificate. They verify validation before persistence, application after restart, passcode redemption, existing credential preservation when discovery is turned off, launch overrides, and rejection of gateway access.
 
 For passcode pairing, select a trusted manager from the launcher and match the request label in **Workers → Nearby workers**. Set a passcode in the dashboard and enter it on the worker. Verify the request disappears, the worker renders, and restarting it with the saved pairing reconnects. Separate requests should fail after five incorrect passcodes or three minutes, and entering a passcode before the administrator sets one should leave the request pending. Verify a manual pairing link still works.
 
@@ -181,3 +187,11 @@ Record OS, architecture, Python version, and storage environment. Compare
 before and after on the same host without concurrent build or test runs.
 This measures manager overhead on synthetic local queues. A live studio
 workload, transfer throughput, and remote worker scaling need separate runs.
+
+## Queue storage checks
+
+Run `python3 tests/test_farm.py FarmTest.test_retention_expires_accepted_jobs_and_preserves_delivery -v`.
+Use a disposable accepted render and a render awaiting review. Compare delivered
+file bytes and timestamps before and after the manager restarts and expires
+only the accepted job. Exercise the folder picker while stopped, then verify the
+next launch reports the selected path. Keep the original queue for rollback.

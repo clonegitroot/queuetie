@@ -7,6 +7,10 @@ queuetie for Mac
 4. In Blender, open Preferences > Get Extensions > Install from Disk,
    then select Install in Blender.zip.
 
+AFTER EFFECTS PILOT: Start a dedicated After Effects queue as described in
+docs/AFTER_EFFECTS.md in the repository. Open Queuetie for After Effects.jsx
+through After Effects > File > Scripts > Run Script File.
+
 New installations store their queue in Library/Application Support/queuetie/Queue.
 To reuse an existing queue, stop the old manager, open the app, stop its manager
 and select the existing data folder using Choose Queue Folder. Then start it.

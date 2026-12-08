@@ -15,6 +15,10 @@ into this launcher. On later launches, press Enter to reuse the link.
 BLENDER: Go to Preferences > Get Extensions > Install from Disk and
 select Install in Blender.zip. Submit from Output Properties > queuetie.
 
+AFTER EFFECTS PILOT: Start a dedicated After Effects queue as described in
+docs/AFTER_EFFECTS.md in the repository. In After Effects choose File > Scripts
+> Run Script File and select Queuetie for After Effects.jsx.
+
 If prompted, select blender.exe. You can also set QUEUETIE_BLENDER to its
 full path. Set QUEUETIE_DATA to point the manager at an existing queue, or
 QUEUETIE_CYCLES_DEVICE to choose a Cycles backend.

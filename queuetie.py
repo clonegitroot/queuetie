@@ -31,9 +31,10 @@ from urllib.parse import parse_qs, quote, urlsplit
 from uuid import uuid4
 
 from lan import (DISCOVERY_PORT, LEASE_SECONDS, Broker, RenderHTTPServer, answer_discovery, open_endpoint, pairing_details, pairing_payload,
-                 serve_workers, supports_execution, worker_loop)
+                 serve_workers, supports_execution, worker_loop, worker_pairing_details)
 import verified_assets
-from asset_paths import PLATFORMS, absolute, dependency_key, mapped_path, platform_name, validate_mappings
+from asset_paths import (PLATFORMS, absolute, dependency_key, manager_asset_status, mapped_path,
+                         platform_name, validate_mappings)
 import queue_state
 import queue_storage
 from thumbnails import image_bytes
@@ -223,10 +224,48 @@ def tidy_scratch(db, days, apply=False):
     return total
 
 
+def job_retention():
+    try:
+        days, since = json.loads((ROOT / "job-retention.json").read_text(encoding="utf-8"))
+        if type(days) is int and 0 <= days <= 3650 and type(since) in (int, float) and since > 0:
+            return days, since
+    except (OSError, ValueError, TypeError):
+        pass
+    return 0, time()
+
+
+def expire_finished_jobs(pairing):
+    days, since = job_retention()
+    if not days:
+        return 0
+    cutoff = time() - days * 86400
+    if since >= cutoff:
+        return 0
+    with database() as db:
+        candidates = db.execute("""SELECT id FROM jobs WHERE state = 'Finished'
+                                    AND NOT EXISTS (SELECT 1 FROM frame_grants
+                                      WHERE job_id = jobs.id AND state = 'Received')""").fetchall()
+    removed = 0
+    for row in candidates:
+        status, _ = delete_job(row["id"], pairing, cutoff=cutoff)
+        removed += status == 200
+    return removed
+
+
 
 def reassignment_pending(job_id):
     with database() as db:
         return db.execute("SELECT next_worker FROM jobs WHERE id = ?", (job_id,)).fetchone()[0] is not None
+
+
+def plan_current(job):
+    if job["_resize_pending"].is_set():
+        return False
+    with database() as db:
+        row = db.execute("SELECT state, next_worker, batch_size FROM jobs WHERE id = ?", (job["id"],)).fetchone()
+    if row and row["batch_size"] != job["batch_size"]:
+        job["_resize_pending"].set()
+    return row and row["state"] == "Rendering" and row["next_worker"] is None and not job["_resize_pending"].is_set()
 
 
 class RetryableRenderError(ValueError):
@@ -400,7 +439,7 @@ def process_frames(job, take_frame, blender, device, stopped, shutdown, broker=N
     def active():
         return job_active(job_id, stopped, shutdown)
 
-    while active() and not reassignment_pending(job_id):
+    while active() and plan_current(job):
         try:
             frame = take_frame()
         except Empty:
@@ -547,10 +586,7 @@ def process_tasks(job, blender, device, stopped, shutdown, broker, helpers, loca
             process_local_task(job, frames, blender, device, stopped, shutdown)
 
     def run_lane(render):
-        while not stopped.is_set() and not shutdown.is_set() and not reassignment_pending(job["id"]):
-            with database() as db:
-                if db.execute("SELECT state FROM jobs WHERE id = ?", (job["id"],)).fetchone()["state"] != "Rendering":
-                    return
+        while not stopped.is_set() and not shutdown.is_set() and plan_current(job):
             try:
                 frames = tasks.get_nowait()
             except Empty:
@@ -601,7 +637,7 @@ class Workstation:
                 self.error = str(exc)
 
     def start(self):
-        address, secret = pairing_details(self.settings["link"])
+        address, secret, pin = worker_pairing_details(self.settings["link"])
         self.shutdown = threading.Event()
         self.last_contact, self.error = 0, ""
 
@@ -612,7 +648,7 @@ class Workstation:
             try:
                 worker_loop(address, secret, self.blender, self.device, self.version,
                             identity=self.settings["identity"], shutdown=self.shutdown, on_contact=contact,
-                            can_claim=lambda: not self.settings["paused"])
+                            can_claim=lambda: not self.settings["paused"], certificate_pin=pin)
             except (SystemExit, OSError, ValueError) as exc:
                 self.error = str(exc)
 
@@ -634,7 +670,7 @@ class Workstation:
     def change(self, action, link="", queue=None):
         with self.lock:
             if action == "join":
-                pairing_details(link)
+                worker_pairing_details(link)
                 if self.thread and self.thread.is_alive():
                     raise ValueError("Disconnect the current team before joining another.")
             settings = dict(self.settings)
@@ -682,6 +718,7 @@ def render_loop(blender, cycles_device, pairing, version, shutdown, workstation)
                     db.execute("BEGIN IMMEDIATE")
                     days = db.execute("SELECT scratch_days FROM render_settings WHERE id = 1").fetchone()[0]
                     tidy_scratch(db, days, apply=True)
+                expire_finished_jobs(pairing)
             except (OSError, sqlite3.Error) as exc:
                 print(f"Scratch cleanup: {exc}", flush=True)
         broker = pairing.broker if pairing.listener else None
@@ -732,6 +769,7 @@ def render_loop(blender, cycles_device, pairing, version, shutdown, workstation)
             job["blender_version"] = job["blender_version"] or version
             broker = pairing.broker if pairing.listener else None
             stopped = threading.Event()
+            job["_resize_pending"] = threading.Event()
             resume_received_frames(job, blender, stopped, shutdown)
             output_format = "PNG" if job["mode"] == "test" else job["output_format"]
             target = job["worker_target"]
@@ -772,7 +810,11 @@ def render_loop(blender, cycles_device, pairing, version, shutdown, workstation)
             db.execute("BEGIN IMMEDIATE")
             if not queue_state.transition(db, "apply_assignment", job["id"]):
                 if outcome == "complete" and unrendered_frames(job, job_frames(job), db):
-                    outcome, error = "fail", "A frame could not be published. Retry to render the missing frames."
+                    current_size = db.execute("SELECT batch_size FROM jobs WHERE id = ?", (job["id"],)).fetchone()[0]
+                    if job["_resize_pending"].is_set() or current_size != job["batch_size"]:
+                        outcome, error = "wait", ""
+                    else:
+                        outcome, error = "fail", "A frame could not be published. Retry to render the missing frames."
                 if outcome == "retry":
                     queue_state.retry(db, job["id"], error, time())
                 else:
@@ -903,18 +945,166 @@ def lan_address():
     return address
 
 
+NETWORK_DEFAULTS = dict(discovery=False, strict=False, worker_host="", team_host="", certificate="", private_key="")
+NETWORK_ENV = dict(discovery="QUEUETIE_DISCOVERY", strict="QUEUETIE_STRICT_PAIRING",
+                   worker_host="QUEUETIE_WORKER_HOST", team_host="QUEUETIE_TEAM_HOST",
+                   certificate="QUEUETIE_TLS_CERT", private_key="QUEUETIE_TLS_KEY")
+
+
+def validate_network_fields(settings, overrides=()):
+    if not isinstance(settings, dict) or settings.keys() != NETWORK_DEFAULTS.keys():
+        raise ValueError("Provide the network settings shown in the form.")
+    for name in ("strict", "discovery"):
+        if type(settings[name]) is not bool:
+            raise ValueError("Choose whether to enable discovery and individual worker pairing.")
+    for name in ("worker_host", "team_host"):
+        if name in overrides:
+            continue
+        value = settings[name]
+        if not isinstance(value, str) or (value and not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9.-]{0,252}", value)):
+            raise ValueError("Enter a hostname or IPv4 address without a port, path, or scheme.")
+    for name in ("certificate", "private_key"):
+        if name in overrides:
+            continue
+        value = settings[name]
+        if (not isinstance(value, str) or len(value) > 4096 or
+                (value and (not Path(value).is_absolute() or any(ord(char) < 32 for char in value)))):
+            raise ValueError("Enter absolute local paths for the certificate and private key.")
+
+
+def worker_tls(settings):
+    cert, key = settings["certificate"], settings["private_key"]
+    if not cert and not key:
+        return None
+    if not cert or not key or not settings["worker_host"]:
+        raise ValueError("HTTPS needs a worker hostname, certificate, and private key.")
+    if not Path(cert).is_file() or not Path(key).is_file():
+        raise ValueError("The HTTPS certificate and private key must be files on this computer.")
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    try:
+        context.load_cert_chain(cert, key, password="")
+    except (OSError, ValueError) as exc:
+        raise ValueError("Could not load the HTTPS certificate and key. Use a matching certificate and an unencrypted PEM key.") from exc
+    return context
+
+
+class NetworkSettings:
+    def __init__(self, path, advertised_host):
+        self.path = path
+        self.lock = threading.RLock()
+        self.saved = NETWORK_DEFAULTS.copy()
+        self.error = ""
+        self.saved_since_start = False
+        try:
+            saved = json.loads(path.read_text(encoding="utf-8"))
+            validate_network_fields(saved)
+            self.saved = saved
+        except FileNotFoundError:
+            pass
+        except (OSError, ValueError):
+            self.error = "Saved network settings could not be read. Save the settings again and restart queuetie."
+        overrides = {}
+        for field, variable in NETWORK_ENV.items():
+            if variable in os.environ:
+                value = os.environ[variable]
+                overrides[field] = value == "1" if type(NETWORK_DEFAULTS[field]) is bool else value
+        if advertised_host is not None:
+            overrides["worker_host"] = advertised_host
+        self.overrides = overrides
+        self.active = self.saved | overrides
+
+    def status(self, pairing):
+        with self.lock:
+            settings = self.saved | self.overrides
+            return dict(settings=settings, managed=list(self.overrides),
+                        restart=bool(settings != self.active or (self.saved_since_start and pairing.setup_error)),
+                        discovery_active=pairing.discovery_active,
+                        automatic_https=self.generated(settings),
+                        trust_code=pairing.certificate_pin if pairing.discovery_active else "",
+                        error=pairing.setup_error or pairing.discovery_error)
+
+    def generated(self, settings):
+        cert, key = Path(settings["certificate"]), Path(settings["private_key"])
+        return (cert.name == "host.pem" and key.name == "host-key.pem" and key.parent == cert.parent
+                and cert.parent.name.startswith(".worker-https-") and cert.parent.parent == self.path.parent)
+
+    def setup_https(self, worker_address):
+        with self.lock:
+            settings = self.saved | self.overrides
+            if {"discovery", "strict", "worker_host", "certificate", "private_key"} & self.overrides.keys():
+                raise ValueError("Automatic setup is unavailable while worker network settings are set at launch.")
+            if (settings["certificate"] or settings["private_key"]) and not self.generated(settings):
+                raise ValueError("This queue already uses custom HTTPS. Keep those settings or remove them first.")
+            host = settings["worker_host"] or (worker_address if worker_address not in (None, "0.0.0.0", "")
+                                               else lan_address())
+            settings.update(worker_host=host, strict=True, discovery=True)
+            validate_network_fields(settings)
+            if self.generated(settings):
+                self.save(settings)
+                return
+            openssl = shutil.which("openssl")
+            if not openssl:
+                raise ValueError("Automatic setup needs OpenSSL on this computer. Existing HTTPS files can be used in advanced settings.")
+            directory = Path(tempfile.mkdtemp(prefix=".worker-https-", dir=self.path.parent))
+            cert, key, config = (directory / name for name in ("host.pem", "host-key.pem", "openssl.cnf"))
+            kind = "IP" if re.fullmatch(r"[0-9.]+", host) else "DNS"
+            try:
+                config.write_text(
+                    "[req]\nprompt = no\ndistinguished_name = subject\nx509_extensions = extensions\n"
+                    f"[subject]\nCN = Queuetie worker host\n[extensions]\nsubjectAltName = {kind}:{host}\n"
+                    "basicConstraints = critical,CA:false\nextendedKeyUsage = serverAuth\n", encoding="utf-8")
+                try:
+                    subprocess.run([openssl, "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-sha256",
+                                    "-days", "1825", "-config", str(config), "-out", str(cert), "-keyout", str(key)],
+                                   check=True, capture_output=True, timeout=15)
+                except subprocess.SubprocessError as exc:
+                    raise ValueError("Could not create secure worker links using OpenSSL.") from exc
+                key.chmod(0o600)
+                config.unlink()
+                settings.update(certificate=str(cert), private_key=str(key))
+                worker_tls(settings)
+            except BaseException:
+                shutil.rmtree(directory, ignore_errors=True)
+                raise
+            # Keep the generated files if the settings replacement succeeds
+            # and the subsequent directory sync is interrupted.
+            self.save(settings)
+
+    def save(self, settings):
+        validate_network_fields(settings, self.overrides)
+        if any(settings[field] != value for field, value in self.overrides.items()):
+            raise ValueError("Settings managed at launch cannot be changed here.")
+        effective = settings | self.overrides
+        tls = worker_tls(effective)
+        if effective["discovery"] and not (effective["strict"] and tls):
+            raise ValueError("Discovery requires individual worker pairing and HTTPS.")
+        with self.lock:
+            saved = settings | {field: self.saved[field] for field in self.overrides}
+            write_publication_file(self.path, json.dumps(saved) + "\n")
+            self.saved = saved
+            self.saved_since_start = True
+
+
 class Pairing:
-    def __init__(self, address, port, secret, advertised_host=None):
+    def __init__(self, address, port, secret, network=None):
         self.address, self.port, self.secret = address, port, secret
-        self.advertised_host = advertised_host
-        self.strict = os.environ.get("QUEUETIE_STRICT_PAIRING") == "1"
-        cert, key = os.environ.get("QUEUETIE_TLS_CERT"), os.environ.get("QUEUETIE_TLS_KEY")
+        self.setup_error = network.error if network else ""
+        settings = network.active if network else NETWORK_DEFAULTS
+        self.advertised_host = settings["worker_host"]
+        self.strict = settings["strict"]
         self.tls = None
-        if cert or key:
-            if not cert or not key or not advertised_host:
-                raise RuntimeError("Worker TLS needs a certificate, private key, and advertised hostname")
-            self.tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-            self.tls.load_cert_chain(cert, key)
+        self.certificate_pin = ""
+        try:
+            self.tls = worker_tls(settings)
+            if self.tls and network and network.generated(settings):
+                certificate = Path(settings["certificate"]).read_text(encoding="ascii")
+                self.certificate_pin = hashlib.sha256(ssl.PEM_cert_to_DER_cert(certificate)).hexdigest()
+            if settings["discovery"] and not (self.strict and self.tls) and network and "discovery" not in network.overrides:
+                raise ValueError("Discovery requires individual worker pairing and HTTPS.")
+        except (OSError, ValueError) as exc:
+            if network and {"certificate", "private_key"} <= network.overrides.keys():
+                raise RuntimeError(str(exc)) from exc
+            self.setup_error = str(exc)
         self.key_file = ROOT / "worker-key"
         self.broker = Broker(self.update_lease)
         self.active_job = None
@@ -923,8 +1113,13 @@ class Pairing:
         self.lock = threading.Lock()
         self.discovery_stop = threading.Event()
         self.discovery_thread = None
-        self.nearby_enabled = bool(self.strict and self.tls and os.environ.get("QUEUETIE_DISCOVERY") == "1")
+        self.discovery_error = ""
+        self.nearby_enabled = bool(self.strict and self.tls and settings["discovery"] and not self.setup_error)
         self.nearby = {}
+
+    @property
+    def discovery_active(self):
+        return bool(self.discovery_thread and self.discovery_thread.is_alive())
 
     def nearby_workers(self):
         self.nearby = {key: entry for key, entry in self.nearby.items() if entry["expires"] > monotonic()}
@@ -1005,6 +1200,8 @@ class Pairing:
 
     def enable(self):
         with self.lock:
+            if self.setup_error:
+                raise ValueError(self.setup_error)
             if not self.listener:
                 address = self.address or lan_address()
                 secret = self.secret
@@ -1027,14 +1224,16 @@ class Pairing:
                 address = self.address
             prefix = "https" if self.tls else "http"
             endpoint = f"{prefix}://{address}:{self.listener.server_port}/"
-            if self.discovery_thread is None and self.nearby_enabled:
+            if self.nearby_enabled and not self.discovery_active:
                 probe = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
                 try:
                     probe.bind(("127.0.0.1" if self.address == "127.0.0.1" else "0.0.0.0", DISCOVERY_PORT))
                 except OSError as exc:
                     probe.close()
+                    self.discovery_error = "Discovery could not start. Check that UDP port 8767 is available."
                     print(f"Worker discovery unavailable: {exc}", flush=True)
                 else:
+                    self.discovery_error = ""
                     self.discovery_thread = threading.Thread(target=answer_discovery,
                         args=(probe, endpoint, self.discovery_stop), daemon=True)
                     self.discovery_thread.start()
@@ -1049,7 +1248,8 @@ class Pairing:
             with database() as db:
                 db.execute("DELETE FROM worker_tokens WHERE worker_id = '' AND expires < ?", (time(),))
                 db.execute("INSERT INTO worker_tokens VALUES (?, '', ?, 0)", (digest, time() + 600))
-        return f"{endpoint}#{quote(token, safe='')}"
+        pin = f"&sha256={self.certificate_pin}" if self.certificate_pin else ""
+        return f"{endpoint}#{quote(token, safe='')}{pin}"
 
 
 def parse_batch_size(params):
@@ -1057,6 +1257,13 @@ def parse_batch_size(params):
     if not raw.isascii() or not raw.isdecimal() or len(raw) > 5 or int(raw) > 10000:
         raise ValueError("Enter 0 for unlimited, or a batch size from 1 to 10,000")
     return int(raw)
+
+
+def parse_priority(params):
+    value = params.get("priority", ["0"])[0]
+    if value not in ("-1", "0", "1"):
+        raise ValueError("Choose low, normal, or high priority.")
+    return int(value)
 
 
 def studio_destination(root, job_id, submitted_path):
@@ -1109,7 +1316,7 @@ def job_progress(identifier, pairing):
             "machines": list(machines.values())}
 
 
-def delete_job(identifier, pairing):
+def delete_job(identifier, pairing, *, cutoff=None):
     if not re.fullmatch(r"[a-f0-9]{32}", identifier):
         return 404, {"error": "Job not found"}
     folder = ROOT / identifier
@@ -1123,6 +1330,26 @@ def delete_job(identifier, pairing):
                 return 404, {"error": "Job not found"}
             if not queue_state.can_delete(row["state"], pairing.active_job == identifier):
                 return 409, {"error": "Pause or abort the job and wait for its current work to stop before deleting."}
+            if cutoff is not None:
+                days, since = job_retention()
+                if not days or since >= time() - days * 86400:
+                    return 409, {"error": "Job is still retained."}
+                cutoff = min(cutoff, time() - days * 86400)
+                # Automatic cleanup only touches old, settled job directories.
+                if (row["state"] != "Finished" or not folder.is_dir()
+                        or folder.is_symlink() or folder.stat().st_mtime >= cutoff
+                        or any(folder.glob("*.publishing"))
+                        or queue_storage.received_frames(db, identifier)):
+                    return 409, {"error": "Job is still retained."}
+                for other in db.execute("SELECT id FROM jobs"):
+                    destination = ROOT / other["id"] / "output.json"
+                    if destination.is_file():
+                        try:
+                            target = Path(json.loads(destination.read_text(encoding="utf-8"))).resolve()
+                        except (ValueError, TypeError, RuntimeError, OSError):
+                            return 409, {"error": "Check the queue output paths."}
+                        if target.is_relative_to(folder) or folder.is_relative_to(target):
+                            return 409, {"error": "Job folder may contain delivered output."}
             if folder.exists():
                 retired.parent.mkdir(exist_ok=True)
                 folder.replace(retired)
@@ -1209,11 +1436,11 @@ TEAM_COOKIE = "queuetie_team={}; Path=/; HttpOnly; SameSite=Strict; Max-Age=3153
 
 
 class TeamAccess:
-    def __init__(self):
+    def __init__(self, advertised_host):
         self.lock = threading.Lock()
         self.listener = None
         self.invites = {}
-        self.advertised_host = os.environ.get("QUEUETIE_TEAM_HOST", "")
+        self.advertised_host = advertised_host
 
     def enable(self, manager, db):
         if self.listener is not None:
@@ -1318,6 +1545,36 @@ class Handler(BaseHTTPRequestHandler):
     def team_client(self):
         return getattr(self.server, "is_team_listener", False)
 
+    def network_settings(self):
+        if self.team_client() or self.server.gateway_key:
+            self.respond(403, {"error": "Open the dashboard on the managing computer to change network settings."})
+            return
+        network = self.server.network
+        if self.command == "POST":
+            if self.headers.get("X-Queuetie-Action") != "network-settings":
+                self.respond(403, {"error": "Network updates must come from the dashboard."})
+                return
+            try:
+                size = int(self.headers.get("Content-Length", "0"))
+                if not 0 < size <= 16384:
+                    raise ValueError("The network settings request is too large or empty.")
+                self.connection.settimeout(4)
+                settings = json.loads(self.rfile.read(size))
+                if settings == {"automatic_https": True}:
+                    network.setup_https(self.server.pairing.address)
+                else:
+                    network.save(settings)
+            except json.JSONDecodeError:
+                self.respond(400, {"error": "Provide the network settings shown in the form."})
+                return
+            except ValueError as exc:
+                self.respond(400, {"error": str(exc)})
+                return
+            except OSError:
+                self.respond(500, {"error": "Could not save network settings to the queue folder."})
+                return
+        self.respond(200, network.status(self.server.pairing))
+
     def team_cookie(self):
         cookies = SimpleCookie()
         try:
@@ -1409,6 +1666,9 @@ class Handler(BaseHTTPRequestHandler):
         if self.forward_team_queue(url):
             return
         path = url.path
+        if path == "/network-settings":
+            self.network_settings()
+            return
         if path == "/asset-folders" and not self.team_client() and not self.server.gateway_key:
             raw = parse_qs(url.query).get("folder", [""])[0]
             try:
@@ -1440,6 +1700,9 @@ class Handler(BaseHTTPRequestHandler):
             with database() as db:
                 settings = dict(db.execute("SELECT batch_size, scratch_days FROM render_settings WHERE id = 1").fetchone())
                 settings["reclaimable_bytes"] = tidy_scratch(db, settings["scratch_days"])
+            settings["finished_days"] = job_retention()[0]
+            if not self.team_client() and not self.server.gateway_key:
+                settings["queue_folder"] = str(ROOT)
             self.respond(200, settings)
             return
         if path == "/job-progress":
@@ -1475,7 +1738,7 @@ class Handler(BaseHTTPRequestHandler):
             pairing = self.server.pairing
             workers = pairing.broker.snapshot()
             nearby = None
-            if pairing.nearby_enabled and self.user()[1] == "admin":
+            if pairing.discovery_active and self.user()[1] == "admin":
                 with pairing.lock:
                     nearby = pairing.nearby_workers()
             self.respond(200, {"lan_enabled": pairing.listener is not None,
@@ -1571,6 +1834,9 @@ class Handler(BaseHTTPRequestHandler):
                     and params.get("action") == ["priority"]):
                 self.respond(403, {"error": "Producers can only change queue priority"})
                 return
+        if url.path == "/network-settings":
+            self.network_settings()
+            return
         if url.path == "/desktop-stop" and not self.team_client() and not self.server.gateway_key:
             key = os.environ.get("QUEUETIE_DESKTOP_STOP_KEY", "")
             supplied = self.headers.get("X-Queuetie-Desktop-Key", "")
@@ -1778,6 +2044,25 @@ class Handler(BaseHTTPRequestHandler):
             except OSError as exc:
                 self.respond(500, {"error": str(exc)})
             return
+        if url.path == "/job-retention" and self.headers.get("X-Queuetie-Action") == "settings":
+            if user[1] != "admin":
+                self.respond(403, {"error": "Only the queue administrator can change file retention."})
+                return
+            days = parse_qs(url.query).get("days", [""])[0]
+            if not re.fullmatch(r"[0-9]{1,4}", days) or int(days) > 3650:
+                self.respond(400, {"error": "Enter 0 to keep jobs or a number from 1 to 3,650 days."})
+                return
+            try:
+                with database() as db:
+                    db.execute("BEGIN IMMEDIATE")
+                    previous, since = job_retention()
+                    write_publication_file(ROOT / "job-retention.json",
+                                           json.dumps([int(days), since if previous == int(days) else time()]))
+            except OSError:
+                self.respond(500, {"error": "Could not save retention settings."})
+                return
+            self.respond(200, {"days": int(days)})
+            return
         if url.path == "/worker-settings" and self.valid_host() and self.headers.get("X-Queuetie-Action") == "worker":
             params = parse_qs(url.query, keep_blank_values=True)
             identity = params.get("id", [""])[0]
@@ -1806,6 +2091,29 @@ class Handler(BaseHTTPRequestHandler):
             return
         if url.path == "/queue-action" and self.valid_host() and self.headers.get("X-Queuetie-Action") == "queue":
             self.queue_action(parse_qs(url.query))
+            return
+        if url.path == "/asset-check" and self.headers.get("X-Queuetie-Action") == "asset-check":
+            # Only the local manager or an authenticated team/Studio artist can probe configured roots.
+            try:
+                size = int(self.headers.get("Content-Length", "0"))
+                if self.headers.get("Content-Type") != "application/json" or not 0 < size <= 65536:
+                    raise ValueError("Invalid asset check request.")
+                self.connection.settimeout(4)
+                data = json.loads(self.rfile.read(size))
+                if not isinstance(data, dict):
+                    raise ValueError("Invalid asset check request.")
+                source, paths = data.get("platform"), data.get("paths")
+                if (not isinstance(source, str) or source not in PLATFORMS or not isinstance(paths, list)
+                        or len(paths) > 128 or any(not isinstance(path, str) or len(path) > 4096
+                                                  or "\x00" in path or not absolute(path, source) for path in paths)):
+                    raise ValueError("Send up to 128 absolute asset paths.")
+                with database() as db:
+                    mappings = configured_mappings(db)
+                status = [manager_asset_status(path, source, platform_name(), mappings) for path in paths]
+            except (OSError, ValueError, RecursionError):
+                self.respond(400, {"error": "Could not check these asset paths."})
+            else:
+                self.respond(200, {"status": status})
             return
         if url.path == "/stop" and self.valid_host() and self.headers.get("X-Queuetie-Action") == "stop":
             params = parse_qs(url.query)
@@ -1839,9 +2147,17 @@ class Handler(BaseHTTPRequestHandler):
             length = int(self.headers["Content-Length"])
             destination = params.get("output", [""])[0]
             mode = params.get("mode", ["full"])[0]
+            priority = parse_priority(params)
+            batch_size = parse_batch_size({"value": params["batch_size"]}) if "batch_size" in params else None
             module = params.get("renderer", ["blender"])[0]
             if module != renderer.MODULE_ID:
                 raise ValueError(f"This queue requires the {renderer.DISPLAY_NAME} renderer")
+            package_native = None
+            if params.get("native_project") == ["1"]:
+                prepare_native = getattr(renderer, "native_submission", None)
+                if snapshot or prepare_native is None:
+                    raise ValueError("This queue does not accept a native project upload.")
+                package_native = prepare_native(params, length)
             version = params.get("renderer_version", params.get("blender_version", [""]))[0]
             output_format = params.get("output_format", ["PNG"])[0]
             source_file = params.get("source_file", [""])[0]
@@ -1910,7 +2226,14 @@ class Handler(BaseHTTPRequestHandler):
                     staged_job.rename(folder)
             else:
                 folder.mkdir()
-                self.receive_submission(folder / renderer.PROJECT_FILENAME, length)
+                project = folder / renderer.PROJECT_FILENAME
+                if package_native:
+                    with tempfile.TemporaryDirectory(dir=folder) as stage:
+                        raw = Path(stage) / "upload"
+                        self.receive_submission(raw, length)
+                        package_native(raw, project)
+                else:
+                    self.receive_submission(project, length)
             destination = studio_destination(self.server.output_root, identifier, destination)
             if destination:
                 (folder / "output.json").write_text(json.dumps(destination), encoding="utf-8")
@@ -1925,7 +2248,7 @@ class Handler(BaseHTTPRequestHandler):
                     (folder / "assets.json").write_text(json.dumps(assets), encoding="utf-8")
                 preflight(folder / renderer.PROJECT_FILENAME, output_format, assets)
                 queue_state.enqueue(db, identifier, name, start, end, mode=mode, version=version,
-                                    step=step, output_format=output_format)
+                                    step=step, output_format=output_format, priority=priority, batch_size=batch_size)
                 db.execute("INSERT INTO activity VALUES (?, ?, ?, ?)", (user[0], "Submitted", identifier, time()))
         except (OSError, ValueError, sqlite3.Error) as exc:
             shutil.rmtree(folder, ignore_errors=True)
@@ -1952,6 +2275,16 @@ class Handler(BaseHTTPRequestHandler):
         with database() as db:
             if action in ("pause", "resume", "accept"):
                 changed = queue_state.transition(db, action, identifier)
+                if changed and action == "accept":
+                    folder = ROOT / identifier
+                    if folder.is_dir() and not folder.is_symlink():
+                        try:
+                            os.utime(folder)
+                        except OSError:
+                            # Leave the job in review when its retention clock cannot be set.
+                            db.rollback()
+                            self.respond(409, {"error": "Could not update this job's storage timestamp."})
+                            return
             elif action in ("assign", "assign_after"):
                 target = params.get("value", ["auto"])[0]
                 workers = self.server.pairing.broker.snapshot()
@@ -2082,6 +2415,13 @@ def copy_stopped_queue(source, destination):
                 return {"manager.lock"} if Path(path) == source else set()
 
             shutil.copytree(source, staged, copy_function=copy_file, ignore=reject_link)
+            network_file = staged / "network-settings.json"
+            original_network = NetworkSettings(source / network_file.name, None)
+            if original_network.generated(original_network.saved):
+                settings = original_network.saved.copy()
+                for field in ("certificate", "private_key"):
+                    settings[field] = str(destination / Path(settings[field]).relative_to(source))
+                write_publication_file(network_file, json.dumps(settings) + "\n")
             with closing(sqlite3.connect((staged / "queue.sqlite").as_uri() + "?mode=ro", uri=True)) as db:
                 if db.execute("PRAGMA quick_check").fetchall() != [("ok",)]:
                     raise ValueError("Copied queue failed its SQLite integrity check")
@@ -2136,9 +2476,10 @@ def serve_manager(options, blender, cycles_device, on_ready):
     secret = os.environ.get("QUEUETIE_WORKER_KEY", "") if options.worker_bind else ""
     if secret and len(secret) < 24:
         raise RuntimeError("Set QUEUETIE_WORKER_KEY to a secret of at least 24 characters")
-    pairing = Pairing(options.worker_bind, options.worker_port, secret, options.worker_advertised_host)
+    server.network = NetworkSettings(ROOT / "network-settings.json", options.worker_advertised_host)
+    pairing = Pairing(options.worker_bind, options.worker_port, secret, server.network)
     server.pairing = pairing
-    server.team = TeamAccess()
+    server.team = TeamAccess(server.network.active["team_host"])
     server.output_root = os.environ.get("QUEUETIE_OUTPUT_ROOT", "")
     server.gateway_key = os.environ.get("QUEUETIE_GATEWAY_KEY", "")
     if server.gateway_key and len(server.gateway_key) < 24:

@@ -5,13 +5,14 @@ import hashlib
 import hmac
 import ipaddress
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from http.client import HTTPException
+from http.client import HTTPException, HTTPSConnection
 import json
 import os
 from pathlib import Path
 import re
 import shutil
 import socket
+import ssl
 from socketserver import TCPServer
 import sys
 import tempfile
@@ -19,7 +20,7 @@ import threading
 import time
 from urllib.parse import unquote, urlsplit
 from urllib.error import HTTPError, URLError
-from urllib.request import HTTPRedirectHandler, Request, build_opener
+from urllib.request import HTTPRedirectHandler, HTTPSHandler, ProxyHandler, Request, build_opener
 from uuid import uuid4
 
 
@@ -616,21 +617,75 @@ def pairing_payload(handler):
     return data
 
 
-def pairing_details(value):
+def pairing_parts(value):
     parsed = urlsplit(value)
     if (parsed.scheme not in ("http", "https") or not parsed.hostname or not parsed.port
             or parsed.username or parsed.password or parsed.path not in ("", "/")
             or parsed.query or not parsed.fragment):
         raise ValueError("Paste the full link from Pair worker in the host dashboard.")
-    return parsed._replace(path="", fragment="").geturl(), unquote(parsed.fragment)
+    return parsed._replace(path="", fragment="").geturl(), parsed.fragment
 
 
-def worker_loop(url, secret, blender, device, version="", identity=None, shutdown=None, on_contact=None, can_claim=None):
+def pairing_details(value):
+    endpoint, fragment = pairing_parts(value)
+    return endpoint, unquote(fragment)
+
+
+def worker_pairing_details(value):
+    endpoint, fragment = pairing_parts(value)
+    token, separator, pin = fragment.partition("&sha256=")
+    if not token or (separator and (not endpoint.startswith("https://") or not valid_certificate_pin(pin))):
+        raise ValueError("Paste the full link from Pair worker in the host dashboard.")
+    return endpoint, unquote(token), pin
+
+
+def valid_certificate_pin(pin):
+    return re.fullmatch(r"[a-f0-9]{64}", pin) is not None
+
+
+def worker_endpoint(pin):
+    if not pin:
+        return open_endpoint
+    if not valid_certificate_pin(pin):
+        raise ValueError("Enter the full host trust code shown in Network & pairing.")
+
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    context.check_hostname = False
+    context.verify_mode = ssl.CERT_NONE
+
+    class PinnedConnection(HTTPSConnection):
+        def __init__(self, host, **kwargs):
+            super().__init__(host, context=context, **kwargs)
+
+        def connect(self):
+            super().connect()
+            actual = hashlib.sha256(self.sock.getpeercert(binary_form=True)).hexdigest()
+            if not hmac.compare_digest(actual, pin):
+                self.close()
+                raise ssl.SSLError("The host trust code does not match. Copy a fresh pairing link.")
+
+    class PinnedHandler(HTTPSHandler):
+        def https_open(self, request):
+            return self.do_open(PinnedConnection, request)
+
+    pinned_open = build_opener(ProxyHandler({}), NoRedirect(), PinnedHandler()).open
+
+    def open_https(request, *, timeout):
+        if request.type != "https":
+            raise ValueError("A host trust code requires HTTPS.")
+        return pinned_open(request, timeout=timeout)
+
+    return open_https
+
+
+def worker_loop(url, secret, blender, device, version="", identity=None, shutdown=None, on_contact=None,
+                can_claim=None, certificate_pin=""):
     identity = identity or uuid4().hex
     shutdown = shutdown or threading.Event()
     device = resolve_device(blender, device)
     if shutdown.is_set():
         return
+    contact_manager = worker_endpoint(certificate_pin)
     metadata = json.dumps({
         "name": os.environ.get("COMPUTERNAME") or socket.gethostname(),
         "device": device, "version": version, "formats": list(FORMATS), "batch": INDEPENDENT_FRAMES,
@@ -648,7 +703,7 @@ def worker_loop(url, secret, blender, device, version="", identity=None, shutdow
             headers["X-Queuetie-Seconds"] = str(seconds)
         if offset:
             headers["Range"] = f"bytes={offset}-"
-        return open_endpoint(Request(url + path, data=data, headers=headers), timeout=timeout)
+        return contact_manager(Request(url + path, data=data, headers=headers), timeout=timeout)
 
     with tempfile.TemporaryDirectory(prefix="queuetie-worker-") as directory:
         folder = Path(directory)
@@ -834,13 +889,18 @@ def main():
     parser.add_argument("manager", help="Worker endpoint, e.g. http://192.168.1.10:8766")
     parser.add_argument("--renderer-executable", "--blender", dest="blender", default=renderer.DEFAULT_EXECUTABLE)
     parser.add_argument("--cycles-device", choices=DEVICES, default=default_device())
+    parser.add_argument("--host-trust-code", default="", help="Host trust code from an automatic HTTPS pairing link")
     options = parser.parse_args()
     secret = os.environ.get("QUEUETIE_WORKER_KEY")
     blender = shutil.which(options.blender)
     if not secret or not blender:
         parser.error("Set QUEUETIE_WORKER_KEY and provide an installed renderer executable")
+    if options.host_trust_code and (not valid_certificate_pin(options.host_trust_code)
+                                    or urlsplit(options.manager).scheme != "https"):
+        parser.error("A host trust code requires an HTTPS worker endpoint and the full 64-character code")
     try:
-        worker_loop(options.manager.rstrip("/"), secret, blender, options.cycles_device, executable_version(blender))
+        worker_loop(options.manager.rstrip("/"), secret, blender, options.cycles_device, executable_version(blender),
+                    certificate_pin=options.host_trust_code)
     except KeyboardInterrupt:
         pass
     except RuntimeError as exc:

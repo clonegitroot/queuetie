@@ -46,6 +46,10 @@ the manager and worker terminate the private process group or tree on abort.
 The CLI can use `add_submit_arguments(parser)` and
 `prepare_submission(options)` to prepare an adapter-specific snapshot. The
 latter is a context manager that yields the upload path and query metadata.
+For a renderer application that uploads its native file, the optional
+`native_submission(params, length)` hook validates metadata and limits
+before the upload. It returns a callable that prepares a snapshot from the
+staged file. The manager still calls the adapter's preflight before enqueueing.
 
 See the [OpenEXR file layout](https://openexr.com/en/latest/OpenEXRFileLayout.html)
 for the scanline structure used in validation.
@@ -78,3 +82,21 @@ or use the minimal Blender/PNG request. The manager replies with the original
 assignment shape to those workers. A current worker accepts an assignment
 without a protocol field from an older manager. Legacy workers retain their
 earlier unknown-version fallback.
+
+## Build an integration with an AI coding assistant
+
+Give the assistant this contract, the Color Bars adapter, and
+`tests/test_render_contract.py`. Add official documentation for the render
+application and a small project you can share.
+
+> Build a Queuetie renderer adapter for [application and version] on
+> [operating systems]. Follow Color Bars for the adapter structure. Use the
+> application's documented command-line renderer and keep scheduler changes
+> out of the implementation. Identify whether frames can render independently
+> before enabling batching. Add preflight, a fixture with known output, and a
+> test that aborts rendering before publication. List any unverified renderer
+> assumptions and avoid production scenes or credentials.
+
+Run the adapter over loopback with a disposable queue before pairing other
+computers. Compare its published frame bytes with a known render and test an
+interrupted worker. Use [Testing](../docs/TESTING.md) to record the results.

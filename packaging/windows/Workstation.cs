@@ -20,7 +20,7 @@ internal sealed class Workstation : Form
     readonly string dashboard = "http://127.0.0.1:" + (Environment.GetEnvironmentVariable("QUEUETIE_PORT") ?? "8765");
     readonly string stopKey = Guid.NewGuid().ToString("N") + Guid.NewGuid().ToString("N");
     readonly Label status = new Label(), blenderPath = new Label();
-    readonly Button open, toggle, choose, log;
+    readonly Button open, toggle, choose, log, chooseQueue;
     readonly Timer timer = new Timer { Interval = 1200 };
     readonly object logLock = new object();
     Process manager;
@@ -29,6 +29,21 @@ internal sealed class Workstation : Form
     DateTime starting;
     string issue;
     string LogPath { get { return Path.Combine(support, "manager.log"); } }
+    string QueuePreference { get { return Path.Combine(support, "queue-folder.txt"); } }
+    string QueueFolder
+    {
+        get
+        {
+            var configured = Environment.GetEnvironmentVariable("QUEUETIE_DATA");
+            if (!String.IsNullOrEmpty(configured)) return configured;
+            if (File.Exists(QueuePreference))
+            {
+                var saved = File.ReadAllText(QueuePreference).Trim();
+                if (Path.IsPathRooted(saved)) return saved;
+            }
+            return Path.Combine(support, "Queue");
+        }
+    }
 
     [STAThread]
     static int Main(string[] args)
@@ -128,11 +143,21 @@ internal sealed class Workstation : Form
 
         var links = Row();
         links.Controls.Add(Action("Blender extension", false, delegate { OpenTarget("explorer.exe", "/select,\"" + Path.Combine(suite, "Install in Blender.zip") + "\""); }));
-        links.Controls.Add(Action("Queue folder", false, delegate {
-            var queue = Environment.GetEnvironmentVariable("QUEUETIE_DATA") ?? Path.Combine(support, "Queue");
-            try { Directory.CreateDirectory(queue); OpenTarget(queue); }
-            catch (Exception ex) { issue = ex.Message; UpdateControls(); }
-        }));
+        chooseQueue = Action("Choose Queue Folder…", false, delegate {
+            try {
+                using (var dialog = new FolderBrowserDialog { SelectedPath = QueueFolder, ShowNewFolderButton = true,
+                           Description = "Choose a queue folder. Your existing queue stays where it is." })
+                {
+                    if (dialog.ShowDialog(this) != DialogResult.OK) return;
+                    Directory.CreateDirectory(support);
+                    File.WriteAllText(QueuePreference, dialog.SelectedPath);
+                    issue = null;
+                }
+            }
+            catch (Exception ex) { issue = ex.Message; }
+            UpdateControls();
+        });
+        links.Controls.Add(chooseQueue);
         log = Action("Open log", false, delegate { OpenTarget(LogPath); });
         links.Controls.Add(log);
         root.Controls.Add(links);
@@ -208,6 +233,7 @@ internal sealed class Workstation : Form
             options.EnvironmentVariables["PYTHONUNBUFFERED"] = "1";
             options.EnvironmentVariables["QUEUETIE_NO_BROWSER"] = "1";
             options.EnvironmentVariables["QUEUETIE_DESKTOP_STOP_KEY"] = stopKey;
+            options.EnvironmentVariables["QUEUETIE_DATA"] = QueueFolder;
             manager = new Process { StartInfo = options };
             manager.OutputDataReceived += Record;
             manager.ErrorDataReceived += Record;
@@ -316,6 +342,8 @@ internal sealed class Workstation : Form
         toggle.Text = manager == null ? "Start queuetie" : ownedReady ? "Stop queuetie" : "Cancel startup";
         toggle.Enabled = !busy && (manager != null || !online);
         choose.Enabled = manager == null;
+        chooseQueue.Enabled = manager == null && !online && !busy
+            && String.IsNullOrEmpty(Environment.GetEnvironmentVariable("QUEUETIE_DATA"));
         log.Enabled = File.Exists(LogPath);
     }
 }

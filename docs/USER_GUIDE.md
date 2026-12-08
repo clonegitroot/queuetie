@@ -20,7 +20,7 @@ In Blender, choose **Preferences → Get Extensions → Install from Disk** and 
 
 The Mac app is ad hoc signed. The Windows installer is unsigned. If Blender is installed in a custom location, select its executable in the desktop app. The portable launchers also accept `QUEUETIE_BLENDER`.
 
-The manager stores its queue in `~/Library/Application Support/queuetie/Queue` on macOS, `%LOCALAPPDATA%/queuetie/Queue` on Windows, and `${XDG_DATA_HOME:-~/.local/share}/queuetie/Queue` on Linux. To keep an existing queue, stop the old manager first. On Mac, use **Choose Queue Folder** in the stopped app. In the portable launchers, set `QUEUETIE_DATA` to the existing folder before starting.
+The manager stores its queue in `~/Library/Application Support/queuetie/Queue` on macOS, `%LOCALAPPDATA%/queuetie/Queue` on Windows, and `${XDG_DATA_HOME:-~/.local/share}/queuetie/Queue` on Linux. To keep an existing queue, stop the old manager first. On Mac, use **Setup and diagnostics → Choose Queue Folder** in the stopped app. In the portable launchers, set `QUEUETIE_DATA` to the existing folder before starting.
 
 ## Native installers
 
@@ -28,25 +28,25 @@ Build the installers using the [release guide](RELEASING.md). The Mac DMG instal
 
 ## Dashboard layout
 
-Use **Queue**, **Workers**, and **Settings** to switch between daily work and configuration. Filter or search jobs and choose **List** or **Board**. The browser remembers the layout, job filter, and preview preference. Expand **Job details** for assignment, priority, logs, requeue controls, batch size, and activity.
+Use **Queue**, **Workers**, and **Settings** to switch between daily work and configuration. The queue shows how many jobs are rendering, waiting, and ready to review. Filter or search jobs and choose **List** or **Board**. The browser remembers the layout, job filter, and preview preference. Open **Render settings** to change priority, task size, or the assigned worker. **Job details** contains the log, output location, frame-range requeue and activity.
 
 Click **Open output folder** on a rendered job to reveal its destination on the manager’s desktop. For a headless or studio manager, use **Copy folder path** in Job details. Completed test jobs and jobs without a configured destination use the job’s queue folder.
 
-The Workers page uses the computer name by default and adds a suffix when names collide. To set a persistent display name, open a worker’s settings and choose **Rename**.
+On macOS, **Open Workers** in the launcher goes directly to pairing and controls for this computer. The Workers page uses the computer name by default and adds a suffix when names collide. To set a persistent display name, open a worker’s settings and choose **Rename**. Settings groups shared folders and advanced rendering, team access, appearance, and updates.
 
 ## Render a shot
 
 An empty Blender queue shows a first-render guide with extension setup, test submission, and a shortcut to Workers. Start with a simple saved scene so you can verify the workflow before submitting a production shot.
 
-1. Save a scene in Blender and select **Output Properties → queuetie → Test Frames**.
+1. Save a scene in Blender and select **Output Properties → queuetie → Test Frames**. Choose queue priority and the number of frames each task should render, or use the queue default. Click **Add to Queue**. **Full Render** opens the same settings for the whole shot. Blender supplies the frame range, frame step and output settings.
 2. Open the [dashboard](http://127.0.0.1:8765) to inspect the first, middle, and last distinct frames at half the configured render scale.
-3. Open **Job details → Queue full render**, confirm the frame range, and submit to render from the same scene snapshot. Production jobs support PNG and single-layer OpenEXR, respect Blender’s frame range and step, and write to the saved output path. Test images stay in the dashboard.
+3. Click **Queue full render** on the test job, confirm the frame range, and submit to render from the same scene snapshot. Production jobs support PNG and single-layer OpenEXR, respect Blender’s frame range and step, and write to the saved output path. Test images stay in the dashboard.
 
 **Pause** halts unfinished work and preserves published frames. **Resume** and **Retry remaining frames** pick up from those frames. **Mark finished** accepts the frames you have, and **Abort** ends the job. Queued jobs of equal priority run in submission order. A priority change affects the next job the manager starts.
 
-Use **Settings → Render settings → Frames per task** to set the default for new jobs. A 43-frame job with a task size of 20 has three tasks of 20, 20, and 3 frames. Each task runs in one Blender process on one machine. Choose **0** for one unlimited task or **1** for individual frames. Pausing, retrying, and reassigning keep completed frames and continue within the original task ranges. For multi-frame tasks, use a worker that supports batching. A queued, paused, or failed job can override the default under **Frames per task**.
+Use **Settings → Rendering & files → Advanced rendering → Frames per task** to set the default for new jobs. A 43-frame job with a task size of 20 has three tasks of 20, 20, and 3 frames. Choose **0** for one unlimited task or **1** for individual frames. Change an individual job under **Render settings**. For a running job, active tasks finish before remaining frames are scheduled using the new size. Published frames stay in place, so the first task after resizing may be smaller. Choose **Requeue a frame range** in **Job details** to change which frames a job renders.
 
-Use **All jobs** for the Kanban board. Completed renders enter **Review** until you choose **Accept render**. Use **Assign worker** to select Auto, Manager only, or a specific helper. Reassigning a running job lets in-flight frames finish by default. Choose **Reassign now** to interrupt them. Set a pool or drain a worker from the Workers panel. Updating a packaged helper gives it an identity that persists across launcher restarts.
+Use **All jobs** for the Kanban board. Completed renders enter **Review** until you choose **Accept render**. Under **Render on**, select Auto, Manager only, or a specific helper. Reassigning a running job lets in-flight frames finish by default. Choose **Reassign now** to interrupt them. Set a pool or drain a worker from the Workers panel. Updating a packaged helper gives it an identity that persists across launcher restarts.
 
 When a job has a configured destination, queuetie publishes one full-resolution file at that destination. The dashboard produces previews on demand from the canonical PNG or OpenEXR. The cache is capped at 32 MiB and 192 images. Preview eviction preserves rendered originals. Earlier versions’ existing files are retained. Jobs without a destination keep frames in the queue folder. Existing jobs and their output files are preserved as they are.
 
@@ -58,7 +58,13 @@ Helpers online when a job starts can claim its frames. The manager supports up t
 
 On a farm with [strict pairing enabled](../deploy/studio/README.md), create a separate link for each worker. Open the link in the worker launcher within 10 minutes. After pairing, that worker can reconnect with its saved link and identity. If an administrator revokes the pairing, create a new link and paste it into the same launcher.
 
-If the administrator enables LAN discovery, type `?` at the standalone worker prompt and select the confirmed manager by number. Give the six-character request label shown by the launcher to your administrator. In **Workers → Nearby workers**, the administrator selects the matching request, accepts or edits the suggested eight-digit passcode, and clicks **Set passcode**. Enter that code on the worker within three minutes of starting the request. The worker saves its credential for reconnecting. Use a full pairing link at the prompt if discovery is unavailable.
+### Turn on secure pairing and LAN discovery
+
+1. On the computer hosting the queue, open **Settings → Network & pairing → Secure worker connections** and click **Set up secure pairing**. Queuetie prepares the host identity and enables discovery and individual worker links. Your operating system may ask to allow incoming connections.
+2. After active jobs finish, restart Queuetie. Use an updated worker launcher and get a new link from **Workers → Pair worker**. Paste the full link into the worker launcher. The link verifies the host automatically.
+3. If you prefer nearby pairing, type `?` in the standalone worker launcher and choose the manager. Ask the host for the code from **Workers → Nearby workers → Copy host trust code** and paste it at the prompt. Read the six-character request label to the host. The host matches that request and sets a one-time passcode, which you enter within three minutes.
+
+You can turn off discovery and keep secure links. Automatic setup uses OpenSSL on the host. A studio with its own HTTPS can use **Advanced network settings** to choose a hostname and existing HTTPS files. Its workers use their system’s existing trust configuration. Settings supplied at launch show as locked. If the manager’s network address changes, update the worker hostname and send fresh links. Keep links and the host trust code within your team.
 
 ## Terminal and server mode
 
@@ -92,7 +98,7 @@ history. Files delivered to an external output folder stay in place.
 
 ## Shared Blender assets
 
-In the dashboard, open **Settings → Shared asset folders → Add shared folder**. Each mapping describes the same physical folder as seen by Blender on each platform. Mount the share before starting the manager or worker. Use **Browse folders** to choose the folder on this computer and **Check this folder** to confirm queuetie can open it. Enter the equivalent path for each other operating system. Checks on this computer cover its own mount. Workers check their mapped paths when they render.
+In the dashboard, open **Settings → Rendering & files → Shared asset folders → Add shared folder**. Each mapping describes the same physical folder as seen by Blender on each platform. Mount the share before starting the manager or worker. Use **Browse folders** to choose the folder on this computer and **Check this folder** to confirm queuetie can open it. Enter the equivalent path for each other operating system. Checks on this computer cover its own mount. Workers check their mapped paths when they render.
 
 ```json
 [
@@ -107,6 +113,8 @@ In the dashboard, open **Settings → Shared asset folders → Add shared folder
 A Windows drive mapping such as `"S:\\"` also works if the worker can see that drive. UNC paths avoid relying on a particular user session’s drive letters. Add a separate mapping for each shared root, then submit from the updated Blender extension. Both absolute references and Blender-relative paths such as `//textures/logo.png` are resolved against the original project and translated for the renderer. Jobs retain the mappings captured at submission. If Blender submits from a different OS than the manager, put the output destination under a mapped root too. The manager publishes to its own path for that root.
 
 Scenes with external assets queue directly. During rendering, each worker resolves the linked files using the job’s saved mappings. If a link is inaccessible, the render log identifies the affected path. Update the shared-folder mapping and submit again, or pack the files into the scene.
+
+In Blender, choose **Output Properties → queuetie → Check linked assets** to see missing local files and missing files under the manager’s configured shared folders. Choose **Find in Scene** beside an asset to select objects that use it and reveal the active object in an open Outliner. Switch to Object Mode and a view layer containing the objects if they cannot be selected. Results distinguish paths outside the mappings and assets the manager could not check, including filename patterns for tiles and sequences. Workers still check their own mounts when they render.
 
 This covers external Blender data paths for images, linked libraries, movie clips, sounds, fonts, cache files, and volumes exposed through Blender. Test renderer-specific caches and third-party add-on dependencies with Test Frames before queuing the full sequence.
 
@@ -128,9 +136,9 @@ Try the preview on a disposable queue or a separate stopped copy of an existing 
 
 ## Storage and performance
 
-Open **Settings → Scratch storage** to set a retention window and estimate how much space can be cleaned. Cleanup covers inactive jobs’ worker scratch directories. It preserves scene snapshots, logs, previews, and published output. Existing files from older releases are kept.
+Open **Settings → Rendering & files → Advanced rendering → Temporary render files** to set a retention window and estimate how much space can be cleaned. Cleanup covers inactive jobs’ temporary render directories. It preserves scene snapshots, logs, previews, and published output. Existing files from older releases are kept.
 
-Open **Worker performance** to see completed-frame timings by worker, version, and backend. A job with enough samples shows a suggested batch size. A promoted job can reuse samples from its exact test snapshot. Use the suggestion or keep a manual value.
+Open **Workers → Render performance** to see completed-frame timings by worker, version, and backend. A job with enough samples shows a suggested batch size. A promoted job can reuse samples from its exact test snapshot. Use the suggestion or keep a manual value.
 
 ## Studio recovery and render adapters
 
@@ -186,7 +194,7 @@ Run `packaging/build-release.sh` on macOS with Xcode and Python 3.11+ to rebuild
 Open **queuetie** on each artist’s computer. On the workstation hosting the queue,
 open **Settings → Share with your team**, select the teammate’s access, and
 leave **Allow workstation rendering** selected. Send them the one-use invite.
-On their workstation, open **Workers → This workstation**, paste it, and choose
+On their workstation, open **Workers → This computer → Join another queue**, paste it, and choose
 **Join team queue**. Their dashboard and local Blender endpoint now use the
 host’s team queue. They can reuse their existing Blender extension preferences.
 
@@ -196,7 +204,7 @@ Queue priority**. The new priority applies when the manager selects its next job
 
 Use **Render for another queue** with a worker-only pairing link when a machine
 should lend render capacity while leaving its dashboard attached to its own
-queue. From **Workers → This workstation**, use **Pause workstation rendering**
+queue. From **Workers → This computer**, use **Pause workstation rendering**
 to finish the current task and stop taking new work while helping another queue.
 The host labels the worker **Paused by workstation**. **Resume workstation
 rendering** makes it eligible again if the administrator also allows jobs.
@@ -214,3 +222,21 @@ The host must be online to serve the queue. Use a reserved LAN address, or
 set `QUEUETIE_TEAM_HOST` to a trusted LAN hostname before creating invites so
 the saved endpoint survives address changes. Use this team mode on a trusted
 LAN. For remote access and centralized identity, use the HTTPS studio gateway.
+
+## Keep your queue folder manageable
+
+Open **Settings → Rendering & files → Queue storage**. Choose how many days to
+keep finished jobs and temporary render files. Use **0** to keep a category
+indefinitely. Queuetie checks for expired jobs at startup and once an hour.
+Changing the finished-job policy starts a fresh grace period. Accept a render
+after reviewing it to make it eligible. Cleanup removes the accepted job's
+queue entry, uploaded scene, logs and queue-only frames together. Deliver
+anything you want to keep to a separate output folder before accepting it.
+Jobs still in review or available for retry remain in the queue.
+
+On macOS or Windows, stop the manager and use **Choose Queue Folder** in the
+launcher. Choose an empty folder for a new queue or select a complete queue
+copy to continue existing work. Selecting a folder leaves the old queue in
+place. Use the [stopped queue copy procedure](#copy-or-restore-a-stopped-queue)
+to preserve existing jobs. On Linux and in server mode, set `QUEUETIE_DATA`
+to the absolute folder path before launching the manager.

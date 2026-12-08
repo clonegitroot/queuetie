@@ -5,6 +5,7 @@ import ntpath
 import os
 import posixpath
 import re
+import stat
 import sys
 from pathlib import Path
 
@@ -126,11 +127,40 @@ def external_blocks(bpy):
                 yield block
 
 
+def blender_asset_sources(bpy):
+    for library in bpy.data.libraries:
+        if library.filepath and not getattr(library, "packed_file", None):
+            yield library, bpy.path.abspath(library.filepath, library=library.parent)
+    for block in external_blocks(bpy):
+        yield block, bpy.path.abspath(block.filepath, library=block.library)
+
+
 def blender_dependencies(bpy):
-    paths = {bpy.path.abspath(library.filepath, library=library.parent) for library in bpy.data.libraries
-             if not getattr(library, "packed_file", None)}
-    paths.update(bpy.path.abspath(block.filepath, library=block.library) for block in external_blocks(bpy))
-    return sorted(path for path in paths if path)
+    return sorted({path for _, path in blender_asset_sources(bpy) if path})
+
+
+def manager_asset_status(path, source, target, mappings):
+    mapping = match(path, source, mappings)
+    if not mapping or target not in mapping[1]:
+        return "unmapped"
+    root = Path(mapping[1][target])
+    target_path = Path(mapped_path(path, source, target, mappings))
+    # Sequence and tile patterns require renderer-specific enumeration.
+    if re.search(r"<UDIM>|<UVTILE>|#+", path):
+        return "unchecked"
+    try:
+        resolved_root = root.resolve(strict=True)
+        resolved = target_path.resolve()
+        if not resolved.is_relative_to(resolved_root):
+            return "unchecked"
+    except (OSError, RuntimeError, ValueError):
+        return "unchecked"
+    try:
+        return "available" if stat.S_ISREG(resolved.stat().st_mode) else "unchecked"
+    except FileNotFoundError:
+        return "missing"
+    except OSError:
+        return "unchecked"
 
 
 def dependency_available(path):
@@ -280,6 +310,7 @@ def blender_args(settings, folder):
     config.write_text(json.dumps(settings), encoding="utf-8")
     script = (
         "import json, runpy, sys; from pathlib import Path; "
+        "sys.dont_write_bytecode = True; "
         f"sys.path.insert(0, {str(Path(source).parent)!r}); "
         f"config = json.loads(Path({str(config)!r}).read_text(encoding='utf-8')); "
         f"runpy.run_path({source!r})['remap_blender'](config)"

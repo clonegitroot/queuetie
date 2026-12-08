@@ -1,5 +1,31 @@
 # Progress
 
+## 2026-12-08 — Secure worker setup and render settings
+
+The local dashboard sets up worker HTTPS, individual pairing links, and optional use of nearby pairing in one action. Direct links carry the information updated launchers need to verify the host. Nearby pairing uses a separately shared host trust code before issuing a one-time passcode. Existing custom HTTPS and launch settings are supported. See [the decision record](decisions/004-automatic-worker-https.md) for the trust model and rollback procedure.
+
+Blender and After Effects now show render settings before uploading a project. The queue's **Render settings** group allows priority and task-size edits while queued or rendering. Running tasks retain their grants. The manager applies the new size to remaining frames without rewriting published outputs. Blender flags missing local and mapped manager assets and selects their objects with **Find in Scene**. The After Effects script uses the existing dedicated PNG pilot queue and adapter. There is no queue schema migration. Restart after changing network settings and use fresh links with updated workers for automatic HTTPS.
+
+On macOS arm64 with Python 3.12.14, all 81 regression tests passed. The browser saved automatic HTTPS and updated priority and task size on a queued job. Loopback tests rejected the wrong host identity before granting worker access, kept the original identity through restart, restricted asset checks to mapped roots and rejected a stale frame upload while retaining the original bytes and timestamp. Blender 5.2.3 submitted the selected settings and located the object using a missing image. After Effects 26.5 build 89 opened the native dialog and showed its scripting-permission message with access disabled. Uploading the same native AEP through the manager endpoint produced three PNGs using the installed Adobe renderer.
+
+Python, JavaScript, shell, plist and Swift checks passed. The macOS disk image and portable archives passed integrity checks. The universal macOS app completed its isolated startup check and retained its signature after starting and stopping the manager. Its bundled Blender worker rendered three frames through automatically generated HTTPS in a loopback rehearsal. The package prevents worker and asset helper imports from writing bytecode into signed resources.
+
+Physical LAN and native Windows and Linux execution remain open. After Effects dialog-to-manager submission still needs a rehearsal with Adobe's file and network scripting permission enabled. The Blender fixture checked object selection in background mode. Outliner reveal still needs a graphical check. The Windows portable package includes the After Effects script. A native Windows installer was not built on this host.
+
+## 2026-12-08 — Dashboard network settings
+
+The local dashboard exposes LAN discovery, individual worker links, worker HTTPS certificate and key paths, and hostnames for worker and team invitations. The Workers panel links directly to the settings when discovery is off. Changes save with the queue and take effect after restart. Launch settings still override individual controls. The app preserves the trusted HTTPS and individual pairing requirements for discovery. The configuration is a queue sidecar and needs no database migration.
+
+A disposable browser session verified the Workers shortcut, rejected discovery without its prerequisites, and saved valid settings. Automated loopback checks verified discovery and passcode pairing after restart, retained an issued credential when discovery was disabled, and rejected access through the studio gateway. Physical LAN discovery and worker trust configuration across separate machines remain open.
+
+All 78 regression tests passed on macOS arm64. Python compilation and dashboard JavaScript checks passed. The local macOS preview passed disk-image and signature verification and the isolated launcher startup check.
+
+## 2026-12-08 — Dashboard and macOS launcher
+
+The queue now summarizes rendering, waiting, and review counts. Completed test jobs surface **Queue full render** directly. Workers groups adding computers, nearby pairing, and controls for this computer. When discovery is unavailable, the panel explains link pairing and puts administrator setup in a disclosure. Settings groups rendering and files, team access, appearance, and updates. Advanced batch and temporary-file settings remain accessible through disclosures. The macOS launcher offers **Open Workers** beside **Open Dashboard** and groups paths and diagnostics under **Setup and diagnostics**.
+
+The dashboard follows the system appearance. In a disposable browser queue, verified previews, full-render submission, list and board modes, search, preview preferences, pairing-link feedback, and discovery guidance. At a 390 px viewport, the queue and Workers fit without page-level horizontal overflow. All 76 regression tests passed on macOS arm64. JavaScript syntax and Swift type checks passed. The isolated universal macOS preview passed disk-image and signature verification and the native launcher's startup check. No queue migration is required.
+
 ## M8 — Studio role scope
 
 The producer role can read the queue and change job priority through a team invitation or the studio gateway. The manager applies the existing priority transition and records the actor in job activity. The producer dashboard exposes **Queue priority** in Job details and leaves submission, state changes, job deletion, worker pairing and farm settings to the existing roles.

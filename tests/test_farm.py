@@ -275,6 +275,203 @@ class FarmTest(unittest.TestCase):
     def job(self, identifier):
         return next(job for job in self.request("/jobs") if job["id"] == identifier)
 
+    def save_network(self, settings, *, action=True):
+        headers = {"Content-Type": "application/json", **self.gateway_headers}
+        if action:
+            headers["X-Queuetie-Action"] = "network-settings"
+        request = Request(self.base + "/network-settings", data=json.dumps(settings).encode(), headers=headers)
+        with urlopen(request, timeout=5) as response:
+            return json.load(response)
+
+    def test_dashboard_network_settings_enable_discovery_and_preserve_existing_worker_pairing(self):
+        import ssl
+
+        from lan import discover_pairing_hosts
+
+        initial = self.request("/network-settings")
+        self.assertFalse(initial["settings"]["discovery"])
+        self.assertFalse(initial["discovery_active"])
+        settings = {**initial["settings"], "discovery": True, "strict": True,
+                    "worker_host": "localhost", "team_host": "queuetie.local"}
+        queue = self.root / "queue"
+        for config, action, status in ((settings, False, 403), (settings, True, 400),
+                                       ({**settings, "certificate": "relative.pem"}, True, 400)):
+            with self.assertRaises(HTTPError) as rejected:
+                self.save_network(config, action=action)
+            self.assertEqual(rejected.exception.code, status)
+            rejected.exception.close()
+        self.assertFalse((queue / "network-settings.json").exists())
+
+        cert, key = self.root / "cert.pem", self.root / "key.pem"
+        config = self.root / "tls.cnf"
+        config.write_text("[req]\ndistinguished_name=subject\nx509_extensions=tls\nprompt=no\n"
+                          "[subject]\nCN=localhost\n[tls]\nsubjectAltName=DNS:localhost\n", encoding="utf-8")
+        subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1",
+                        "-config", config, "-keyout", key, "-out", cert],
+                       check=True, capture_output=True, timeout=15)
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
+            probe.bind(("127.0.0.1", 0))
+            discovery_port = probe.getsockname()[1]
+        bootstrap = f"import queuetie; queuetie.DISCOVERY_PORT={discovery_port}; queuetie.main()"
+        settings.update(certificate=str(cert), private_key=str(key))
+        saved = self.save_network(settings)
+        self.assertTrue(saved["restart"])
+        self.assertFalse(saved["discovery_active"])
+        self.assertEqual(json.loads((queue / "network-settings.json").read_text()), settings)
+
+        self.stop_process(self.manager)
+        self.manager = self.start_manager(bootstrap=bootstrap)
+        applied = self.request("/network-settings")
+        self.assertEqual(applied["settings"], settings)
+        self.assertFalse(applied["restart"])
+        self.assertTrue(applied["discovery_active"])
+        endpoint = discover_pairing_hosts("127.0.0.1", discovery_port)
+        self.assertEqual(endpoint, [self.worker_url + "/"])
+        context = ssl.create_default_context(cafile=str(cert))
+
+        def nearby(path, data):
+            headers = {"Content-Type": "application/json"}
+            with urlopen(Request(self.worker_url + path, data=json.dumps(data).encode(), headers=headers),
+                         context=context, timeout=5) as response:
+                return json.load(response)
+
+        invitation = {"id": "8" * 32, "worker": "9" * 32}
+        self.assertTrue(nearby("/nearby/request", {**invitation, "name": "Fixture worker"})["ok"])
+        approval = Request(self.base + "/nearby/approve", data=json.dumps({"id": invitation["id"], "code": "12345678"}).encode(),
+                           headers={"X-Queuetie-Action": "pair", "Content-Type": "application/json"})
+        with urlopen(approval, timeout=5) as response:
+            self.assertEqual(response.status, 200)
+        token = nearby("/nearby/complete", {**invitation, "code": "12345678"})["token"]
+
+        self.assertTrue(self.save_network({**settings, "discovery": False})["discovery_active"])
+        self.stop_process(self.manager)
+        self.manager = self.start_manager(bootstrap=bootstrap)
+        self.assertFalse(self.request("/network-settings")["discovery_active"])
+        self.assertEqual(discover_pairing_hosts("127.0.0.1", discovery_port), [])
+        headers = {"Authorization": f"Bearer {token}", "X-Queuetie-Worker": invitation["worker"]}
+        with urlopen(Request(self.worker_url + "/claim", headers=headers), context=context, timeout=5) as response:
+            self.assertEqual(response.status, 204)
+
+    def test_dashboard_network_settings_respect_launch_overrides_and_deny_gateway_access(self):
+        self.stop_process(self.manager)
+        self.manager = self.start_manager(extra_env={"QUEUETIE_STRICT_PAIRING": "1"})
+        settings = self.request("/network-settings")
+        self.assertIn("strict", settings["managed"])
+        self.assertTrue(settings["settings"]["strict"])
+        with self.assertRaises(HTTPError) as override:
+            self.save_network({**settings["settings"], "strict": False})
+        self.assertEqual(override.exception.code, 400)
+        override.exception.close()
+        saved = self.save_network({**settings["settings"], "team_host": "queuetie.local"})
+        self.assertTrue(saved["restart"])
+        self.assertEqual(saved["settings"]["team_host"], "queuetie.local")
+
+        self.stop_process(self.manager)
+        secret = "disposable-gateway-key-for-tests"
+        self.gateway_headers = {"X-Queuetie-Gateway": secret, "X-Queuetie-User": "Fixture admin",
+                                "X-Queuetie-Role": "admin"}
+        self.manager = self.start_manager(extra_env={"QUEUETIE_GATEWAY_KEY": secret})
+        for request in (lambda: self.request("/network-settings"), lambda: self.save_network(saved["settings"])):
+            with self.assertRaises(HTTPError) as forbidden:
+                request()
+            self.assertEqual(forbidden.exception.code, 403)
+            forbidden.exception.close()
+
+    def test_retention_expires_accepted_jobs_and_preserves_delivery(self):
+        destination = self.root / "delivery" / "render-####.png"
+        finished = self.request("/jobs", "submit", name="Accepted", start=1, end=1,
+                                output=str(destination))["id"]
+        self.until(lambda: self.job(finished)["state"] == "Complete")
+        self.request("/queue-action", "queue", id=finished, action="accept")
+        review = self.submit("Review", end=1)
+        self.until(lambda: self.job(review)["state"] == "Complete")
+        self.assertEqual(self.request("/render-settings")["finished_days"], 0)
+        self.request("/job-retention", "settings", days=1)
+        queue = self.root / "queue"
+        delivered = next(destination.parent.glob("*.png"))
+        original = delivered.read_bytes(), delivered.stat().st_mtime_ns
+        self.stop_process(self.manager)
+        old = time.time() - 3 * 86400
+        (queue / "job-retention.json").write_text(json.dumps([1, old]))
+        for job in (finished, review):
+            os.utime(queue / job, (old, old))
+        self.manager = self.start_manager()
+        self.until(lambda: not (queue / finished).exists())
+        self.assertEqual(self.job(review)["state"], "Complete")
+        self.assertEqual((delivered.read_bytes(), delivered.stat().st_mtime_ns), original)
+
+    @unittest.skipUnless(shutil.which("openssl"), "Automatic HTTPS requires OpenSSL")
+    def test_automatic_https_pins_pairing_before_sending_worker_credentials(self):
+        from urllib.error import URLError
+
+        from lan import discover_pairing_hosts, worker_endpoint, worker_pairing_details
+
+        saved = self.save_network({"automatic_https": True})
+        self.assertTrue(saved["automatic_https"])
+        self.assertTrue(saved["restart"])
+        self.assertFalse(saved["discovery_active"])
+        self.assertEqual(self.save_network({"automatic_https": True})["settings"], saved["settings"])
+        if os.name != "nt":
+            self.assertEqual(Path(saved["settings"]["private_key"]).stat().st_mode & 0o077, 0)
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
+            probe.bind(("127.0.0.1", 0))
+            port = probe.getsockname()[1]
+        bootstrap = f"import queuetie; queuetie.DISCOVERY_PORT={port}; queuetie.main()"
+        self.stop_process(self.manager)
+        self.manager = self.start_manager(bootstrap=bootstrap)
+        endpoint, token, pin = worker_pairing_details(self.request("/pair-worker", "pair")["link"])
+        applied = self.request("/network-settings")
+        self.assertEqual(pin, applied["trust_code"])
+        self.assertFalse(applied["restart"])
+        self.assertEqual(discover_pairing_hosts("127.0.0.1", port), [endpoint + "/"])
+        legacy = "legacy~custom&sha256=key"
+        self.assertEqual(worker_pairing_details("https://127.0.0.1:8766/#legacy~custom%26sha256%3Dkey"),
+                         ("https://127.0.0.1:8766", legacy, ""))
+
+        def claim(open_worker, address, identity):
+            request = Request(address + "/claim", headers={
+                "Authorization": f"Bearer {token}", "X-Queuetie-Worker": identity})
+            with open_worker(request, timeout=5) as response:
+                self.assertEqual(response.status, 204)
+
+        with self.assertRaises(URLError):
+            claim(worker_endpoint("0" * 64), endpoint, "wrong-worker")
+        claim(worker_endpoint(pin), endpoint, "right-worker")
+        with self.assertRaises(HTTPError) as rejected:
+            claim(worker_endpoint(pin), endpoint, "wrong-worker")
+        self.assertEqual(rejected.exception.code, 403)
+        rejected.exception.close()
+        self.stop_process(self.manager)
+        self.manager = self.start_manager(bootstrap=bootstrap)
+        self.assertEqual(self.request("/network-settings")["trust_code"], pin)
+        claim(worker_endpoint(pin), self.worker_url, "right-worker")
+
+    def test_asset_check_reports_only_configured_manager_roots(self):
+        from asset_paths import platform_name
+
+        root = self.root / "shared"
+        root.mkdir()
+        present = root / "texture.png"
+        present.touch()
+        outside = self.root / "outside.png"
+        outside.touch()
+        escape = root / "escape.png"
+        escape.symlink_to(outside)
+
+        def post(path, action, data):
+            request = Request(self.base + path, data=json.dumps(data).encode(), headers={
+                "Content-Type": "application/json", "X-Queuetie-Action": action})
+            with urlopen(request, timeout=5) as response:
+                return json.load(response)
+
+        system = platform_name()
+        post("/asset-mappings", "assets", [{system: str(root), "windows": r"Q:\farm"}])
+        status = post("/asset-check", "asset-check", {
+            "platform": "windows", "paths": [
+                r"Q:\farm\texture.png", r"Q:\farm\missing.png", r"Q:\farm\escape.png",
+                r"Q:\farm\tiles_<UDIM>.png", r"C:\unmapped\texture.png"]})
+        self.assertEqual(status["status"], ["available", "missing", "unchecked", "unchecked", "unmapped"])
+
     def until(self, condition, timeout=12):
         deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
@@ -523,6 +720,45 @@ class FarmTest(unittest.TestCase):
             self.assertEqual(db.execute("SELECT COUNT(*) FROM frame_measurements").fetchone()[0], 3)
         self.assertEqual([path.read_bytes() for path in sorted(folder.glob("frame_*.png"))],
                          [sample(frame) for frame in (1, 2, 3)])
+
+    def test_render_settings_update_preserves_active_task_and_regroups_remaining_frames(self):
+        self.start_bars_batch(remote_only=True)
+        self.worker_request("/claim", batch=True)
+        project = json.dumps({"width": 16, "height": 16}).encode()
+        url = self.base + "/jobs?" + urlencode(dict(renderer="colorbars", name="Settings", start=1,
+                                                  end=6, priority=1, batch_size=3))
+        with urlopen(Request(url, data=project, headers={"Content-Type": "application/octet-stream"}), timeout=5) as reply:
+            job = json.load(reply)["id"]
+        grant = self.until(lambda: self.worker_request("/claim", batch=True))
+        self.assertEqual(grant["frames"], [1, 2, 3])
+        self.assertEqual(self.job(job)["priority"], 1)
+        self.request("/queue-action", "queue", id=job, action="batch", value=2)
+        self.request("/queue-action", "queue", id=job, action="priority", value=-1)
+        self.assertEqual((self.job(job)["batch_size"], self.job(job)["priority"]), (2, -1))
+        folder = Path(self.environment["QUEUETIE_DATA"]) / job
+
+        def publish(task, frame):
+            self.worker_request(f"/frame/{task['token']}/{frame}", render_image(16, 16, frame), batch=True)
+            self.until((folder / f"frame_{frame:04d}.png").is_file)
+
+        publish(grant, 1)
+        first = folder / "frame_0001.png"
+        before = first.read_bytes(), first.stat().st_mtime_ns
+        publish(grant, 2)
+        publish(grant, 3)
+        replacement = self.until(lambda: self.worker_request("/claim", batch=True))
+        self.assertEqual(replacement["frames"], [4])
+        with self.assertRaises(HTTPError) as stale:
+            self.worker_request(f"/frame/{grant['token']}/1", render_image(16, 16, 6), batch=True)
+        self.assertEqual(stale.exception.code, 410)
+        for frame in replacement["frames"]:
+            publish(replacement, frame)
+        last = self.until(lambda: self.worker_request("/claim", batch=True))
+        self.assertEqual(last["frames"], [5, 6])
+        for frame in last["frames"]:
+            publish(last, frame)
+        self.until(lambda: self.job(job)["state"] == "Complete")
+        self.assertEqual((first.read_bytes(), first.stat().st_mtime_ns), before)
 
     def test_pinned_batch_expiry_respects_target_and_stops_on_renderer_error(self):
         self.start_bars_batch(remote_only=True)

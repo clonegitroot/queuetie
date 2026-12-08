@@ -10,43 +10,64 @@ struct QueuetieManager: App {
         WindowGroup("queuetie") {
             ManagerView(manager: manager)
         }
-        .defaultSize(width: 520, height: 300)
+        .defaultSize(width: 520, height: 245)
         .windowResizability(.contentSize)
     }
 }
 
 private struct ManagerView: View {
     @ObservedObject var manager: ManagerDelegate
+    @State private var showSetup = false
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            HStack(alignment: .firstTextBaseline) {
+        VStack(alignment: .leading, spacing: 18) {
+            HStack(alignment: .center) {
                 Text("queuetie").font(.system(size: 42, weight: .semibold)).tracking(-3)
                 Spacer()
-                Text(manager.status)
+                Label(manager.status, systemImage: "circle.fill")
+                    .labelStyle(.titleAndIcon)
                     .font(.subheadline)
-                    .foregroundStyle(manager.online ? Color.green : Color.secondary)
+                    .foregroundStyle(manager.online ? Color.green : Color.primary)
             }
             if let error = manager.error {
                 Text(error).font(.callout).foregroundStyle(.secondary).textSelection(.enabled)
             }
-            HStack {
-                Button("Open Dashboard") { manager.openDashboard() }
-                    .buttonStyle(.borderedProminent)
-                    .disabled(!manager.online)
-                Button(manager.ownsProcess ? "Stop queuetie" : "Start queuetie") {
-                    manager.ownsProcess ? manager.stop() : manager.start()
+            VStack(alignment: .leading, spacing: 9) {
+                HStack {
+                    if manager.online {
+                        Button("Open Dashboard") { manager.openDashboard() }
+                            .buttonStyle(.borderedProminent)
+                        Button("Open Workers") { manager.openWorkers() }
+                            .help("See paired computers and add a worker")
+                    }
+                    if manager.online || manager.ownsProcess {
+                        Button("Stop queuetie") { manager.stop() }
+                            .disabled(!manager.ownsProcess || manager.starting)
+                    } else if manager.blender == nil {
+                        Button("Choose Blender…") { manager.chooseBlender() }
+                            .buttonStyle(.borderedProminent)
+                    } else {
+                        Button("Start queuetie") { manager.start() }
+                            .buttonStyle(.borderedProminent)
+                            .disabled(manager.starting)
+                    }
                 }
-                .disabled(manager.starting || (manager.online && !manager.ownsProcess))
+                if manager.online {
+                    Text("Open Workers to pair another computer or manage this one.")
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                }
             }
-            HStack {
-                Button("Open Worker Controls") { manager.openWorkers() }
-                    .disabled(!manager.online)
-                Button("Show Blender Extension") { manager.showExtension() }
-            }
-            .font(.callout)
             Divider()
-            VStack(alignment: .leading, spacing: 8) {
+            DisclosureGroup("Setup and diagnostics", isExpanded: $showSetup) { setupControls }
+        }
+        .padding(24)
+        .frame(width: 520)
+    }
+
+    private var setupControls: some View {
+        VStack(alignment: .leading, spacing: 9) {
+            VStack(alignment: .leading, spacing: 5) {
                 LabeledContent("Blender", value: manager.blender?.path ?? "Choose Blender.app")
                 LabeledContent("Queue folder", value: manager.queue.path)
             }
@@ -55,17 +76,20 @@ private struct ManagerView: View {
             .lineLimit(1)
             .truncationMode(.middle)
             HStack {
-                Button("Choose Blender…") { manager.chooseBlender() }
-                Button("Choose Queue Folder…") { manager.chooseQueue() }
-                Spacer()
+                Group {
+                    Button("Choose Blender…") { manager.chooseBlender() }
+                    Button("Choose Queue Folder…") { manager.chooseQueue() }
+                }
+                .disabled(manager.ownsProcess || manager.starting)
+            }
+            HStack {
+                Button("Show Blender Extension") { manager.showExtension() }
                 Button("Open Log") { manager.openLog() }
                     .disabled(!FileManager.default.fileExists(atPath: manager.log.path))
             }
-            .font(.callout)
-            .disabled(manager.ownsProcess || manager.starting)
         }
-        .padding(24)
-        .frame(width: 520)
+        .font(.callout)
+        .padding(.top, 8)
     }
 }
 
@@ -237,7 +261,10 @@ final class ManagerDelegate: NSObject, NSApplicationDelegate, ObservableObject {
         if startupCheck {
             process.arguments?.append(contentsOf: ["--worker-bind", "127.0.0.1", "--worker-port", "0"])
         }
-        process.environment = ProcessInfo.processInfo.environment.merging(["QUEUETIE_DATA": queue.path]) { _, value in value }
+        process.environment = ProcessInfo.processInfo.environment.merging([
+            "QUEUETIE_DATA": queue.path,
+            "PYTHONDONTWRITEBYTECODE": "1"
+        ]) { _, value in value }
         process.standardOutput = output
         process.standardError = output
         process.terminationHandler = { [weak self] task in

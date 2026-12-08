@@ -19,12 +19,14 @@ open_endpoint = build_opener(NoRedirect()).open
 
 
 try:
-    from .asset_paths import (PLATFORMS, blender_dependencies, bundled_roots, dependency_available,
-                              dependency_key, platform_name, snapshot_blocks)
+    from .asset_paths import (PLATFORMS, absolute, blender_asset_sources, blender_dependencies, bundled_roots,
+                              dependency_available, dependency_key, installed_geometry_nodes_library,
+                              platform_name, snapshot_blocks)
     from .verified_assets import build_bundle
 except ImportError:
-    from asset_paths import (PLATFORMS, blender_dependencies, bundled_roots, dependency_available,
-                             dependency_key, platform_name, snapshot_blocks)
+    from asset_paths import (PLATFORMS, absolute, blender_asset_sources, blender_dependencies, bundled_roots,
+                             dependency_available, dependency_key, installed_geometry_nodes_library,
+                             platform_name, snapshot_blocks)
     from verified_assets import build_bundle
 
 
@@ -35,6 +37,49 @@ URL = "http://127.0.0.1:8765"
 def manager_url(context):
     entry = context.preferences.addons.get(__package__)
     return entry.preferences.manager_url.rstrip("/") if entry else URL
+
+
+def submission_manager(context):
+    manager = manager_url(context)
+    address = urlsplit(manager)
+    if (not address.hostname or address.username or address.password or address.query or address.fragment
+            or (address.scheme != "https" and
+                (address.scheme != "http" or address.hostname not in ("127.0.0.1", "localhost")))):
+        raise ValueError("Use an HTTPS studio URL or the local manager address")
+    token = os.environ.get("QUEUETIE_SUBMIT_TOKEN")
+    headers = {"Authorization": f"Bearer {token}"} if token and address.scheme == "https" else {}
+    return manager, headers
+
+
+def asset_owners(path, view_layer):
+    sources = {block for block, file in blender_asset_sources(bpy) if file == path}
+    users = bpy.data.user_map()
+    pending = list(sources)
+    seen = set()
+    owners = set()
+    if any(isinstance(block, bpy.types.Library) for block in sources):
+        pending.extend(block for blocks in (bpy.data.objects, bpy.data.collections)
+                       for block in blocks if block.library in sources)
+    while pending:
+        block = pending.pop()
+        if block in seen:
+            continue
+        seen.add(block)
+        if isinstance(block, bpy.types.Object):
+            owners.add(block)
+        if view_layer.objects.get(block.name) != block:
+            pending.extend(users.get(block, ()))
+    return sorted((obj for obj in owners if view_layer.objects.get(obj.name) == obj), key=lambda obj: obj.name)
+
+
+def refresh_panel(busy):
+    def redraw():
+        for window in bpy.context.window_manager.windows:
+            for area in window.screen.areas:
+                if area.type == "PROPERTIES":
+                    area.tag_redraw()
+        return .25 if busy() else None
+    bpy.app.timers.register(redraw)
 
 
 class QUEUETIE_Preferences(bpy.types.AddonPreferences):
@@ -58,6 +103,36 @@ class QUEUETIE_OT_submit(bpy.types.Operator):
     bl_label = "Send to queuetie"
 
     test_frames: bpy.props.BoolProperty(default=False, options={"SKIP_SAVE"})
+    priority: bpy.props.EnumProperty(name="Queue priority", items=[
+        ("-1", "Low", "Let other jobs go first"), ("0", "Normal", "Use standard queue order"),
+        ("1", "High", "Run ahead of normal and low priority jobs"),
+    ], default="0")
+    queue_default: bpy.props.BoolProperty(name="Use queue default", default=True)
+    frames_per_task: bpy.props.IntProperty(name="Frames per task", default=8, min=0, max=10000,
+                                          description="Use zero to put all frames in one task")
+
+    def invoke(self, context, event):
+        if not bpy.data.filepath or bpy.data.is_dirty:
+            self.report({"ERROR"}, "Save the scene before submitting")
+            return {"CANCELLED"}
+        bpy.ops.queuetie.check_assets()
+        return context.window_manager.invoke_props_dialog(self, width=420,
+                                                          title="Queue test render" if self.test_frames else "Queue render",
+                                                          confirm_text="Add to Queue")
+
+    def draw(self, context):
+        layout = self.layout
+        scene = context.scene
+        layout.label(text=f"Scene range {scene.frame_start}–{scene.frame_end}  ·  Step {scene.frame_step}")
+        if self.test_frames:
+            layout.label(text="Queue a few sample frames from this range.")
+        layout.prop(self, "priority")
+        layout.prop(self, "queue_default", text="Use queue default for task size")
+        row = layout.row()
+        row.enabled = not self.queue_default
+        row.prop(self, "frames_per_task")
+        if QUEUETIE_PT_queue.asset_report and QUEUETIE_PT_queue.asset_scene == bpy.data.filepath:
+            layout.label(text="Some linked assets need attention. See Output Properties.", icon="INFO")
 
     def execute(self, context):
         if not bpy.app.online_access:
@@ -66,12 +141,13 @@ class QUEUETIE_OT_submit(bpy.types.Operator):
         if not bpy.data.filepath or bpy.data.is_dirty:
             self.report({"ERROR"}, "Save the scene before submitting")
             return {"CANCELLED"}
-        manager = manager_url(context)
-        address = urlsplit(manager)
-        if (not address.hostname or address.username or address.password or address.query or address.fragment
-                or (address.scheme != "https" and
-                    (address.scheme != "http" or address.hostname not in ("127.0.0.1", "localhost")))):
-            self.report({"ERROR"}, "Use an HTTPS studio URL or the local manager address")
+        if QUEUETIE_PT_queue.uploading:
+            self.report({"WARNING"}, "Wait for the current submission to finish")
+            return {"CANCELLED"}
+        try:
+            manager, auth_headers = submission_manager(context)
+        except ValueError as exc:
+            self.report({"ERROR"}, str(exc))
             return {"CANCELLED"}
         scene = context.scene
         path = Path(bpy.data.filepath)
@@ -87,6 +163,10 @@ class QUEUETIE_OT_submit(bpy.types.Operator):
             renderer="blender", renderer_version=version, blender_version=version, step=scene.frame_step,
             output_format=output_format, source_system=platform_name(),
         )
+        if self.priority != "0":
+            arguments["priority"] = self.priority
+        if not self.queue_default:
+            arguments["batch_size"] = self.frames_per_task
         entry = context.preferences.addons.get(__package__)
         asset_mode = entry.preferences.asset_mode if entry else "shared"
         if asset_mode == "shared":
@@ -109,13 +189,10 @@ class QUEUETIE_OT_submit(bpy.types.Operator):
         panel.status = "Uploading scene…" if asset_mode == "shared" else "Preparing asset snapshot…"
         panel.uploading = True
 
-        token = os.environ.get("QUEUETIE_SUBMIT_TOKEN")
-
         def send(file, route):
             with file.open("rb") as source:
-                headers = {"Content-Type": "application/octet-stream", "Content-Length": str(file.stat().st_size)}
-                if token and address.scheme == "https":
-                    headers["Authorization"] = f"Bearer {token}"
+                headers = {"Content-Type": "application/octet-stream", "Content-Length": str(file.stat().st_size),
+                           **auth_headers}
                 request = Request(f"{manager}/{route}?{params}", data=source, headers=headers)
                 with open_endpoint(request, timeout=30):
                     panel.status = "Scene queued"
@@ -141,15 +218,109 @@ class QUEUETIE_OT_submit(bpy.types.Operator):
             finally:
                 panel.uploading = False
 
-        def refresh():
-            for window in bpy.context.window_manager.windows:
-                for area in window.screen.areas:
-                    if area.type == "PROPERTIES":
-                        area.tag_redraw()
-            return .25 if panel.uploading else None
-
         threading.Thread(target=upload, daemon=True).start()
-        bpy.app.timers.register(refresh)
+        refresh_panel(lambda: panel.uploading)
+        return {"FINISHED"}
+
+
+class QUEUETIE_OT_check_assets(bpy.types.Operator):
+    bl_idname = "queuetie.check_assets"
+    bl_label = "Check linked assets"
+
+    def execute(self, context):
+        panel = QUEUETIE_PT_queue
+        if panel.checking_assets:
+            return {"CANCELLED"}
+        platform = platform_name()
+        roots = bundled_roots(bpy)
+        paths = {path: block.name for block, path in blender_asset_sources(bpy)
+                 if absolute(path, platform) and not installed_geometry_nodes_library(path, roots)}
+        panel.asset_scene = bpy.data.filepath
+        panel.asset_report = {}
+        panel.asset_note = "Checking linked assets…"
+        try:
+            manager, headers = submission_manager(context)
+        except ValueError:
+            manager, headers = None, {}
+        online = bool(manager and bpy.app.online_access)
+        panel.checking_assets = True
+
+        def check():
+            try:
+                problems = {path: [name, ["Missing on this computer"]] for path, name in paths.items()
+                            if not dependency_available(path)}
+                status_counts = {"unmapped": 0, "unchecked": 0}
+                failed = not online
+                if online:
+                    all_paths = list(paths)
+                    for offset in range(0, len(all_paths), 8):
+                        group = all_paths[offset:offset + 8]
+                        body = json.dumps(dict(platform=platform, paths=group)).encode()
+                        if len(body) > 65536:
+                            status_counts["unchecked"] += len(group)
+                            continue
+                        request = Request(f"{manager}/asset-check", data=body, headers={
+                            "Content-Type": "application/json", "X-Queuetie-Action": "asset-check", **headers})
+                        try:
+                            with open_endpoint(request, timeout=4) as response:
+                                statuses = json.load(response)["status"]
+                            if len(statuses) != len(group):
+                                raise ValueError("Unexpected asset check response")
+                        except (OSError, ValueError, KeyError, TypeError):
+                            failed = True
+                            break
+                        for path, status in zip(group, statuses):
+                            if status == "missing":
+                                problems.setdefault(path, [paths[path], []])[1].append("Missing on the manager")
+                            elif status in status_counts:
+                                status_counts[status] += 1
+                notes = [f"{len(problems)} linked asset(s) need attention." if problems else
+                         ("No missing linked assets found." if paths else "No linked assets found.")]
+                if paths and failed:
+                    notes.append("Manager check unavailable.")
+                if status_counts["unmapped"]:
+                    notes.append(f"{status_counts['unmapped']} outside mapped shared folders.")
+                if status_counts["unchecked"]:
+                    notes.append(f"{status_counts['unchecked']} could not be checked on the manager.")
+                panel.asset_report = problems
+                panel.asset_note = " ".join(notes)
+            except OSError:
+                panel.asset_note = "Some asset locations could not be checked."
+            finally:
+                panel.checking_assets = False
+
+        threading.Thread(target=check, daemon=True).start()
+        refresh_panel(lambda: panel.checking_assets)
+        return {"FINISHED"}
+
+
+class QUEUETIE_OT_locate_asset(bpy.types.Operator):
+    bl_idname = "queuetie.locate_asset"
+    bl_label = "Find in Scene"
+    path: bpy.props.StringProperty(options={"SKIP_SAVE"})
+
+    def execute(self, context):
+        if context.mode != "OBJECT":
+            self.report({"INFO"}, "Switch to Object Mode to select objects using this asset.")
+            return {"CANCELLED"}
+        owners = [obj for obj in asset_owners(self.path, context.view_layer)
+                  if obj.visible_get(view_layer=context.view_layer) and not obj.hide_select]
+        if not owners:
+            self.report({"INFO"}, "This asset has no selectable object in the current view layer.")
+            return {"CANCELLED"}
+        for obj in context.selected_objects:
+            obj.select_set(False)
+        for obj in owners:
+            obj.select_set(True)
+        context.view_layer.objects.active = owners[0]
+        for area in context.screen.areas if context.screen else ():
+            if area.type == "OUTLINER":
+                region = next((region for region in area.regions if region.type == "WINDOW"), None)
+                if region:
+                    with context.temp_override(area=area, region=region):
+                        if bpy.ops.outliner.show_active.poll():
+                            bpy.ops.outliner.show_active()
+        self.report({"INFO"}, f"Selected {len(owners)} object(s) using this asset.")
         return {"FINISHED"}
 
 
@@ -160,6 +331,10 @@ class QUEUETIE_PT_queue(bpy.types.Panel):
     bl_context = "output"
     status = ""
     uploading = False
+    checking_assets = False
+    asset_scene = ""
+    asset_note = ""
+    asset_report = {}
 
     def draw(self, context):
         layout = self.layout
@@ -174,15 +349,31 @@ class QUEUETIE_PT_queue(bpy.types.Panel):
         layout.operator("wm.url_open", text="Open Queue", icon="URL").url = manager_url(context)
         if self.status:
             layout.label(text=self.status)
+        box = layout.box()
+        row = box.row()
+        row.enabled = not self.checking_assets
+        row.operator("queuetie.check_assets", icon="VIEWZOOM")
+        if self.asset_scene == bpy.data.filepath:
+            for note in self.asset_note.split(". "):
+                if note:
+                    box.label(text=note.rstrip(".") + ".")
+            for path, (name, issues) in self.asset_report.items():
+                item = box.box()
+                item.label(text=name, icon="ERROR")
+                item.label(text=Path(path).name)
+                item.label(text=" · ".join(issues))
+                item.operator("queuetie.locate_asset", icon="RESTRICT_SELECT_OFF").path = path
+
+
+CLASSES = (QUEUETIE_Preferences, QUEUETIE_OT_submit, QUEUETIE_OT_check_assets,
+           QUEUETIE_OT_locate_asset, QUEUETIE_PT_queue)
 
 
 def register():
-    bpy.utils.register_class(QUEUETIE_Preferences)
-    bpy.utils.register_class(QUEUETIE_OT_submit)
-    bpy.utils.register_class(QUEUETIE_PT_queue)
+    for cls in CLASSES:
+        bpy.utils.register_class(cls)
 
 
 def unregister():
-    bpy.utils.unregister_class(QUEUETIE_PT_queue)
-    bpy.utils.unregister_class(QUEUETIE_OT_submit)
-    bpy.utils.unregister_class(QUEUETIE_Preferences)
+    for cls in reversed(CLASSES):
+        bpy.utils.unregister_class(cls)

@@ -111,17 +111,40 @@ def prepare_submission(options):
         raise ValueError("Confirm the pilot project requirements with --confirm-pilot-project.")
     version = executable_version(options.aerender)
     project = options.project
-    if project.suffix.lower() != ".aep" or not 12 <= project.stat().st_size <= MAX_PROJECT_SIZE:
-        raise ValueError("Choose a saved .aep project up to 512 MiB.")
-    with project.open("rb") as source:
-        aep_header(source)
+    if project.suffix.lower() != ".aep":
+        raise ValueError("Choose a saved .aep project.")
     with tempfile.TemporaryDirectory(prefix="queuetie-ae-submit-") as directory:
         snapshot = Path(directory) / PROJECT_FILENAME
-        with ZipFile(snapshot, "w") as archive:
-            archive.write(project, AEP_NAME)
-            archive.writestr(MANIFEST_NAME, json.dumps(dict(
-                schema=1, queue_item=options.queue_item, independent_png_project=True)))
+        package_project(project, snapshot, options.queue_item)
         yield snapshot, {"renderer_version": version}
+
+
+def package_project(project, snapshot, queue_item):
+    if not 12 <= project.stat().st_size <= MAX_PROJECT_SIZE:
+        raise ValueError("Choose a saved .aep project up to 512 MiB.")
+    if not 1 <= queue_item <= 9999:
+        raise ValueError("Choose a valid After Effects render queue item number.")
+    with project.open("rb") as source:
+        aep_header(source)
+    with ZipFile(snapshot, "w") as archive:
+        archive.write(project, AEP_NAME)
+        archive.writestr(MANIFEST_NAME, json.dumps(dict(
+            schema=1, queue_item=queue_item, independent_png_project=True)))
+
+
+def native_submission(params, length):
+    if params.get("confirm_pilot_project") != ["1"]:
+        raise ValueError("Confirm the After Effects pilot project requirements.")
+    if not 12 <= length <= MAX_PROJECT_SIZE:
+        raise ValueError("Choose a saved .aep project up to 512 MiB.")
+    item = params.get("queue_item", [""])[0]
+    if not re.fullmatch(r"[1-9][0-9]{0,3}", item):
+        raise ValueError("Choose a valid After Effects render queue item number.")
+    if params.get("renderer_version", [""])[0] not in {
+        version for versions in WORKER_VERSIONS_BY_PLATFORM.values() for version in versions
+    }:
+        raise ValueError("This After Effects version is outside the tested pilot versions.")
+    return lambda project, snapshot: package_project(project, snapshot, int(item))
 
 
 def read_progress(folder, frame):

@@ -34,11 +34,11 @@ Submit a scene from Blender, review a few frames, and send the full sequence to 
 
 ## Get started
 
-[**Try the 0.2.13 testing preview**](https://github.com/clonegitroot/queuetie/releases/tag/v0.2.13) for faster worker status and job progress requests on large queues. The downloads below are for stable 0.2.8.
+[**Try the 0.2.14 testing release**](https://github.com/clonegitroot/queuetie/releases/tag/v0.2.14) for automatic queue cleanup, secure worker setup, and render settings before you submit. The download table below links to stable 0.2.8.
 
 The compact desktop dashboard has separate Queue, Workers, and Settings views. Jobs show progress and actions inline. Fixed frame tasks keep each chunk in one Blender process. Workers use their computer names by default and can be renamed. Open a rendered job’s output folder from the queue. Frame thumbnails are generated on demand and use a bounded cache.
 
-Install queuetie on each workstation. One workstation hosts the team queue and invites the others from **Settings → Share with your team**. Teammates join from **Workers → This workstation** and submit from Blender through their local queuetie endpoint. The team queue is available while its host is online.
+Install queuetie on each workstation. One workstation hosts the team queue and invites the others from **Settings → Team access → Share with your team**. Teammates join from **Workers → This computer → Join another queue** and submit from Blender through their local queuetie endpoint. The team queue is available while its host is online.
 
 | Platform | Download | Start the manager |
 | --- | --- | --- |
@@ -63,7 +63,7 @@ The Mac package is ad hoc signed and the Windows installer is unsigned. [Install
 - **Review** gives completed test and production frames a place to wait for approval.
 - **Done and Needs Attention** distinguish accepted work from paused, failed, and aborted jobs.
 
-Collapse a job to its title and status, or open **Job details → Task progress** to see waiting frames, work assigned to each machine, and completed frames. Delete queue records from **Job details** while keeping files already delivered to an external output folder. Use the Workers panel to pair machines, manage pools, and check performance. Open **Settings → Shared asset folders** to browse the local mount and map it to its equivalent paths on other computers. The same browser dashboard runs on all three platforms.
+Collapse a job to its title and status, or open **Job details → Task progress** to see waiting frames, work assigned to each machine, and completed frames. Delete queue records from **Job details** while keeping files already delivered to an external output folder. Use the Workers panel to pair machines, manage pools, and check performance. Open **Settings → Rendering & files → Shared asset folders** to browse the local mount and map it to its equivalent paths on other computers. The same browser dashboard runs on all three platforms.
 
 ## Render modules
 
