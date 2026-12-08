@@ -22,6 +22,18 @@ and Blender asset location from the preceding work, plus an AI-assisted adapter
 guide. Physical LAN discovery and graphical host-application checks remain open
 as recorded below.
 
+All 82 local tests and all five GitHub validation jobs passed. The browser
+saved a 30-day policy in a disposable queue. A stopped queue copy preserved its
+retention policy and independent HTTPS files. The universal macOS app passed
+its startup and signature checks. The native Windows installer and Linux
+installer passed CI. All eight downloaded release packages matched the
+published checksums. The English and German Heystudio project and Vibes listing
+were verified after a private website backup and cache flush.
+
+[GitHub testing release](https://github.com/clonegitroot/queuetie/releases/tag/v0.2.14)
+· [Platform validation](https://github.com/clonegitroot/queuetie/actions/runs/48041186800)
+· [Live project](https://davidsattler.de/project/queuetie/)
+
 ## 2026-12-08 — Secure worker setup and render settings
 
 The local dashboard sets up worker HTTPS, individual pairing links, and optional use of nearby pairing in one action. Direct links carry the information updated launchers need to verify the host. Nearby pairing uses a separately shared host trust code before issuing a one-time passcode. Existing custom HTTPS and launch settings are supported. See [the decision record](decisions/004-automatic-worker-https.md) for the trust model and rollback procedure.
