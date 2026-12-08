@@ -18,9 +18,9 @@
 
 Submit a scene from Blender, review a few frames, and send the full sequence to the machines you’ve paired. One dashboard shows what’s rendering, where it’s running, and which outputs are ready to review.
 
-![The queuetie dashboard with fictional render jobs, frame previews, and worker controls](docs/screenshots/dashboard.jpg)
+![Queuetie board with fourteen fictional render jobs across five status columns](docs/screenshots/queue-board.jpg)
 
-*Dashboard from queuetie 0.2.4 with a fictional queue and reference-renderer frames.*
+*Queuetie 0.2.14 with a fictional studio queue and sample frames.*
 
 ## What you can do
 
@@ -58,6 +58,8 @@ The Mac package is ad hoc signed and the Windows installer is unsigned. [Install
 </details>
 
 ## The render queue
+
+![Queuetie list with active jobs, frame previews, and work waiting to start](docs/screenshots/queue-list.jpg)
 
 - **Queued and Rendering** show upcoming jobs, priorities, and in-flight work.
 - **Review** gives completed test and production frames a place to wait for approval.
