@@ -82,3 +82,10 @@ The source tree also includes an opt-in **After Effects** pilot for PNG sequence
 - [Architecture](docs/ARCHITECTURE.md), [roadmap](docs/ROADMAP.md), and [progress](docs/PROGRESS.md) for the MVP audit and consolidation plan.
 
 [Release notes and all downloads](https://github.com/clonegitroot/queuetie/releases/tag/v0.2.8)
+
+
+## License
+
+Queuetie’s original standalone software is [source-available](LICENSE). Use it for your own work or inside your studio, including paid client renders. You can share copies for free under the same terms. Selling copies or paid access requires a written agreement from David Sattler. Organizations with more than US $2 million in consolidated annual revenue also need a written agreement.
+
+The Blender extension and its bundled source modules are offered separately under [GPL-3.0-or-later](https://opensource.org/license/gpl-3-0). Earlier license grants continue under their original terms.
