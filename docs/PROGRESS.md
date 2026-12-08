@@ -1,5 +1,27 @@
 # Progress
 
+## 2026-12-08 — Queue storage and 0.2.14 testing release
+
+Queue storage exposes independent limits for accepted jobs and temporary files.
+Finished-job cleanup defaults to keeping files until an administrator enables
+it. An accepted render ages out after the saved period. Its queue entry, scene
+and internal frames are removed together, using the existing interrupted-delete
+recovery path. Pending review, retryable work, unresolved frame receipts and
+deliveries to separate output folders are preserved.
+
+The Windows launcher can select a queue folder while stopped. macOS retains its
+folder picker. The stopped-queue copy also rebases the paths to automatically
+generated worker HTTPS files so the copy can reconnect with its existing trust
+identity. The queue database schema is unchanged. For rollback, select the
+original stopped queue and preserve independent output locations.
+
+The macOS retention regression verified that restart removed the expired
+accepted job, retained a review job, and preserved the delivered PNG's bytes
+and timestamp. The release includes the render settings dialogs, secure pairing
+and Blender asset location from the preceding work, plus an AI-assisted adapter
+guide. Physical LAN discovery and graphical host-application checks remain open
+as recorded below.
+
 ## 2026-12-08 — Secure worker setup and render settings
 
 The local dashboard sets up worker HTTPS, individual pairing links, and optional use of nearby pairing in one action. Direct links carry the information updated launchers need to verify the host. Nearby pairing uses a separately shared host trust code before issuing a one-time passcode. Existing custom HTTPS and launch settings are supported. See [the decision record](decisions/004-automatic-worker-https.md) for the trust model and rollback procedure.

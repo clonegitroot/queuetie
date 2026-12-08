@@ -378,16 +378,16 @@ class FarmTest(unittest.TestCase):
             forbidden.exception.close()
 
     def test_retention_expires_accepted_jobs_and_preserves_delivery(self):
+        self.start_bars_batch()
         destination = self.root / "delivery" / "render-####.png"
-        finished = self.request("/jobs", "submit", name="Accepted", start=1, end=1,
-                                output=str(destination))["id"]
+        finished = self.submit_bars(1, str(destination))
         self.until(lambda: self.job(finished)["state"] == "Complete")
         self.request("/queue-action", "queue", id=finished, action="accept")
-        review = self.submit("Review", end=1)
+        review = self.submit_bars(1)
         self.until(lambda: self.job(review)["state"] == "Complete")
         self.assertEqual(self.request("/render-settings")["finished_days"], 0)
         self.request("/job-retention", "settings", days=1)
-        queue = self.root / "queue"
+        queue = Path(self.environment["QUEUETIE_DATA"])
         delivered = next(destination.parent.glob("*.png"))
         original = delivered.read_bytes(), delivered.stat().st_mtime_ns
         self.stop_process(self.manager)
