@@ -2,8 +2,9 @@
 from pathlib import Path
 import subprocess
 import sys
+from types import SimpleNamespace
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from render_modules import blender
@@ -19,6 +20,29 @@ class RenderDeviceTest(unittest.TestCase):
     def test_windows_defaults_to_auto(self):
         with patch.object(blender.platform, "system", return_value="Windows"):
             self.assertEqual(blender.default_device(), "AUTO")
+
+    def test_windows_auto_preserves_configured_cycles_devices(self):
+        with patch.object(blender.platform, "system", return_value="Windows"), \
+                patch.object(blender, "automatic_device", return_value="OPTIX"):
+            policy = blender.resolve_device("Blender", "AUTO")
+        self.assertEqual(policy, "PREFERENCES:OPTIX")
+        startup = blender.render_startup_args("Blender", Path("scene.blend"), policy)
+        self.assertNotIn("--factory-startup", startup)
+        self.assertLess(startup.index("--disable-autoexec"), startup.index("scene.blend"))
+
+        gpu = SimpleNamespace(type="CUDA", name="Configured GPU", use=True)
+        prefs = SimpleNamespace(compute_device_type="CUDA", get_devices_for_type=Mock(return_value=[gpu]))
+        scene = SimpleNamespace(render=SimpleNamespace(engine="CYCLES"), cycles=SimpleNamespace(device="GPU"))
+        bpy = SimpleNamespace(context=SimpleNamespace(scene=scene, preferences=SimpleNamespace(
+            addons={"cycles": SimpleNamespace(preferences=prefs)})))
+        cycles = SimpleNamespace(set_device_override=Mock(return_value=True))
+        setup, _ = blender.device_options(policy)
+        with patch.dict(sys.modules, {"bpy": bpy, "_cycles": cycles}):
+            exec(setup[-1], {})
+            cycles.set_device_override.assert_not_called()
+            gpu.use = False
+            exec(setup[-1], {})
+            cycles.set_device_override.assert_called_once_with("OPTIX")
 
     def test_auto_tries_optix_then_cuda_and_caches_detection(self):
         with patch.object(blender, "has_compute_device", side_effect=[False, True]) as probe:
@@ -47,7 +71,8 @@ class RenderDeviceTest(unittest.TestCase):
         compile(setup[-1], "<Cycles device policy>", "exec")
 
     def test_legacy_cpu_and_scene_launch_settings_cannot_force_cpu(self):
-        with patch.object(blender, "automatic_device", return_value="CUDA"):
+        with patch.object(blender.platform, "system", return_value="Linux"), \
+                patch.object(blender, "automatic_device", return_value="CUDA"):
             self.assertEqual(blender.resolve_device("Blender", "CPU"), "AUTO:CUDA")
             self.assertEqual(blender.resolve_device("Blender", "SCENE"), "AUTO:CUDA")
 

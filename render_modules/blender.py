@@ -61,14 +61,17 @@ def automatic_device(blender, system):
 
 
 def resolve_device(blender, requested):
+    system = platform.system()
+    automatic = requested in (None, "AUTO", "CPU", "SCENE")
     with DEVICE_PROBE_LOCK:
-        if requested in (None, "AUTO", "CPU", "SCENE"):
-            device = automatic_device(blender, platform.system())
+        if automatic:
+            device = automatic_device(blender, system)
         else:
             device = requested if has_compute_device(blender, requested) else "NONE"
     message = "no compatible GPU found; only explicit CPU scenes can render" if device == "NONE" else f"{device} available"
     print(f"queuetie · Cycles: {message}", flush=True)
-    return f"AUTO:{device}"
+    policy = "PREFERENCES" if automatic and system == "Windows" else "AUTO"
+    return f"{policy}:{device}"
 
 AUTO_DEVICE_SCRIPT = """
 import bpy
@@ -77,28 +80,47 @@ scene = bpy.context.scene
 if scene.render.engine == "CYCLES":
     import _cycles
     cycles = scene.cycles
-    backend = "CPU" if cycles.device == "CPU" and cycles.is_property_set("device") else QUEUETIE_GPU
-    if backend == "NONE":
-        raise RuntimeError("No compatible Cycles GPU found. Use a GPU worker or explicitly set CPU in the Blender scene.")
-    if not _cycles.set_device_override(backend):
-        raise RuntimeError(f"Blender could not select the Cycles {backend} device.")
-    print(f"queuetie · Cycles render device: {backend}", flush=True)
+    explicit_cpu = cycles.device == "CPU" and cycles.is_property_set("device")
+    enabled = []
+    if QUEUETIE_PREFERENCES and cycles.device == "GPU":
+        addon = bpy.context.preferences.addons.get("cycles")
+        if addon and addon.preferences.compute_device_type != "NONE":
+            prefs = addon.preferences
+            enabled = [device for device in prefs.get_devices_for_type(prefs.compute_device_type)
+                       if device.use]
+    if any(device.type != "CPU" for device in enabled):
+        names = ", ".join(device.name for device in enabled)
+        print(f"queuetie · Cycles render device: {prefs.compute_device_type} ({names}; Blender preferences)",
+              flush=True)
+    else:
+        backend = "CPU" if explicit_cpu else QUEUETIE_GPU
+        if backend == "NONE":
+            raise RuntimeError("No compatible Cycles GPU found. Use a GPU worker or explicitly set CPU in the Blender scene.")
+        if not _cycles.set_device_override(backend):
+            raise RuntimeError(f"Blender could not select the Cycles {backend} device.")
+        print(f"queuetie · Cycles render device: {backend}", flush=True)
 """
 
 
 def device_options(device):
     if not device or device == "SCENE":
         return [], []
-    if device.startswith("AUTO:"):
-        backend = device.split(":", 1)[1]
-        setup = f"QUEUETIE_GPU = {backend!r}\n{AUTO_DEVICE_SCRIPT}"
+    if device.startswith(("AUTO:", "PREFERENCES:")):
+        policy, backend = device.split(":", 1)
+        setup = (f"QUEUETIE_GPU = {backend!r}\n"
+                 f"QUEUETIE_PREFERENCES = {policy == 'PREFERENCES'}\n{AUTO_DEVICE_SCRIPT}")
         return ["--python-exit-code", "1", "--python-expr", setup], []
     return [], ["--", "--cycles-device", device]
 
 
+def render_startup_args(blender, scene, device):
+    factory = [] if device and device.startswith("PREFERENCES:") else ["--factory-startup"]
+    return [blender, "--background", "--disable-autoexec", *factory, str(scene)]
+
+
 def render_args(blender, scene, output, frame, mode, device, before=(), output_format="PNG", assets=None):
     setup, override = device_options(device)
-    arguments = [blender, "--background", "--factory-startup", "--disable-autoexec", str(scene),
+    arguments = [*render_startup_args(blender, scene, device),
                  *blender_args(assets, output), *setup, *before]
     if mode == "test":
         arguments += ["--python-exit-code", "1", "--python-expr",
@@ -167,7 +189,7 @@ def batch_args(blender, scene, folder, frames, output_format, device, destinatio
                                       destination=destination, test=test, preview=preview)), encoding="utf-8")
     expression = f"CONFIG = {str(config)!r}\n{LOCAL_BATCH_SCRIPT}"
     setup, override = device_options(device)
-    return [blender, "--background", "--factory-startup", "--disable-autoexec", str(scene),
+    return [*render_startup_args(blender, scene, device),
             *blender_args(assets, folder), *setup, "--python-exit-code", "1", "--python-expr", expression, *override]
 
 

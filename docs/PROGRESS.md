@@ -1,5 +1,19 @@
 # Progress
 
+## 2026-12-09 — Windows Cycles preferences
+
+Windows Auto renders now use Blender's enabled Cycles devices when a GPU scene has usable saved preferences. The prior detected-backend selection is the fallback. The renderer logs the configured device names. Both the single-frame and batch commands keep automatic project script execution disabled. Explicit backend selection uses the existing policy.
+
+The Blender device tests passed. Blender 5.2.3 on macOS arm64 exercised the same preference-loading path with an isolated Metal profile. One single frame and two batch frames produced valid PNGs and logged the configured GPU. The user's Windows timing baseline for frame 606 was 4.41 seconds in the UI and 25.26 seconds through the previous runtime. A post-patch Windows benchmark remains open. There is no queue migration.
+
+## 2026-12-09 — Smart task sizing
+
+The dashboard, Blender extension, and CLI accept Smart task sizing. The manager plans one task per eligible executor at dispatch, with all remaining frames assigned together when there is one executor. Recent frame times weight the split across multiple executors. The manager uses the same worker capability checks and publication fencing as fixed tasks. After restart or worker loss it plans the unfinished frames again.
+
+All 85 tests passed on macOS arm64 with Python 3.14. The loopback tests verified a single ten-frame task, a weighted seven-to-three split across two executors, and a manager restart that preserved a published frame and rejected a stale upload before assigning only the remaining two frames. Windows portable manager and worker archives were built from an isolated copy and their contents verified. A native Windows run remains open.
+
+No schema or worker protocol migration is needed. The manager stores Smart as a new value in the existing task size field. Before downgrading to a manager without Smart, change the queue default and any Smart jobs that can be resumed or requeued to Fixed or Unlimited, or restore a stopped pre-upgrade queue backup.
+
 ## 2026-12-09 — Optional missing Blender links
 
 The Blender submit dialog offers **Ignore missing linked assets** for Shared paths jobs. The default still checks for unavailable inputs. The manager stores the selection with the submitted asset paths, so promotion and requeue retain it. Workers advertise support through the existing protocol 2 metadata. Older workers remain eligible for jobs that use the default. Managed and verified shared snapshots still require their declared files.

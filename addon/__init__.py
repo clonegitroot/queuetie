@@ -113,6 +113,8 @@ class QUEUETIE_OT_submit(bpy.types.Operator):
         ("1", "High", "Run ahead of normal and low priority jobs"),
     ], default="0")
     queue_default: bpy.props.BoolProperty(name="Use queue default", default=True)
+    smart_tasks: bpy.props.BoolProperty(name="Smart task size", default=False,
+                                        description="Split frames based on available workers and their render speeds")
     frames_per_task: bpy.props.IntProperty(name="Frames per task", default=8, min=0, max=10000,
                                           description="Use zero to put all frames in one task")
 
@@ -135,7 +137,9 @@ class QUEUETIE_OT_submit(bpy.types.Operator):
         layout.prop(self, "queue_default", text="Use queue default for task size")
         row = layout.row()
         row.enabled = not self.queue_default
-        row.prop(self, "frames_per_task")
+        row.prop(self, "smart_tasks")
+        if not self.smart_tasks:
+            row.prop(self, "frames_per_task")
         entry = context.preferences.addons.get(__package__)
         if not entry or entry.preferences.asset_mode == "shared":
             layout.prop(self, "ignore_missing_assets")
@@ -174,7 +178,7 @@ class QUEUETIE_OT_submit(bpy.types.Operator):
         if self.priority != "0":
             arguments["priority"] = self.priority
         if not self.queue_default:
-            arguments["batch_size"] = self.frames_per_task
+            arguments["batch_size"] = "smart" if self.smart_tasks else self.frames_per_task
         entry = context.preferences.addons.get(__package__)
         asset_mode = entry.preferences.asset_mode if entry else "shared"
         if self.ignore_missing_assets and asset_mode != "shared":

@@ -1117,6 +1117,59 @@ class FarmTest(unittest.TestCase):
             self.assertEqual(db.execute("SELECT COUNT(*) FROM render_tasks").fetchone()[0], 0)
             self.assertEqual(db.execute("SELECT COUNT(*) FROM attempts").fetchone()[0], 0)
 
+    def test_smart_tasks_assign_all_frames_to_one_worker_and_weight_multiple_workers(self):
+        self.stop_process(self.manager)
+        queue = self.root / "smart-tasks"
+        self.environment.update(QUEUETIE_RENDERER_MODULE="render_modules.colorbars", QUEUETIE_DATA=str(queue))
+        self.blender = sys.executable
+        self.manager = self.start_manager()
+        self.assertEqual(self.request("/render-settings", "settings", value="smart")["batch_size"], -1)
+        solo = self.submit_bars(10)
+        self.until(lambda: self.job(solo)["state"] == "Complete")
+        self.assertEqual([task["total"] for task in self.request("/job-progress", id=solo)["tasks"]], [10])
+        self.process("lan.py", self.worker_url, "--renderer-executable", sys.executable,
+                     extra_env={"QUEUETIE_WORKER_KEY": self.key})
+        worker = self.until(lambda: next(iter(self.request("/workers")["workers"]), None))
+        with closing(sqlite3.connect(queue / "queue.sqlite")) as db, db:
+            db.execute("UPDATE frame_measurements SET seconds = 1 WHERE job_id = ?", (solo,))
+            db.execute("INSERT INTO frame_measurements VALUES (?, ?, ?, ?, ?, ?)",
+                       (solo, 11, worker["name"], worker["version"], worker["device"], 3))
+        distributed = self.submit_bars(10)
+        self.until(lambda: self.job(distributed)["state"] == "Complete", timeout=22)
+        progress = self.request("/job-progress", id=distributed)
+        self.assertEqual([(task["start"], task["end"], task["completed"]) for task in progress["tasks"]],
+                         [(1, 7, 7), (8, 10, 3)])
+        self.assertEqual({row["worker"]: row["completed"] for row in progress["machines"]},
+                         {"Manager": 7, worker["name"]: 3})
+
+    def test_smart_batch_replans_missing_frames_after_restart(self):
+        self.start_bars_batch(remote_only=True)
+        self.request("/render-settings", "settings", value="smart")
+        self.worker_request("/claim", batch=True)
+        job = self.submit_bars(3)
+        original = self.until(lambda: self.worker_request("/claim", batch=True))
+        self.assertEqual(original["frames"], [1, 2, 3])
+        image = render_image(16, 16, 1)
+        self.worker_request(f"/frame/{original['token']}/1", image, batch=True)
+        first = Path(self.environment["QUEUETIE_DATA"]) / job / "frame_0001.png"
+        self.until(first.is_file)
+        before = first.read_bytes(), first.stat().st_mtime_ns
+        self.stop_process(self.manager)
+        self.manager = self.start_manager()
+
+        with self.assertRaises(HTTPError) as stale:
+            self.worker_request(f"/frame/{original['token']}/2", image, batch=True)
+        self.assertEqual(stale.exception.code, 410)
+        claim = self.until(lambda: self.worker_request("/claim", identity="replacement", batch=True))
+        self.assertEqual(claim["frames"], [2, 3])
+        for frame in claim["frames"]:
+            self.worker_request(f"/frame/{claim['token']}/{frame}", render_image(16, 16, frame),
+                                identity="replacement", batch=True)
+        self.until(lambda: self.job(job)["state"] == "Complete")
+        self.assertEqual((first.read_bytes(), first.stat().st_mtime_ns), before)
+        self.assertEqual([path.read_bytes() for path in sorted(first.parent.glob("frame_*.png"))],
+                         [render_image(16, 16, frame) for frame in (1, 2, 3)])
+
     def test_progress_and_delete_preserve_external_outputs(self):
         self.stop_process(self.manager)
         self.environment.update(QUEUETIE_RENDERER_MODULE="render_modules.colorbars",

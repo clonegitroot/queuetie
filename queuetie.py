@@ -528,12 +528,12 @@ def process_local_task(job, frames, blender, device, stopped, shutdown):
         raise ValueError(f"{renderer.DISPLAY_NAME} did not finish frame {batch[next_index]}")
 
 
-def process_remote_task(job, frames, blender, device, stopped, shutdown, broker):
+def process_remote_task(job, frames, blender, device, stopped, shutdown, broker, worker_id=None):
     job_id = job["id"]
     folder = ROOT / job_id
     scene = folder / renderer.PROJECT_FILENAME
     output_format, destination = output_settings(job, folder)
-    target = job["worker_target"]
+    target = worker_id if worker_id is not None else job["worker_target"]
     assets = asset_settings(folder)
     batch = unrendered_frames(job, frames)
     if not batch:
@@ -570,19 +570,46 @@ def process_remote_task(job, frames, blender, device, stopped, shutdown, broker)
         raise RetryableRenderError("The assigned worker disconnected. Waiting to retry the missing batch frames.")
 
 
-def process_tasks(job, blender, device, stopped, shutdown, broker, helpers, local):
-    tasks = Queue()
-    for frames in job_tasks(job):
-        if unrendered_frames(job, frames):
-            tasks.put(frames)
-    total = tasks.qsize()
-    if not total:
+def smart_batches(job, missing, executors):
+    if len(executors) == 1:
+        yield executors[0][0], missing
         return
-    helpers = min(helpers, total - int(local))
+    with database() as db:
+        profiles = db.execute("""
+            SELECT worker, device, job_id, seconds FROM frame_measurements
+            WHERE version = ? AND seconds > 0 AND job_id IN (SELECT id FROM jobs WHERE mode = ?)
+            ORDER BY (job_id = ?) DESC, rowid DESC LIMIT 2000
+        """, (job["blender_version"], job["mode"], job["id"])).fetchall()
+    executors = executors[:len(missing)]
+    speeds = []
+    for _, name, device in executors:
+        history = [row["seconds"] for row in profiles if row["worker"] == name and row["device"] == device]
+        current = [row["seconds"] for row in profiles
+                   if row["worker"] == name and row["device"] == device and row["job_id"] == job["id"]]
+        samples = sorted((current or history)[:40])
+        speeds.append(1 / max(.01, samples[len(samples) // 2]) if samples else None)
+    known = sorted(speed for speed in speeds if speed is not None)
+    neutral = known[len(known) // 2] if known else 1
+    weights = [speed if speed is not None else neutral for speed in speeds]
+    # Reserve one frame per executor, then distribute the remainder by throughput.
+    remaining = len(missing) - len(executors)
+    total_weight = sum(weights)
+    offset = 0
+    cumulative = 0
+    for index, ((identity, _, _), weight) in enumerate(zip(executors, weights), 1):
+        cumulative += weight
+        end = index + round(remaining * (cumulative / total_weight))
+        yield identity, missing[offset:end]
+        offset = end
 
+
+def process_tasks(job, blender, device, stopped, shutdown, broker, workers, local, missing):
     def local_task(frames):
         with LOCAL_RENDER:
             process_local_task(job, frames, blender, device, stopped, shutdown)
+
+    def remote_task(frames, worker_id=None):
+        process_remote_task(job, frames, blender, device, stopped, shutdown, broker, worker_id)
 
     def run_lane(render):
         while not stopped.is_set() and not shutdown.is_set() and plan_current(job):
@@ -592,16 +619,37 @@ def process_tasks(job, blender, device, stopped, shutdown, broker, helpers, loca
                 return
             render(frames)
 
+    if job["batch_size"] == -1:
+        if not plan_current(job):
+            return
+        executors = [(None, "Manager", device or "SCENE")] if local else []
+        executors.extend((worker["id"], worker["name"], worker["device"]) for worker in workers[:16])
+        batches = list(smart_batches(job, missing, executors))
+        with ThreadPoolExecutor(max_workers=len(batches)) as pool:
+            futures = [pool.submit(local_task, frames) if identity is None
+                       else pool.submit(remote_task, frames, identity) for identity, frames in batches]
+            finish_task_lanes(futures, stopped)
+        return
+
+    tasks = Queue()
+    for frames in job_tasks(job):
+        if unrendered_frames(job, frames):
+            tasks.put(frames)
+    if tasks.empty():
+        return
+    helpers = min(16, len(workers), tasks.qsize() - int(local))
     with ThreadPoolExecutor(max_workers=helpers + int(local)) as pool:
         futures = [pool.submit(run_lane, local_task)] if local else []
-        for _ in range(helpers):
-            futures.append(pool.submit(run_lane, lambda frames: process_remote_task(
-                job, frames, blender, device, stopped, shutdown, broker)))
-        done, _ = wait(futures, return_when=FIRST_EXCEPTION)
-        for future in done:
-            if future.exception():
-                stopped.set()
-                future.result()
+        futures.extend(pool.submit(run_lane, remote_task) for _ in range(helpers))
+        finish_task_lanes(futures, stopped)
+
+
+def finish_task_lanes(futures, stopped):
+    done, _ = wait(futures, return_when=FIRST_EXCEPTION)
+    for future in done:
+        if future.exception():
+            stopped.set()
+            future.result()
 
 
 def compatible_workers(broker, version, output_format, target="", batched=False, assets=None):
@@ -793,7 +841,7 @@ def render_loop(blender, cycles_device, pairing, version, shutdown, workstation)
             if missing and not local and not workers:
                 outcome, error = "wait", "Waiting for a compatible render worker."
             elif missing and batched:
-                process_tasks(job, blender, cycles_device, stopped, shutdown, broker, min(16, len(workers)), local)
+                process_tasks(job, blender, cycles_device, stopped, shutdown, broker, workers, local, missing)
             elif missing:
                 frames = Queue()
                 for frame in missing:
@@ -1263,8 +1311,10 @@ class Pairing:
 
 def parse_batch_size(params):
     raw = params.get("value", [""])[0]
+    if raw in ("smart", "-1"):
+        return -1
     if not raw.isascii() or not raw.isdecimal() or len(raw) > 5 or int(raw) > 10000:
-        raise ValueError("Enter 0 for unlimited, or a batch size from 1 to 10,000")
+        raise ValueError("Choose Smart, enter 0 for unlimited, or enter a task size from 1 to 10,000")
     return int(raw)
 
 
@@ -1297,6 +1347,11 @@ def job_progress(identifier, pairing):
                               (identifier,)).fetchall()
         local = db.execute("SELECT frames FROM attempts WHERE job_id = ? AND state = 'Running' AND executor = 'Manager'",
                            (identifier,)).fetchall()
+        smart_tasks = db.execute("""
+            SELECT grant.frame, attempt.task_id FROM frame_grants AS grant
+            JOIN attempts AS attempt ON grant.attempt_id = attempt.id
+            WHERE grant.job_id = ? ORDER BY grant.frame
+        """, (identifier,)).fetchall() if job["batch_size"] == -1 else []
     completed = {int(name[6:-4]) for name in frame_files(ROOT / identifier)}
     active = {}
     if job["state"] == "Rendering":
@@ -1316,7 +1371,14 @@ def job_progress(identifier, pairing):
     tasks = []
     if job["batch_size"] != 1:
         by_frame = {frame: name for name, frames in active.items() for frame in frames}
-        for frames in job_tasks(job):
+        if job["batch_size"] == -1:
+            groups = {}
+            for row in smart_tasks:
+                groups.setdefault(row["task_id"], []).append(row["frame"])
+            task_frames = groups.values()
+        else:
+            task_frames = job_tasks(job)
+        for frames in task_frames:
             assigned_workers = sorted({by_frame[frame] for frame in frames if frame in by_frame and frame not in completed})
             tasks.append({"start": frames[0], "end": frames[-1], "total": len(frames),
                           "completed": sum(frame in completed for frame in frames), "workers": assigned_workers})

@@ -745,22 +745,36 @@ pairButton.onclick = async () => {
 function batchControl(label, value, save) {
   const box = element('form', '', 'range');
   const wrapper = element('label', label);
+  const mode = element('select');
+  for (const [key, name] of [['smart', 'Smart'], ['0', 'Unlimited'], ['fixed', 'Fixed']]) {
+    const option = element('option', name);
+    option.value = key;
+    mode.append(option);
+  }
+  mode.value = value === -1 ? 'smart' : value === 0 ? '0' : 'fixed';
   const input = element('input');
   input.type = 'number';
-  input.min = 0;
+  input.min = 1;
   input.max = 10000;
-  input.value = value;
+  input.value = value > 0 ? value : 1;
   input.required = true;
-  wrapper.append(input, element('small', '0 = Unlimited'));
+  input.setAttribute('aria-label', 'Fixed frames per task');
+  const updateInput = () => {
+    input.disabled = mode.value !== 'fixed';
+    input.hidden = input.disabled;
+  };
+  mode.onchange = updateInput;
+  updateInput();
+  wrapper.append(mode);
   const button = element('button', 'Save');
   const message = element('small');
   message.setAttribute('role', 'status');
-  box.append(wrapper, button, message);
+  box.append(wrapper, input, button, message);
   box.onsubmit = async event => {
     event.preventDefault();
     button.disabled = true;
     try {
-      await save(input.value);
+      await save(mode.value === 'fixed' ? input.value : mode.value);
       message.textContent = 'Saved';
     } catch (error) {
       message.textContent = error.message;

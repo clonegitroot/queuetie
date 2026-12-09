@@ -17,6 +17,18 @@ class NoRedirect(HTTPRedirectHandler):
         return None
 
 
+def task_length(value):
+    if value == "smart":
+        return value
+    try:
+        size = int(value)
+    except ValueError:
+        raise argparse.ArgumentTypeError("Use smart or a number from 0 to 10,000.") from None
+    if not 0 <= size <= 10000:
+        raise argparse.ArgumentTypeError("Use smart or a number from 0 to 10,000.")
+    return size
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("project", type=Path)
@@ -25,7 +37,8 @@ def main():
     parser.add_argument("--end", type=int, default=1)
     parser.add_argument("--step", type=int, default=1)
     parser.add_argument("--priority", type=int, choices=(-1, 0, 1), default=0)
-    parser.add_argument("--frames-per-task", type=int, metavar="COUNT", help="0 groups all frames into one task")
+    parser.add_argument("--frames-per-task", type=task_length, metavar="COUNT|smart",
+                        help="0 groups all frames into one task")
     parser.add_argument("--output", default="", help="Absolute destination, including optional # placeholders")
     parser.add_argument("--format", choices=tuple(renderer.FORMATS), default="PNG")
     parser.add_argument("--test", action="store_true")
@@ -42,8 +55,6 @@ def main():
         parser.error("Use a local HTTP or an HTTPS manager URL")
     try:
         validate_frame_range(options.start, options.end, options.step)
-        if options.frames_per_task is not None and not 0 <= options.frames_per_task <= 10000:
-            raise ValueError("Frames per task must be between 0 and 10,000.")
         prepare = getattr(renderer, "prepare_submission", None)
         with prepare(options) if prepare is not None else nullcontext((options.project, {})) as submission:
             project, metadata = submission
