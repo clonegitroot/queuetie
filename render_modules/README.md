@@ -94,7 +94,7 @@ Give the assistant this contract, the Color Bars adapter, and
 `tests/test_render_contract.py`. Add official documentation for the render
 application and a small project you can share.
 
-> Build a Queuetie renderer adapter for [application and version] on
+> Build a queuetie renderer adapter for [application and version] on
 > [operating systems]. Follow Color Bars for the adapter structure. Use the
 > application's documented command-line renderer and keep scheduler changes
 > out of the implementation. Identify whether frames can render independently

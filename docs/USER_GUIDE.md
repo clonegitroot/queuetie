@@ -1,10 +1,10 @@
 # User guide
 
-A Blender render manager for a workstation or a private LAN. Submit from Blender, review test frames in the dashboard, and hand the full sequence to your available workers.
+queuetie is a local-first render manager for creatives. Run it on a workstation or share render work across your private network. This guide walks through the Blender workflow. For After Effects and other integrations, see the [After Effects pilot](AFTER_EFFECTS.md) and [renderer adapter guide](../render_modules/README.md).
 
 ## Install the full suite
 
-Download [Queuetie 0.2.15](https://github.com/clonegitroot/queuetie/releases/tag/v0.2.15). For an upgrade, stop the manager and back up your queue first.
+Download [queuetie 0.2.17](https://github.com/clonegitroot/queuetie/releases/tag/v0.2.17). For an upgrade, stop the manager and back up your queue first.
 
 Install Blender 4.5 or later. Each suite includes the desktop entry point,
 a LAN worker, and the same Blender extension. The packaged launchers use
@@ -12,11 +12,11 @@ Blender’s Python runtime.
 
 | Platform | Install | Open queuetie |
 | --- | --- | --- |
-| macOS | [DMG](https://github.com/clonegitroot/queuetie/releases/download/v0.2.15/queuetie-macos.dmg) | Drag **queuetie.app** into Applications |
-| Windows | [Setup EXE](https://github.com/clonegitroot/queuetie/releases/download/v0.2.15/queuetie-windows-setup.exe) | Choose **queuetie** from Start |
-| Linux | [Debian/Ubuntu package](https://github.com/clonegitroot/queuetie/releases/download/v0.2.15/queuetie-linux.deb) or [portable archive](https://github.com/clonegitroot/queuetie/releases/download/v0.2.15/queuetie-linux.tar.gz) | Choose **queuetie** from the app menu or run **./Start-Manager.sh** from the archive |
+| macOS | [DMG](https://github.com/clonegitroot/queuetie/releases/download/v0.2.17/queuetie-macos.dmg) | Drag **queuetie.app** into Applications |
+| Windows | [Setup EXE](https://github.com/clonegitroot/queuetie/releases/download/v0.2.17/queuetie-windows-setup.exe) | Choose **queuetie** from Start |
+| Linux | [Debian/Ubuntu package](https://github.com/clonegitroot/queuetie/releases/download/v0.2.17/queuetie-linux.deb) or [portable archive](https://github.com/clonegitroot/queuetie/releases/download/v0.2.17/queuetie-linux.tar.gz) | Choose **queuetie** from the app menu or run **./Start-Manager.sh** from the archive |
 
-In Blender, choose **Preferences → Get Extensions → Install from Disk** and select **Install in Blender.zip** from your suite. Enable Blender’s **Allow Online Access**. A [standalone copy of the extension](https://github.com/clonegitroot/queuetie/releases/download/v0.2.15/queuetie-0.2.15.zip) is also available.
+In Blender, choose **Preferences → Get Extensions → Install from Disk** and select **Install in Blender.zip** from your suite. Enable Blender’s **Allow Online Access**. A [standalone copy of the extension](https://github.com/clonegitroot/queuetie/releases/download/v0.2.17/queuetie-0.2.17.zip) is also available.
 
 The Mac app is ad hoc signed. The Windows installer is unsigned. If Blender is installed in a custom location, select its executable in the desktop app. The portable launchers also accept `QUEUETIE_BLENDER`.
 
@@ -36,15 +36,21 @@ On macOS, **Open Workers** in the launcher goes directly to pairing and controls
 
 ## Render a shot
 
-An empty Blender queue shows a first-render guide with extension setup, test submission, and a shortcut to Workers. Start with a simple saved scene so you can verify the workflow before submitting a production shot.
+A fresh local Blender queue opens the setup wizard. Choose **One machine** to work and render on the same computer, **My own machines** to add helpers, or **Studio with a server** if a dedicated computer hosts the shared queue. You can reopen it from **Settings → Setup wizard**.
+
+Download **Install in Blender.zip** from the wizard. In Blender, open **Preferences → Get Extensions**, choose **Install from Disk** from the top-right menu, and enable **Allow Online Access**. Choose the render destination in Blender's **Output Properties**. Use **Shared asset folders** in the multi-machine walkthrough to map linked project folders across operating systems. Set the queue storage folder separately from the launcher with the manager stopped.
+
+For multiple computers, prepare secure pairing on the manager and restart it once active work finishes. Copy one link per computer. On the other machine, open the full app and go to **Workers → This computer → Join another queue**, paste the link, and select **Render for another queue**. The wizard shows when the computer is available and lets you give it a display name. For a studio, the wizard first asks which device will host the queue. Choose Mac or Windows, Linux (including a headless homelab), Windows with WSL 2, or QNAP running QTS. The QNAP route covers shared folders and the prerequisites for running the manager in Container Station. Once your studio manager is running, the wizard can create team invites from its local dashboard. Use an authenticated HTTPS gateway for centrally managed access. See the [studio guide](../deploy/studio/README.md). Open **Get AI help with this setup** to preview and copy a prompt for the selected host. The prompt asks the AI to confirm your hardware and software versions, then guide you one step at a time without asking for pairing secrets.
+
+Start with a simple saved scene so you can verify the workflow before submitting a production shot.
 
 1. Save a scene in Blender and select **Output Properties → queuetie → Test Frames**. Choose queue priority and the number of frames each task should render, or use the queue default. Click **Add to Queue**. **Full Render** opens the same settings for the whole shot. Blender supplies the frame range, frame step and output settings.
 2. Open the [dashboard](http://127.0.0.1:8765) to inspect the first, middle, and last distinct frames at half the configured render scale.
 3. Click **Queue full render** on the test job, confirm the frame range, and submit to render from the same scene snapshot. Production jobs support PNG and single-layer OpenEXR, respect Blender’s frame range and step, and write to the saved output path. Test images stay in the dashboard.
 
-**Pause** halts unfinished work and preserves published frames. **Resume** and **Retry remaining frames** pick up from those frames. **Mark finished** accepts the frames you have, and **Abort** ends the job. Queued jobs of equal priority run in submission order. A priority change affects the next job the manager starts.
+**Pause** halts unfinished work and preserves published frames. **Resume** and **Retry remaining frames** pick up from those frames. **Mark finished** accepts the frames you have, and **Abort** ends the job. Queued jobs of equal priority start in submission order by default. In the **Queued** board column or **List**, drag the handle above or below a queued job of the same priority. You can also focus the handle and press **↑** or **↓**. Moving a job preserves its priority and affects what starts next.
 
-Use **Settings → Rendering & files → Advanced rendering → Frames per task** to set the default for new jobs. **Smart** gives one available render machine all remaining frames. With multiple eligible machines, it gives faster machines more frames based on recent render times. Without timing history, it splits frames evenly. Queuetie plans the split when the job starts or retries. Machines that join during an active task can take work on the next dispatch.
+Use **Settings → Rendering & files → Advanced rendering → Frames per task** to set the default for new jobs. **Smart** gives one available render machine all remaining frames. With multiple eligible machines, it gives faster machines more frames based on recent render times. Without timing history, it splits frames evenly. queuetie plans the split when the job starts or retries. Machines that join during an active task can take work on the next dispatch.
 
 **Unlimited** puts all frames in one task. **Fixed** uses the count you enter. For example, 43 frames with a fixed size of 20 produce tasks of 20, 20, and 3 frames. Use a fixed size of 1 for individual frames. Change an individual job under **Render settings**. Active tasks finish before the new setting applies to remaining frames. Choose **Requeue a frame range** in **Job details** to change which frames a job renders.
 
@@ -62,8 +68,8 @@ On a farm with [strict pairing enabled](../deploy/studio/README.md), create a se
 
 ### Turn on secure pairing and LAN discovery
 
-1. On the computer hosting the queue, open **Settings → Network & pairing → Secure worker connections** and click **Set up secure pairing**. Queuetie prepares the host identity and enables discovery and individual worker links. Your operating system may ask to allow incoming connections.
-2. After active jobs finish, restart Queuetie. Use an updated worker launcher and get a new link from **Workers → Pair worker**. Paste the full link into the worker launcher. The link verifies the host automatically.
+1. On the computer hosting the queue, open **Settings → Network & pairing → Secure worker connections** and click **Set up secure pairing**. queuetie prepares the host identity and enables discovery and individual worker links. Your operating system may ask to allow incoming connections.
+2. After active jobs finish, restart queuetie. Use an updated worker launcher and get a new link from **Workers → Pair worker**. Paste the full link into the worker launcher. The link verifies the host automatically.
 3. If you prefer nearby pairing, type `?` in the standalone worker launcher and choose the manager. Ask the host for the code from **Workers → Nearby workers → Copy host trust code** and paste it at the prompt. Read the six-character request label to the host. The host matches that request and sets a one-time passcode, which you enter within three minutes.
 
 You can turn off discovery and keep secure links. Automatic setup uses OpenSSL on the host. A studio with its own HTTPS can use **Advanced network settings** to choose a hostname and existing HTTPS files. Its workers use their system’s existing trust configuration. Settings supplied at launch show as locked. If the manager’s network address changes, update the worker hostname and send fresh links. Keep links and the host trust code within your team.
@@ -127,8 +133,8 @@ In **Blender → Output Properties → queuetie → External assets**, choose th
 | Mode | What to use it for |
 | --- | --- |
 | **Shared paths** | The existing workflow. Workers use the saved mappings and resolve the files when the job renders. |
-| **Managed snapshot** | The submitter can read the scene and dependencies, and the workers may have no access to the studio share. Queuetie uploads the files and verifies and reuses their exact contents. |
-| **Verified shared** | The manager and every eligible worker can read the mapped folders. Queuetie records the dependencies’ checksums and copies them into render scratch only after verifying the bytes. A changed, missing, or unreadable file stops the render with a log entry. |
+| **Managed snapshot** | The submitter can read the scene and dependencies, and the workers may have no access to the studio share. queuetie uploads the files and verifies and reuses their exact contents. |
+| **Verified shared** | The manager and every eligible worker can read the mapped folders. queuetie records the dependencies’ checksums and copies them into render scratch only after verifying the bytes. A changed, missing, or unreadable file stops the render with a log entry. |
 
 With **Shared paths** selected, enable **Ignore missing linked assets** in the **Test Frames** or **Full Render** dialog to render using available files. The option is off by default. Missing textures, objects, or other linked content can change the image, so review the test frames before promoting the job. Promotion and requeue keep the job’s setting. Update the Blender extension, manager and any workers you want to use for these jobs. CLI submissions can use `submit.py --ignore-missing-assets`.
 
@@ -170,7 +176,7 @@ Use the dashboard’s pairing link to add LAN workers running the same module. F
 
 ## Online updates
 
-Choose **Settings → Check for updates** in the shared dashboard. queuetie checks the latest stable GitHub release and links to the available platform packages. It uses an existing GitHub CLI login when available. Operators can set `QUEUETIE_UPDATE_TOKEN` to a read-only GitHub token with access to the private repository. Without API access, open **GitHub Releases** in a browser signed into GitHub.
+Choose **Settings → Check for updates** in the shared dashboard. queuetie checks the latest stable GitHub release, displays the release notes, and links to the available platform packages. The [studio container](../deploy/qnap/README.md#updates) can install compatible manager updates directly after its active render finishes. It uses an existing GitHub CLI login when available. Operators can set `QUEUETIE_UPDATE_TOKEN` to a read-only GitHub token with access to the private repository. Without API access, open **GitHub Releases** in a browser signed into GitHub.
 
 In the update dialog, administrators can choose **Drain queue for update**. Let the active job finish and wait for **Queue drained**. Newly submitted jobs stay queued. Stop the manager, make the stopped-queue backup, then replace the app. A manager restart resumes scheduling. Select **Resume queue** to cancel a drain without restarting.
 
@@ -231,7 +237,7 @@ LAN. For remote access and centralized identity, use the HTTPS studio gateway.
 
 Open **Settings → Rendering & files → Queue storage**. Choose how many days to
 keep finished jobs and temporary render files. Use **0** to keep a category
-indefinitely. Queuetie checks for expired jobs at startup and once an hour.
+indefinitely. queuetie checks for expired jobs at startup and once an hour.
 Changing the finished-job policy starts a fresh grace period. Accept a render
 after reviewing it to make it eligible. Cleanup removes the accepted job's
 queue entry, uploaded scene, logs and queue-only frames together. Deliver

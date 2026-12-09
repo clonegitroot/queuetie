@@ -7,4 +7,6 @@
 | [003 Compatibility, storage, and integration](003-compatibility-storage-integration.md) | Proposed for staged delivery | Keep legacy entry points while evolving versioned interfaces. |
 | [004 Automatic worker HTTPS](004-automatic-worker-https.md) | Implemented, LAN verification open | Verify a queue-generated TLS identity using the pairing link or a host-supplied trust code. |
 
+| [005 Studio container and manager updates](005-studio-container-updates.md) | QNAP preview | Authenticate the studio dashboard and update the manager runtime without exposing the Docker socket. |
+
 Revisit proposed decisions using the corresponding milestone evidence. Record any superseding decision and its compatibility impact.

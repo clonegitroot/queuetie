@@ -11,3 +11,14 @@
 !render_modules/*.py
 !blender-linux/
 !blender-linux/**
+!verified_assets.py
+!addon/
+!addon/__init__.py
+!addon/blender_manifest.toml
+!deploy/
+!deploy/qnap/
+!deploy/qnap/Dockerfile
+!deploy/qnap/Caddyfile
+!deploy/qnap/studio.py
+!studio_update.py
+!LICENSE

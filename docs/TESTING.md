@@ -1,4 +1,4 @@
-# Testing Queuetie
+# Testing queuetie
 
 ## Routine checks
 
@@ -129,13 +129,26 @@ Generate a saved Blender scene with an unpacked, single-file texture and render 
 
 ## Verify the first Blender render
 
-1. Start a Blender manager with a fresh disposable queue. Open Queue and verify that the guide appears after connecting. Expand **Render with another computer** and confirm **Open Workers** lands on the Workers panel. Verify the pairing button is available to an administrator. A viewer should see the empty queue without submission instructions.
-2. Save a generated Blender scene with three PNG frames and a disposable output destination. Use the extension's **Test Frames** operator. Verify the guide gives way to the job, the job is ready to review, and a preview opens. Click **Queue full render** on the test job, confirm the range, and submit. Verify the full job completes and writes exactly three images to the chosen destination.
-3. For M7 distributed acceptance, have a creative unfamiliar with Queuetie install the manager, extension and worker on the platforms under test. Have them pair the worker, submit a test render and verify from the job activity that the worker actually rendered a frame. Record elapsed time, assistance, platform versions, and both discovery and manual pairing outcomes.
+1. Start a Blender manager with a fresh disposable queue. Verify the wizard opens with the three setup choices. Walk each branch. Save a queue name, download the extension, and reopen from **Settings → Setup wizard** after closing midway. Verify the name after restarting. Map a disposable shared folder through the picker, configure secure pairing, pair a second app using the link, and verify its name and online status. For a studio, verify the invite handoff. A viewer should see no setup or submission controls.
+2. Save a generated Blender scene with three PNG frames and a disposable output destination. Use the extension's **Test Frames** operator. Verify the wizard reports the completed test, **Review test in queue** opens the job, and a preview opens. Click **Queue full render** on the test job, confirm the range, and submit. Verify the full job completes and writes exactly three images to the chosen destination.
+3. For M7 distributed acceptance, have a creative unfamiliar with queuetie install the manager, extension and worker on the platforms under test. Have them pair the worker, submit a test render and verify from the job activity that the worker actually rendered a frame. Record elapsed time, assistance, platform versions, and both discovery and manual pairing outcomes.
 
 Run `python3 tests/test_farm.py FarmTest.test_strict_pairing_expiry_restart_and_repair -v` for the manual-link protocol. The test expires a token record in a disposable queue so the check can run without waiting ten minutes. It verifies rejection of an unused expired link, reconnect with a paired identity after the invitation window and a restart, rejection of a different worker identity, and successful re-pairing after revocation.
 
-### Verify HTTPS worker pairing
+## Verify the studio host walkthrough
+
+Open **Studio with a server** in a disposable Blender manager. Select each host
+and verify the matching instructions are visible. Expand the headless Linux,
+WSL networking, and Container Station details. Close the wizard, reload the
+dashboard, and verify that it resumes on the selected host before continuing
+to queue naming. Open **Get AI help with this setup**, change hosts, and verify that the prompt changes to match. Copy it and paste it into a scratch editor. If the browser blocks clipboard access, verify that it selects the prompt for manual copying. These checks cover navigation and content. First-time installs,
+network reachability, and real hardware remain deployment checks.
+
+## Verify queued job ordering
+
+Drain a disposable manager and submit three equal-priority jobs plus one higher-priority job. In Board, drag the last equal-priority job above the first, then move it below a peer using its handle or **↓**. Verify the visible order and retry after reloading. Drops on a higher-priority or rendering job must have no effect. Resume the manager and verify the configured priority and revised within-priority order. The farm regression covers the manager's before/after actions and cross-priority rejection.
+
+## Verify HTTPS worker pairing
 
 1. Generate a temporary certificate with a DNS subject alternative name of `localhost`. Start an isolated manager with a disposable queue, `--worker-bind 127.0.0.1`, a fixed unused worker port, `QUEUETIE_WORKER_HOST=localhost`, `QUEUETIE_STRICT_PAIRING=1`, and the test certificate and key configured through `QUEUETIE_TLS_CERT` and `QUEUETIE_TLS_KEY`.
 2. Obtain a fresh pairing link and confirm it advertises HTTPS. Verify that a client without trust in the test certificate rejects the listener. Trust that certificate for the test client only, then verify that connecting by IP instead of the advertised hostname still fails certificate validation.
@@ -166,6 +179,21 @@ and `QUEUETIE_PORT` set to an unused loopback port other than 8765. The native
 launcher uses Blender's bundled Python and exits zero only after its own
 manager responds and stops. Review `manager.log` in the disposable queue if the
 check fails.
+
+## Verify the QNAP image and studio updater
+
+Build the image in an isolated checkout and inspect that it declares
+`linux/amd64`. Import it into a disposable container host and create the
+application with a fresh volume. Verify the dashboard rejects unsigned-in
+requests, accepts the password over validated HTTPS, and reports secure
+worker pairing. Verify delivery through the mapped output folder.
+
+Rehearse a compatible fixture update while a real render is running. Hold a
+second job through the restart, verify it completes under the new manager,
+and compare the bytes and timestamp of an earlier delivered frame. Repeat
+with a candidate that fails startup. Confirm the supervisor restores the
+previous manager and the stopped-queue database. Exercise Container Station
+import and worker pairing on QTS before claiming hardware validation.
 
 ## Verify studio role isolation
 

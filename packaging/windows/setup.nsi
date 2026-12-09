@@ -5,7 +5,7 @@ Name "queuetie"
 OutFile "${OUTPUT_FILE}"
 InstallDir "$LOCALAPPDATA\Programs\queuetie"
 RequestExecutionLevel user
-BrandingText "queuetie · Blender render manager"
+BrandingText "queuetie · render manager for creatives"
 VIProductVersion "${VERSION}.0"
 VIAddVersionKey "ProductName" "queuetie"
 VIAddVersionKey "FileDescription" "queuetie setup"

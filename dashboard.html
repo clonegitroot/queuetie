@@ -95,8 +95,7 @@ article, .settings-card, .workers, .empty, .connection-card {
 article, .empty { margin-bottom: 7px; }
 .empty { padding: 19px; }
 #first-render { border-left: 3px solid var(--accent); }
-#first-render ol { margin: 10px 0; padding-left: 21px; }
-#first-render li + li { margin-top: 5px; }
+
 .settings-grid { max-width: 1060px; display: grid; grid-template-columns: repeat(2, minmax(0,1fr)); gap: 16px; }
 .settings-card > h2, .connection-card > h2 { margin-bottom: 7px; }
 .settings-card p + form, .settings-card form + p, .settings-card details p + div { margin-top: 8px; }
@@ -144,6 +143,16 @@ details[open] > summary { margin-bottom: 7px; }
 .job-heading { justify-content: flex-start; flex-wrap: nowrap; }
 .job-fold { padding: 0 4px; min-width: 24px; min-height: 24px; background: transparent; border-color: transparent; }
 .job-heading h3 { min-width: 0; }
+.job-reorder { cursor: grab; touch-action: none; user-select: none; padding: 0 5px; min-height: 24px; border-color: transparent; color: var(--muted); }
+.job-reorder:active { cursor: grabbing; }
+.job-card.dragging { opacity: .48; }
+.job-card[data-drop] { position: relative; }
+.job-card[data-drop]::after { content: ""; position: absolute; inset-inline: 0; height: 3px; background: var(--accent); border-radius: 2px; pointer-events: none; }
+.job-card[data-drop="before"]::after { top: -5px; }
+.job-card[data-drop="after"]::after { bottom: -5px; }
+#queue-order-status:empty { margin: 0; }
+#queue-order-status { margin-bottom: 8px; }
+
 .job-stats { display: flex; flex-wrap: wrap; align-items: center; gap: 7px 12px; padding-left: 32px; font-variant-numeric: tabular-nums; }
 .job-stats progress { width: 88px; }
 .job-toolbar { display: flex; align-items: baseline; gap: 7px 12px; flex-wrap: wrap; }
@@ -164,6 +173,7 @@ details[open] > summary { margin-bottom: 7px; }
 .board-column { background: var(--raised); border: 1px solid var(--line); border-radius: 12px; padding: 8px; min-height: 110px; }
 .board-column > h2 { margin-bottom: 8px; font-size: .89rem; }
 .board article { padding: 8px; }
+.board .job-heading .state[data-state="Queued"] { display: none; }
 dialog { background: var(--panel); color: inherit; max-width: min(94vw, 1100px); border: 1px solid var(--line); border-radius: 14px; padding: 16px; }
 dialog::backdrop { background: #181914c9; }
 dialog img { max-width: 100%; max-height: 76vh; display: block; margin: 10px auto 0; }
@@ -192,6 +202,52 @@ dialog img { max-width: 100%; max-height: 76vh; display: block; margin: 10px aut
   #workers > li { grid-template-columns: 1fr auto; }
   #workers > li > small { grid-column: 1 / -1; }
 }
+#update-notes { margin-top: 10px; }
+#update-notes-text { overflow-wrap: anywhere; max-width: 65ch; max-height: 45vh; overflow: auto; padding: 8px; }
+#update-notes-text > * + * { margin-top: 6px; }
+#update-notes-text ul { padding-inline-start: 22px; }
+#studio-update-status:empty { display: none; }
+#setup-wizard { padding: 0; width: min(840px, 94vw); max-height: 92dvh; border-radius: 22px; box-shadow: 0 24px 80px #11150d60; }
+.setup-shell { display: grid; grid-template-columns: 196px minmax(0, 1fr); min-height: 495px; }
+.setup-sidebar { background: var(--raised); border-right: 1px solid var(--line); padding: 30px 21px; }
+.setup-sidebar ol { display: grid; gap: 5px; list-style: none; margin: 28px 0 0; padding: 0; }
+.setup-sidebar li { color: var(--muted); padding: 7px 10px; border-radius: 8px; }
+.setup-sidebar li[aria-current="step"] { background: var(--accent-wash); color: var(--accent); font-weight: 690; }
+.setup-main { padding: 22px clamp(19px, 4vw, 42px) 25px; display: flex; flex-direction: column; min-width: 0; }
+.setup-top, .setup-footer { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.setup-top { color: var(--muted); font-size: .88rem; margin-bottom: 19px; }
+.setup-top button, #setup-back { border-color: transparent; background: transparent; }
+#setup-title { font-size: clamp(1.8rem, 5vw, 2.8rem); letter-spacing: -.06em; line-height: 1.05; margin-bottom: 12px; }
+.setup-main section > p { max-width: 59ch; }
+.setup-main section > * + * { margin-top: 12px; }
+.setup-options { display: grid; gap: 8px; }
+.setup-options button { display: grid; grid-template-columns: auto 1fr auto; text-align: left; align-items: center; gap: 12px; padding: 10px 12px; border-radius: 12px; }
+.setup-options strong, .setup-options small { display: block; }
+.setup-options strong { font-size: 1.04rem; }
+.setup-options small { font-weight: 400; }
+.setup-icon { display: grid; place-items: center; width: 36px; height: 36px; border-radius: 9px; font-size: 1.15rem; background: var(--accent-wash); color: var(--accent); }
+.setup-box { border: 1px solid var(--line); border-radius: 12px; padding: 12px 14px; background: var(--raised); }
+.setup-host-picker { display: grid; gap: 5px; font-weight: 650; }
+.setup-host-picker select { width: 100%; }
+.setup-host-guide pre { white-space: pre-wrap; overflow-wrap: anywhere; background: var(--panel); padding: 8px; border-radius: 6px; }
+.setup-host-guide details p { margin-top: 6px; }
+.setup-ai textarea { display: block; width: 100%; min-height: 120px; resize: vertical; margin: 8px 0; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); color: var(--text); font: inherit; }
+#setup-prompt-status:empty { display: none; }
+.setup-box > * + *, #setup-worker-name > * + * { margin-top: 6px; }
+.setup-footer { margin-top: auto; padding-top: 18px; }
+#setup-next { margin-left: auto; }
+#setup-name-form label, #setup-worker-name label { display: block; font-weight: 650; }
+#setup-name, #setup-pair-link { width: 100%; }
+.setup-instructions { padding-left: 22px; }
+.setup-instructions li + li { margin-top: 5px; }
+.setup-download { display: inline-flex; gap: 10px; padding: 8px 12px; border-radius: 8px; color: var(--button-text); background: var(--accent); font-weight: 650; text-decoration: none; }
+#setup-error:not(:empty) { margin-top: 10px; }
+#setup-mapping-slot:empty, #setup-team-slot:empty { display: none; }
+@media (max-width: 660px) {
+  .setup-shell { grid-template-columns: minmax(0, 1fr); min-height: 0; }
+  .setup-sidebar { display: none; }
+  .setup-main { padding-block: 15px; }
+}
 </style>
 <header><div class="brand"><span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i></span>queuetie</div>
 <nav class="tabs" aria-label="Dashboard sections"><button data-panel="queue">Queue</button><button data-panel="workers">Workers</button><button data-panel="settings">Settings</button></nav>
@@ -200,7 +256,11 @@ dialog img { max-width: 100%; max-height: 76vh; display: block; margin: 10px aut
 <form method="dialog"><button>Close</button></form></div>
 <div class="actions"><button type="button" id="update-drain" hidden>Drain queue for update</button></div>
 <p id="update-drain-status" role="status"></p>
-<p id="update-status" role="status"></p><div id="update-links" class="actions"></div></dialog>
+<p id="update-status" role="status"></p>
+<details id="update-notes" hidden><summary>Release notes</summary><div id="update-notes-text"></div></details>
+<div class="actions"><button type="button" class="primary" id="install-studio-update" hidden>Install update</button></div>
+<p id="studio-update-status" role="status"></p>
+<div id="update-links" class="actions"></div></dialog>
 <main>
 <section id="panel-queue" aria-labelledby="queue-title">
 <div class="page-heading"><h1 id="queue-title">Render queue</h1></div>
@@ -214,19 +274,11 @@ dialog img { max-width: 100%; max-height: 76vh; display: block; margin: 10px aut
 <div class="controls"><input id="job-search" type="search" aria-label="Search jobs" placeholder="Search jobs">
 <nav class="view-toggle" aria-label="Queue layout"><button data-layout="list">List</button><button data-layout="board">Board</button></nav></div></div>
 <section class="empty" id="first-render" aria-labelledby="first-render-title" hidden>
-<h2 id="first-render-title">Your first test render</h2>
-<ol>
-<li>In Blender, install <strong>Install in Blender.zip</strong> via <strong>Preferences → Get Extensions → Install from Disk</strong>. Enable <strong>Allow Online Access</strong>.</li>
-<li>Save a simple scene. In <strong>Output Properties → queuetie</strong>, choose <strong>Test Frames</strong>.</li>
-<li>Click a frame to review it. Choose <strong>Queue full render</strong> on the test job, then confirm the frame range.</li>
-</ol>
-<details><summary>Render with another computer</summary>
-<p>Use <strong>Pair worker</strong> in Workers or ask your farm administrator for a link. On the other computer, open the queuetie worker launcher, paste the link, and wait for the worker to show as online before submitting. Use the same Blender version on both computers.</p>
-<p>To confirm the other computer renders the test, choose <strong>Workers → This computer → Pause local rendering</strong> on the manager before submitting. Check the completed job’s <strong>Activity and attempts</strong> for the worker, then resume local rendering.</p>
-<div class="actions"><button type="button" id="first-render-workers">Open Workers</button></div>
-</details>
+<h2 id="first-render-title">Render your first shot</h2>
+<p>Set up Blender and send a few frames to this queue.</p>
+<div class="actions"><button type="button" class="primary" id="start-setup">Open setup wizard</button></div>
 </section>
-<div id="queue"></div></section>
+<p id="queue-order-status" role="status"></p><div id="queue"></div></section>
 <section id="panel-workers" aria-labelledby="workers-title" hidden>
   <div class="page-heading"><div><h1 id="workers-title">Rendering computers</h1><p>See which computers can help render this queue.</p></div></div>
   <div class="workers-layout">
@@ -238,7 +290,7 @@ dialog img { max-width: 100%; max-height: 76vh; display: block; margin: 10px aut
     <div class="worker-sidebar">
       <section class="connection-card" id="pairing-card" aria-labelledby="pair-title" hidden>
         <h2 id="pair-title">Add a computer</h2>
-        <p>On the other computer, open the queuetie worker launcher and paste the pairing link.</p>
+        <p>On the other computer, open queuetie and go to <strong>Workers → This computer → Join another queue</strong>. Paste the pairing link and choose <strong>Render for another queue</strong>.</p>
         <div class="actions"><button class="primary" type="button" id="pair-worker">Pair worker</button></div>
         <p id="pair-status" role="status" hidden></p>
         <input id="pair-link" aria-label="Worker pairing link" readonly hidden>
@@ -281,7 +333,7 @@ dialog img { max-width: 100%; max-height: 76vh; display: block; margin: 10px aut
   </div>
 </section>
 <section id="panel-settings" aria-labelledby="settings-title" hidden>
-  <div class="page-heading"><h1 id="settings-title">Settings</h1></div>
+  <div class="page-heading"><h1 id="settings-title">Settings</h1><button type="button" id="reopen-setup" hidden>Setup wizard</button></div>
   <div class="settings-grid">
     <section class="settings-card settings-section" id="rendering-settings">
       <h2>Rendering &amp; files</h2>
@@ -320,7 +372,7 @@ dialog img { max-width: 100%; max-height: 76vh; display: block; margin: 10px aut
           <p id="network-managed" hidden><small>Controls set by the launch configuration are locked.</small></p>
           <fieldset id="network-fields" disabled>
             <div id="automatic-https" hidden>
-              <p>Let computers find this queue and connect securely. Queuetie prepares the host identity and puts it in each pairing link.</p>
+              <p>Let computers find this queue and connect securely. queuetie prepares the host identity and puts it in each pairing link.</p>
               <button type="button" class="primary" id="enable-secure-pairing">Set up secure pairing</button>
               <p><small>After you restart the manager, give each existing worker a new pairing link.</small></p>
             </div>
@@ -355,6 +407,171 @@ dialog img { max-width: 100%; max-height: 76vh; display: block; margin: 10px aut
     </section>
   </div>
 </section></main>
+<dialog id="setup-wizard" aria-labelledby="setup-title">
+  <div class="setup-shell">
+    <aside class="setup-sidebar" aria-label="Setup progress">
+      <div class="brand"><span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i></span>queuetie</div>
+      <ol id="setup-steps"></ol>
+    </aside>
+    <div class="setup-main">
+      <div class="setup-top"><span id="setup-progress"></span><button type="button" id="setup-close">Finish later</button></div>
+      <h2 id="setup-title" tabindex="-1"></h2>
+      <section data-setup-step="choose">
+        <p>Choose where you want your renders to run.</p>
+        <div class="setup-options">
+          <button type="button" data-setup-mode="solo"><span class="setup-icon" aria-hidden="true">▣</span><span><strong>One machine</strong><small>Work and render on this computer.</small></span><span aria-hidden="true">→</span></button>
+          <button type="button" data-setup-mode="farm"><span class="setup-icon" aria-hidden="true">▦</span><span><strong>My own machines</strong><small>Keep the queue here and add computers on your network.</small></span><span aria-hidden="true">→</span></button>
+          <button type="button" data-setup-mode="studio"><span class="setup-icon" aria-hidden="true">▤</span><span><strong>Studio with a server</strong><small>Use a dedicated manager for a shared queue and render workers.</small></span><span aria-hidden="true">→</span></button>
+        </div>
+      </section>
+      <section data-setup-step="server" hidden>
+        <p>Choose the device that will stay on and manage the queue. Your render computers can do the rendering.</p>
+        <label class="setup-host-picker" for="setup-host">Where will queuetie run?
+          <select id="setup-host">
+            <option value="desktop">Mac or Windows computer</option>
+            <option value="qnap">QNAP running QTS</option>
+            <option value="linux">Linux computer or homelab server</option>
+            <option value="wsl">Windows with WSL 2</option>
+          </select>
+        </label>
+        <div class="setup-box setup-host-guide" data-studio-host="desktop">
+          <h3>Install the desktop app</h3>
+          <ol class="setup-instructions">
+            <li>On the studio computer, install Blender and queuetie. Use the same Blender version as the computers that will render.</li>
+            <li>Open queuetie from Applications on Mac or Start on Windows. Choose <strong>Open Dashboard</strong> in the launcher.</li>
+            <li>Keep the computer awake during renders. Leave queue storage on its local drive and use shared storage for project files and final frames.</li>
+          </ol>
+          <a href="https://github.com/clonegitroot/queuetie/releases" target="_blank" rel="noopener">queuetie downloads ↗</a>
+        </div>
+        <div class="setup-box setup-host-guide" data-studio-host="qnap" hidden>
+          <h3>Use the QNAP for shared files</h3>
+          <ol class="setup-instructions">
+            <li>In QTS, open <strong>Control Panel → Privilege → Shared Folders</strong>. Create or choose a shared folder for projects and renders.</li>
+            <li>Connect to the share in Finder or File Explorer on your studio computer and artist workstations. Make sure the studio computer can write to it.</li>
+            <li>On the studio computer, install and open queuetie. Continue there and use <strong>Shared asset folders</strong> to map that share if your machines use different paths.</li>
+          </ol>
+          <details>
+            <summary>Run the manager inside Container Station</summary>
+            <p>Use the x86-64 queuetie studio image and its Compose file on supported Intel or AMD models, such as the TS-1685. Get both files from whoever supplied your build.</p>
+            <ol class="setup-instructions">
+              <li>In QTS <strong>App Center</strong>, install and open <strong>Container Station</strong>.</li>
+              <li>In <strong>Images → Import</strong>, select the studio image archive. Then open the supplied Compose file and set the NAS address, administrator password, and private folder for the exported dashboard certificate.</li>
+              <li>In <strong>Applications → Create</strong>, paste the Compose file, validate it, and create the application. Import your NAS’s exported <code>queuetie-studio-ca.crt</code> as a trusted root on your admin computer, then open <code>https://&lt;NAS address&gt;:8780</code> as <strong>admin</strong>.</li>
+            </ol>
+            <a href="https://www.qnap.com/en-us/how-to/tutorial/article/how-to-use-container-station-3" target="_blank" rel="noopener">QNAP Container Station guide ↗</a>
+          </details>
+        </div>
+        <div class="setup-box setup-host-guide" data-studio-host="linux" hidden>
+          <h3>Install on Linux</h3>
+          <ol class="setup-instructions">
+            <li>Install Blender on the Linux host. For Debian or Ubuntu, use the queuetie <strong>.deb</strong> package. For other distributions, extract the full Linux archive.</li>
+            <li>Open <strong>queuetie</strong> from the app menu, or use <code>./Start-Manager.sh</code> from the extracted archive.</li>
+            <li>On the Linux host, open <code>http://127.0.0.1:8765</code>. Leave the queue on the host’s local disk. Mount any shared project folders before adding mappings.</li>
+          </ol>
+          <a href="https://github.com/clonegitroot/queuetie/releases" target="_blank" rel="noopener">Linux downloads ↗</a>
+          <details>
+            <summary>Server without a monitor</summary>
+            <p>Start the Linux portable manager on the server and keep it running. From your computer, open an SSH tunnel to an account on that server. Replace <code>user@server</code> with your login and address.</p>
+            <pre><code>ssh -N -L 8765:127.0.0.1:8765 user@server</code></pre>
+            <p>Keep the tunnel open and visit <code>http://127.0.0.1:8765</code> on your computer. For teammates, create individual invitations in the wizard or use the studio’s authenticated HTTPS gateway.</p>
+          </details>
+        </div>
+        <div class="setup-box setup-host-guide" data-studio-host="wsl" hidden>
+          <h3>Start the Linux manager inside WSL 2</h3>
+          <ol class="setup-instructions">
+            <li>In your WSL distribution, install Linux Blender and extract the queuetie Linux archive to a folder inside your Linux home directory.</li>
+            <li>Open that folder in the WSL terminal and run <code>./Start-Manager.sh</code>. Keep the queue on the Linux filesystem.</li>
+            <li>On the same Windows computer, open <code>http://127.0.0.1:8765</code> in your browser and continue setup.</li>
+          </ol>
+          <details>
+            <summary>Connect workers and teammates on your network</summary>
+            <p>With WSL’s default networking, reaching the dashboard from Windows does not verify that workers can reach it from the LAN. For Windows 11 with mirrored networking, have your administrator allow the worker and team ports through the applicable firewall and advertise the Windows host’s reachable LAN address or DNS name. Verify worker pairing from a second computer. The native Windows app is the simpler route if you do not need WSL.</p>
+            <a href="https://learn.microsoft.com/windows/wsl/networking" target="_blank" rel="noopener">Microsoft’s WSL networking guide ↗</a>
+          </details>
+        </div>
+        <p>Once this dashboard is open on your intended manager, continue to name the queue, set up shared folders, and connect your render computers.</p>
+        <details class="setup-box setup-ai">
+          <summary>Get AI help with this setup</summary>
+          <p>Copy this prompt into an AI chat for help with the host you selected. It contains setup instructions and questions about your hardware.</p>
+          <textarea id="setup-prompt" aria-label="Studio setup prompt" rows="6" readonly></textarea>
+          <div class="actions">
+            <button type="button" id="setup-copy-prompt">Copy AI prompt</button>
+            <small id="setup-prompt-status" role="status"></small>
+          </div>
+        </details>
+        <details><summary>Already have a studio queue?</summary>
+          <p>Ask your administrator for a team invite or the studio dashboard address.</p>
+          <button type="button" id="setup-join">Join with an invite</button>
+        </details>
+      </section>
+      <section data-setup-step="name" hidden>
+        <p id="setup-name-description">Give your render queue a name you’ll recognize.</p>
+        <form id="setup-name-form">
+          <label for="setup-name">Queue name</label>
+          <input id="setup-name" placeholder="My render queue" maxlength="80" autocomplete="off">
+        </form>
+      </section>
+      <section data-setup-step="blender" hidden>
+        <p>Install the extension on every computer you submit scenes from.</p>
+        <a class="setup-download" href="./blender-extension.zip" download="Install in Blender.zip">Download Blender extension <span aria-hidden="true">↓</span></a>
+        <ol class="setup-instructions">
+          <li>In Blender, open <strong>Preferences → Get Extensions</strong>.</li>
+          <li>From the menu in the top right, choose <strong>Install from Disk</strong> and select <strong>Install in Blender.zip</strong>.</li>
+          <li>Enable <strong>Allow Online Access</strong> so Blender can send scenes to the queue.</li>
+        </ol>
+        <p id="setup-studio-blender" hidden>For a studio gateway, enter the HTTPS manager address in the extension’s preferences. For a team invite redeemed on this computer, keep the default local address and port.</p>
+      </section>
+      <section data-setup-step="files" hidden>
+        <p>Choose the render destination in Blender’s <strong>Output Properties → Output</strong>. For a shared project, use a folder that the manager can write to.</p>
+        <div class="setup-box" id="setup-local-files">
+          <h3>Queue storage</h3>
+          <p>queuetie stores submitted scenes and previews in its queue folder. You can change this from the desktop launcher before starting the manager.</p>
+        </div>
+        <div id="setup-mapping-slot"></div>
+        <p id="setup-mapping-help" hidden>Map a shared folder if your scenes link to textures or libraries on a NAS. For a self-contained scene, continue to the next step.</p>
+      </section>
+      <section data-setup-step="pair" hidden>
+        <p>Install the full queuetie app and the same Blender version on each render computer.</p>
+        <div class="setup-box">
+          <p>On that computer, start queuetie and open <strong>Workers → This computer → Join another queue</strong>. Paste the pairing link and choose <strong>Render for another queue</strong>.</p>
+          <div class="actions">
+            <button type="button" id="setup-secure">Set up secure pairing</button>
+            <button type="button" id="setup-pair">Copy secure pairing link</button>
+          </div>
+          <input id="setup-pair-link" aria-label="Worker pairing link" readonly hidden>
+          <p id="setup-pair-message" role="status"></p>
+          <details id="setup-pair-private"><summary>Private LAN pairing</summary>
+            <p>Use this option on a trusted private network if secure pairing is unavailable. This connection may use unencrypted HTTP.</p>
+            <button type="button" id="setup-pair-legacy">Copy private LAN link</button>
+          </details>
+        </div>
+        <p id="setup-worker-state" role="status"></p>
+        <form id="setup-worker-name" hidden>
+          <label for="setup-worker-select">Connected computer</label>
+          <select id="setup-worker-select"></select>
+          <label for="setup-worker-alias">Display name</label>
+          <input id="setup-worker-alias" maxlength="80" placeholder="e.g. Render PC">
+          <button type="submit">Save name</button>
+          <p id="setup-worker-message" role="status"></p>
+        </form>
+      </section>
+      <section data-setup-step="team" hidden>
+        <p>Create a one-use invite for each teammate. Give artists <strong>Manage jobs</strong> access to let them submit renders.</p>
+        <div id="setup-team-slot"></div>
+        <p id="setup-team-managed" hidden>Share the studio dashboard address with your team. Their login and permissions are managed by your studio gateway.</p>
+      </section>
+      <section data-setup-step="test" hidden>
+        <p>Save a simple Blender scene. In <strong>Output Properties → queuetie</strong>, choose <strong>Test Frames</strong>, then <strong>Add to Queue</strong>. The job will appear here as soon as it arrives.</p>
+        <div class="setup-box">
+          <h3 id="setup-test-state" role="status">Waiting for a test render</h3>
+          <p id="setup-test-detail">When the frames are ready, open the job to review them and queue the full render.</p>
+        </div>
+      </section>
+      <p id="setup-error" class="error" role="status"></p>
+      <div class="setup-footer"><button type="button" id="setup-back">Back</button><button type="button" class="primary" id="setup-next">Continue</button></div>
+    </div>
+  </div>
+</dialog>
 <dialog id="asset-browser" aria-labelledby="asset-browser-title">
 <div class="line"><strong id="asset-browser-title">Choose a shared folder</strong><form method="dialog"><button>Close</button></form></div>
 <p id="asset-browser-path" style="overflow-wrap:anywhere"></p>
@@ -434,6 +651,7 @@ async function saveNetworkSettings(values) {
     const result = await response.json();
     if (!response.ok) throw Error(result.error || 'Could not save network settings.');
     showNetworkSettings(result);
+    return result;
   } catch (error) {
     networkFields.disabled = false;
     networkMessage.textContent = error.message;
@@ -527,10 +745,6 @@ nearbyForm.onsubmit = async event => {
   }
 };
 const firstRender = document.querySelector('#first-render');
-document.querySelector('#first-render-workers').onclick = () => {
-  selectPanel('workers');
-  (pairingCard.hidden ? document.querySelector('[data-panel="workers"]') : pairButton).focus();
-};
 const filters = [...document.querySelectorAll('[data-filter]')];
 const activeStates = ['Queued', 'Rendering', 'Paused'];
 const filterNames = {active:'Active jobs', history:'History', all:'All jobs'};
@@ -671,11 +885,14 @@ document.querySelector('#team-invite').onsubmit = async event => {
   submit.disabled = true;
   teamLink.hidden = true;
   try {
-    const {link} = await request('/team/invite', 'team', Object.fromEntries(new FormData(event.currentTarget)));
+    const invite = Object.fromEntries(new FormData(event.currentTarget));
+    const {link} = await request('/team/invite', 'team', invite);
     teamLink.value = link;
     teamLink.hidden = false;
     teamLink.select();
-    teamStatus.textContent = 'Send this one-use link to your teammate. In the app, they can paste it under Workers → This computer → Join another queue. It expires in 10 minutes.';
+    teamStatus.textContent = (invite.render
+      ? 'In queuetie, paste the invite under Workers → This computer → Join another queue and choose Join team queue.'
+      : 'Open the link in a browser to join the team queue.') + ' The link expires in 10 minutes.';
   } catch (error) {
     teamStatus.textContent = error.message;
   } finally {
@@ -716,6 +933,19 @@ document.querySelector('#team-stop').onclick = async () => {
     teamStatus.textContent = error.message;
   }
 };
+async function copyPairingLink(link, field) {
+  const instructions = strictPairing ? ' An unused link expires in 10 minutes.' : '';
+  try {
+    await navigator.clipboard.writeText(link);
+    return 'Link copied.' + instructions;
+  } catch {
+    field.value = link;
+    field.hidden = false;
+    field.focus();
+    field.select();
+    return 'Copy this link.' + instructions;
+  }
+}
 pairButton.onclick = async () => {
   pairButton.disabled = true;
   pairLink.hidden = true;
@@ -724,18 +954,7 @@ pairButton.onclick = async () => {
   pairStatus.textContent = 'Preparing pairing link…';
   try {
     const {link} = await request('/pair-worker', 'pair');
-    const instructions = strictPairing
-      ? ' Paste it into one worker launcher. An unused link expires in 10 minutes.'
-      : ' Paste it into the worker launcher.';
-    try {
-      await navigator.clipboard.writeText(link);
-      pairStatus.textContent = 'Link copied.' + instructions;
-    } catch {
-      pairLink.value = link;
-      pairLink.hidden = false;
-      pairLink.select();
-      pairStatus.textContent = 'Copy this link.' + instructions;
-    }
+    pairStatus.textContent = await copyPairingLink(link, pairLink);
   } catch (error) {
     pairStatus.textContent = error.message;
   } finally {
@@ -962,18 +1181,30 @@ function appendMapping(mapping = {}) {
   group.append(remove);
   mappingInput.append(group);
 }
+const addAsset = document.querySelector('#add-asset');
+const saveAssets = document.querySelector('#save-assets');
+let loadingMappings = false;
 sharedFolders.ontoggle = async () => {
-  if (!sharedFolders.open || mappingInput.dataset.loaded) return;
+  if (!sharedFolders.open || mappingInput.dataset.loaded || loadingMappings) return;
+  loadingMappings = true;
+  addAsset.disabled = saveAssets.disabled = true;
+  mappingStatus.textContent = 'Loading shared folders…';
   try {
     const [{mappings}, folders] = await Promise.all([request('/asset-mappings'), request('/asset-folders').catch(() => null)]);
     localAssetFolders = folders;
     mappingInput.replaceChildren();
     for (const mapping of mappings) appendMapping(mapping);
     mappingInput.dataset.loaded = 'true';
-  } catch (error) { mappingStatus.textContent = error.message; }
+    mappingStatus.textContent = '';
+    addAsset.disabled = saveAssets.disabled = false;
+  } catch (error) {
+    mappingStatus.textContent = error.message + ' Close and reopen Shared asset folders to retry.';
+  } finally {
+    loadingMappings = false;
+  }
 };
-document.querySelector('#add-asset').onclick = () => appendMapping();
-document.querySelector('#save-assets').onclick = async () => {
+addAsset.onclick = () => appendMapping();
+saveAssets.onclick = async () => {
   try {
     if (!mappingInput.dataset.loaded) throw Error('Could not load the saved mappings. Reopen this section to retry.');
     const mappings = [...mappingInput.querySelectorAll('fieldset')].map(group =>
@@ -996,6 +1227,7 @@ const drainStatus = document.querySelector('#update-drain-status');
 let drainTimer;
 async function refreshDrain() {
   const {draining, active} = await request('/update-drain');
+  if (studioUpdateVersion || studioUpdateActive) return;
   drainButton.hidden = false;
   drainButton.textContent = draining ? 'Resume queue' : 'Drain queue for update';
   drainButton.onclick = async () => {
@@ -1015,7 +1247,76 @@ async function refreshDrain() {
     drainTimer = setTimeout(() => refreshDrain().catch(() => {}), 1000);
   }
 }
-updateDialog.addEventListener('close', () => clearTimeout(drainTimer));
+const installStudioUpdate = document.querySelector('#install-studio-update');
+const studioUpdateStatus = document.querySelector('#studio-update-status');
+const updateNotes = document.querySelector('#update-notes');
+const updateNotesText = document.querySelector('#update-notes-text');
+function showReleaseNotes(text) {
+  updateNotesText.replaceChildren();
+  let bullets;
+  for (const raw of text.split('\n')) {
+    const line = raw.trim();
+    const item = line.match(/^[-*+]\s+(.+)$/);
+    if (item) {
+      if (!bullets) {
+        bullets = element('ul');
+        updateNotesText.append(bullets);
+      }
+      bullets.append(element('li', item[1]));
+      continue;
+    }
+    bullets = null;
+    if (!line) continue;
+    const heading = line.match(/^#{1,6}\s+(.+)$/);
+    updateNotesText.append(heading ? element('h3', heading[1]) : element('p', line));
+  }
+}
+let studioUpdateVersion = '';
+let studioUpdateTimer;
+let studioUpdateActive = false;
+
+function showStudioUpdate(state) {
+  studioUpdateActive = ['downloading', 'draining', 'restarting'].includes(state.state);
+  installStudioUpdate.disabled = studioUpdateActive;
+  if (studioUpdateActive) {
+    drainButton.hidden = true;
+    drainStatus.textContent = '';
+  }
+  if (state.state === 'installed' && state.version === studioUpdateVersion) {
+    installStudioUpdate.hidden = true;
+    updateStatus.textContent = 'queuetie ' + state.version + ' is installed.';
+  }
+  studioUpdateStatus.textContent = {
+    downloading: 'Downloading and verifying the manager update…',
+    draining: 'Waiting for the current render to finish. New jobs will stay queued.',
+    restarting: 'Restarting the manager. The queue will reconnect automatically.',
+    installed: 'Manager updated to ' + state.version + '.',
+    failed: state.error
+  }[state.state] || '';
+}
+async function refreshStudioUpdate() {
+  clearTimeout(studioUpdateTimer);
+  try {
+    showStudioUpdate(await request('/studio-update'));
+  } catch {
+    if (studioUpdateActive) studioUpdateStatus.textContent = 'Waiting for the manager to reconnect…';
+  }
+  if (studioUpdateActive && updateDialog.open) studioUpdateTimer = setTimeout(refreshStudioUpdate, 1500);
+}
+installStudioUpdate.onclick = async () => {
+  installStudioUpdate.disabled = true;
+  try {
+    showStudioUpdate(await request('/studio-update', 'studio-update', {version:studioUpdateVersion}));
+    await refreshStudioUpdate();
+  } catch (error) {
+    studioUpdateStatus.textContent = error.message;
+    installStudioUpdate.disabled = false;
+  }
+};
+updateDialog.addEventListener('close', () => {
+  clearTimeout(drainTimer);
+  clearTimeout(studioUpdateTimer);
+});
 request('/update-version').then(({installed}) => {
   updateButton.title = 'Installed version ' + installed;
 }).catch(() => {});
@@ -1023,7 +1324,13 @@ updateButton.onclick = async () => {
   updateButton.disabled = true;
   updateStatus.textContent = 'Checking GitHub…';
   updateLinks.replaceChildren();
+  updateNotes.hidden = true;
+  updateNotes.open = false;
+  installStudioUpdate.hidden = true;
+  studioUpdateStatus.textContent = '';
+  studioUpdateVersion = '';
   updateDialog.showModal();
+  refreshStudioUpdate();
   refreshDrain().catch(() => {});
   try {
     const result = await request('/updates');
@@ -1034,7 +1341,19 @@ updateButton.onclick = async () => {
       unavailable: 'No compatible release package was found.',
       unreachable: 'Could not reach GitHub. Try again later.'
     };
-    updateStatus.textContent = messages[result.state];
+    updateStatus.textContent = result.studio_update
+      ? 'queuetie ' + result.latest + ' is available. You have ' + result.installed + '.'
+      : messages[result.state];
+    showReleaseNotes(result.notes || '');
+    updateNotes.hidden = !result.notes;
+    updateNotes.open = !!result.notes && result.state === 'available';
+    studioUpdateVersion = result.studio_update ? result.latest : '';
+    installStudioUpdate.hidden = !studioUpdateVersion;
+    if (studioUpdateVersion) {
+      installStudioUpdate.textContent = 'Install ' + studioUpdateVersion;
+      drainButton.hidden = true;
+      drainStatus.textContent = '';
+    }
     const addLink = (label, url) => {
       const link = element('a', label);
       link.href = url;
@@ -1176,6 +1495,92 @@ function jobProgress(job) {
 function canManageJobs() {
   return role === 'artist' || role === 'admin';
 }
+let draggedJob = null;
+let reorderPending = false;
+const reorderStatus = document.querySelector('#queue-order-status');
+
+function clearJobDrag() {
+  draggedJob = null;
+  queue.querySelector('.dragging')?.classList.remove('dragging');
+  queue.querySelector('[data-drop]')?.removeAttribute('data-drop');
+}
+async function placeQueuedJob(job, target, placement) {
+  if (reorderPending) return;
+  reorderPending = true;
+  try {
+    await request('/queue-action', 'queue', {id:job.id, action:'reorder', value:target.id, placement});
+    await refreshJobs(true);
+    reorderStatus.textContent = job.name + ' moved ' + placement + ' ' + target.name + '.';
+  } catch (error) {
+    reorderStatus.textContent = error.message;
+    await refreshJobs(true).catch(() => {});
+  } finally {
+    reorderPending = false;
+  }
+}
+function addReorderControl(card, heading, job) {
+  const grip = element('button', '⠿', 'job-reorder');
+  grip.type = 'button';
+  grip.title = 'Drag to reorder, or use ↑ and ↓';
+  grip.setAttribute('aria-label', 'Reorder ' + job.name + ' within its priority using the arrow keys');
+  heading.prepend(grip);
+  let origin;
+  let drop;
+  let suppressClick = false;
+  grip.onpointerdown = event => {
+    if (!event.isPrimary || event.button !== 0 || reorderPending) return;
+    suppressClick = false;
+    origin = {x:event.clientX, y:event.clientY};
+    grip.setPointerCapture(event.pointerId);
+  };
+  grip.onpointermove = event => {
+    if (!origin || !event.isPrimary) return;
+    if (!draggedJob && Math.hypot(event.clientX - origin.x, event.clientY - origin.y) < 5) return;
+    if (!draggedJob) {
+      draggedJob = job;
+      card.classList.add('dragging');
+      reorderStatus.textContent = '';
+    }
+    drop?.card.removeAttribute('data-drop');
+    drop = null;
+    const targetCard = document.elementFromPoint(event.clientX, event.clientY)?.closest('article[data-job]');
+    const target = targetCard && jobs.find(peer => peer.id === targetCard.dataset.job);
+    if (!target || target.id === job.id || target.priority !== job.priority || target.state !== 'Queued') return;
+    const bounds = targetCard.getBoundingClientRect();
+    const placement = event.clientY < bounds.top + bounds.height / 2 ? 'before' : 'after';
+    targetCard.dataset.drop = placement;
+    drop = {card:targetCard, job:target, placement};
+  };
+  function finishDrag(event) {
+    origin = null;
+    if (!draggedJob) return;
+    suppressClick = true;
+    const destination = drop;
+    drop = null;
+    clearJobDrag();
+    if (event.type === 'pointerup' && destination) placeQueuedJob(job, destination.job, destination.placement);
+    else renderJobs();
+  }
+  grip.onpointerup = grip.onpointercancel = grip.onlostpointercapture = finishDrag;
+  grip.onclick = () => {
+    if (!suppressClick) reorderStatus.textContent = 'Drag this handle or press ↑ or ↓ to move within the same priority.';
+    suppressClick = false;
+  };
+  grip.onkeydown = async event => {
+    if (!['ArrowUp', 'ArrowDown'].includes(event.key)) return;
+    event.preventDefault();
+    const direction = event.key === 'ArrowUp' ? -1 : 1;
+    const peers = jobs.filter(peer => peer.state === 'Queued' && peer.priority === job.priority).sort(compareQueuePosition);
+    const target = peers[peers.findIndex(peer => peer.id === job.id) + direction];
+    if (!target) {
+      reorderStatus.textContent = 'This job is already at the ' + (direction < 0 ? 'top' : 'bottom') + ' of its priority.';
+      return;
+    }
+    await placeQueuedJob(job, target, direction < 0 ? 'before' : 'after');
+    queue.querySelector('[data-job="' + job.id + '"] .job-reorder')?.focus();
+  };
+}
+
 function jobCard(job) {
   const card = element('article', '', 'job-card');
   card.dataset.job = job.id;
@@ -1198,19 +1603,7 @@ function jobCard(job) {
   progress.max = job.total;
   progress.value = job.frames.length;
   progress.setAttribute('aria-label', 'Frames rendered');
-  if (canManageJobs() && job.state === 'Queued') {
-    heading.draggable = true;
-    heading.title = 'Drag to reorder queued jobs of the same priority';
-    heading.ondragstart = event => event.dataTransfer.setData('text/plain', job.id);
-    card.ondragover = event => event.preventDefault();
-    card.ondrop = async event => {
-      event.preventDefault();
-      const id = event.dataTransfer.getData('text/plain');
-      if (!id || id === job.id) return;
-      try { await request('/queue-action', 'queue', {id, action:'reorder', value:job.id}); await refreshJobs(true); }
-      catch (error) { card.append(element('p', error.message, 'error')); }
-    };
-  }
+  if (canManageJobs() && job.state === 'Queued') addReorderControl(card, heading, job);
   const overview = element('div', '', 'job-overview');
   overview.append(heading);
   card.append(overview);
@@ -1413,13 +1806,17 @@ function jobCard(job) {
   card.append(toolbar, status);
   return card;
 }
+function compareQueuePosition(a, b) {
+  return (a.queue_position ?? a.sequence) - (b.queue_position ?? b.sequence) || a.sequence - b.sequence;
+}
 function renderJobs(force = false) {
+  if (draggedJob || (!force && reorderPending)) return;
   if (!force && queue.contains(document.activeElement) &&
       document.activeElement.matches('select, input, summary')) return;
   const active = jobs.filter(job => activeStates.includes(job.state));
   const history = jobs.filter(job => !activeStates.includes(job.state));
   const rank = {Rendering:0, Queued:1, Paused:2};
-  active.sort((a,b) => rank[a.state] - rank[b.state] || b.priority - a.priority || (a.queue_position ?? a.sequence) - (b.queue_position ?? b.sequence));
+  active.sort((a,b) => rank[a.state] - rank[b.state] || b.priority - a.priority || compareQueuePosition(a, b));
   const current = JSON.stringify([filter, jobs, workerOptions, role, rendererID, search, layout, showPreviews, canOpenFolder, visibleLimit]);
   if (!force && previous === current) return;
   previous = current;
@@ -1441,6 +1838,7 @@ function renderJobs(force = false) {
   const matches = (filter === 'active' ? active : filter === 'history' ? history : [...active, ...history])
     .filter(job => job.name.toLowerCase().includes(search));
   const visible = matches.slice(0, visibleLimit);
+  document.querySelector('#panel-queue > .toolbar').hidden = !jobs.length;
   firstRender.hidden = jobs.length > 0 || rendererID !== 'blender' || !canManageJobs();
   const scroll = new Map([...queue.querySelectorAll('.frames')].map(strip => [strip.dataset.job, strip.scrollLeft]));
   const opened = new Map([...queue.querySelectorAll('article')].map(card => [card.dataset.job,
@@ -1457,7 +1855,7 @@ function renderJobs(force = false) {
     queue.replaceChildren(board);
   } else {
     const emptyMessage = jobs.length ? 'No jobs in this view.'
-      : rendererID === 'after-effects' && canManageJobs() ? 'In After Effects, run the Queuetie script from File → Scripts.'
+      : rendererID === 'after-effects' && canManageJobs() ? 'In After Effects, run the queuetie submission script from File → Scripts.'
       : rendererID && rendererID !== 'blender' && canManageJobs() ? 'Submit a project with submit.py.'
       : 'No jobs yet.';
     queue.replaceChildren(...(visible.length ? visible.map(jobCard)
@@ -1542,6 +1940,333 @@ function showWorkers(status) {
     return item;
   }));
 }
+const setup = document.querySelector('#setup-wizard');
+const setupTitle = document.querySelector('#setup-title');
+const setupNext = document.querySelector('#setup-next');
+const setupBack = document.querySelector('#setup-back');
+const setupError = document.querySelector('#setup-error');
+const setupName = document.querySelector('#setup-name');
+const setupHost = document.querySelector('#setup-host');
+const studioHostGuides = [...setup.querySelectorAll('[data-studio-host]')];
+const setupPrompt = document.querySelector('#setup-prompt');
+const setupPromptStatus = document.querySelector('#setup-prompt-status');
+const studioPromptByHost = {
+  desktop: [
+    'I want to host the studio queue on a Mac or Windows computer that can stay on.',
+    'Start by asking which operating system and creative app I use, whether the renderer and queuetie are installed, and whether I have project folders on a NAS.',
+    'Walk me through opening the local dashboard, setting up secure worker pairing, and sharing the queue with my team. Prefer the desktop app and browser controls.'
+  ],
+  qnap: [
+    'I have a QNAP NAS running QTS and want to set up a queuetie studio queue.',
+    'Start by asking for the NAS model, QTS and Container Station versions, and whether I want the NAS to host queuetie or just store projects and renders.',
+    'If the NAS will host the manager, verify that a maintained queuetie image and application configuration exist for this NAS and CPU. The queuetie source Dockerfile currently expects a Linux Blender build. Do not invent an image name or assume a ready-to-import package is available. If I have a compatible image and configuration, guide me through Container Station, persistent storage mapped to /queue, and the authenticated dashboard address. If I do not have them, explain what an administrator needs to prepare and offer the desktop manager plus QNAP shared folder route.',
+    'Use the official QNAP guide for my Container Station version. Start with https://www.qnap.com/en-us/how-to/tutorial/article/how-to-use-container-station-3.'
+  ],
+  linux: [
+    'I want to run the queuetie manager on my Linux homelab or studio server.',
+    'Start by asking which Linux distribution and CPU architecture I use, whether the machine has a desktop or is headless, and how the team will connect.',
+    'Help me choose the Debian package or portable launcher and install a compatible Linux Blender build. For a headless server with SSH, explain how to open the loopback dashboard through a local SSH tunnel. Check whether port 8765 is already in use before suggesting a tunnel. If I want automatic startup later, use a service setup appropriate for my distribution after the manual launch works.',
+    'Keep queue storage on the server’s local disk. If I have network project folders, help me mount them and enter their mappings in queuetie.'
+  ],
+  wsl: [
+    'I want to run the queuetie Linux manager inside WSL 2 on Windows.',
+    'Start by asking for my Windows version, WSL version and distribution, and whether other computers need to connect.',
+    'Walk me through keeping the queue in the Linux filesystem, installing Linux Blender and starting the portable manager in WSL. Verify the dashboard opens from the Windows browser before setting up LAN access.',
+    'For a distributed setup, check whether mirrored networking is available or whether a specific private LAN route is needed. Use the current Microsoft guidance at https://learn.microsoft.com/windows/wsl/networking. Keep firewall rules scoped to the required ports and trusted network. Verify pairing from a second computer. If I only need a Windows host, offer the native queuetie Windows app as the simpler path.'
+  ]
+};
+function studioSetupPrompt(host) {
+  return [
+    ...studioPromptByHost[host],
+    'Guide me one step at a time in plain language. Prefer graphical controls and explain what each command does before asking me to run it. Ask me to confirm what I see after each major step. Check current queuetie releases and available packages at https://github.com/clonegitroot/queuetie/releases.',
+    'Keep the local administrator dashboard on loopback or behind authenticated access. Use secure worker links on the private network, and do not ask me to paste passwords, private keys, invite links, or pairing tokens into this chat. Before moving an existing queue, stop its manager and back it up.',
+    'Finish by verifying that the intended manager is online, that a worker can connect if needed, and that Blender delivers a small test render to the intended destination.'
+  ].join('\n\n');
+}
+document.querySelector('#setup-copy-prompt').onclick = async () => {
+  try {
+    await navigator.clipboard.writeText(setupPrompt.value);
+    setupPromptStatus.textContent = 'Copied. Paste into your AI chat.';
+  } catch {
+    setupPrompt.focus();
+    setupPrompt.select();
+    setupPromptStatus.textContent = 'Prompt selected. Use your browser’s copy command.';
+  }
+};
+const setupNameForm = document.querySelector('#setup-name-form');
+const setupPairLink = document.querySelector('#setup-pair-link');
+const setupPairMessage = document.querySelector('#setup-pair-message');
+const setupSecure = document.querySelector('#setup-secure');
+const setupPair = document.querySelector('#setup-pair');
+const setupPrivate = document.querySelector('#setup-pair-private');
+const setupLegacy = document.querySelector('#setup-pair-legacy');
+const setupWorkerForm = document.querySelector('#setup-worker-name');
+const setupWorkers = document.querySelector('#setup-worker-select');
+const setupWorkerAlias = document.querySelector('#setup-worker-alias');
+const setupWorkerMessage = document.querySelector('#setup-worker-message');
+let setupStatus;
+let setupState = {};
+try { setupState = JSON.parse(preference('setup', '{}')) || {}; } catch {}
+let setupStep = 'choose';
+let setupBusy = false;
+let setupLaunchChecked = false;
+let setupWorkersSnapshot = '';
+let readyTest;
+const setupPanels = {
+  choose: ['Setup type', 'Set up queuetie'],
+  server: ['Studio manager', 'Connect your studio'],
+  name: ['Queue name', 'Name your queue'],
+  blender: ['Blender extension', 'Connect Blender'],
+  files: ['Folders', 'Choose where files go'],
+  pair: ['Render computers', 'Add render computers'],
+  team: ['Team access', 'Invite your team'],
+  test: ['Test render', 'Send your first test render']
+};
+const settingsSlots = [
+  {step:'files', node:sharedFolders, slot:document.querySelector('#setup-mapping-slot'), anchor:document.createComment('Shared folders')},
+  {step:'team', node:teamSettings, slot:document.querySelector('#setup-team-slot'), anchor:document.createComment('Team access')}
+];
+for (const {node, anchor} of settingsSlots) node.before(anchor);
+
+function saveSetup() {
+  remember('setup', JSON.stringify({...setupState, step:setupStep}));
+}
+function showStudioHost() {
+  setupHost.value = setupState.host || 'desktop';
+  if (!setupHost.value) setupHost.value = 'desktop';
+  for (const guide of studioHostGuides) guide.hidden = guide.dataset.studioHost !== setupHost.value;
+  setupPrompt.value = studioSetupPrompt(setupHost.value);
+  setupPromptStatus.textContent = '';
+}
+setupHost.onchange = () => {
+  setupState.host = setupHost.value;
+  showStudioHost();
+  saveSetup();
+};
+function setupPath() {
+  const localAdmin = setupStatus?.can_invite_team && role === 'admin';
+  return ['choose', ...(setupState.mode === 'studio' ? ['server'] : []),
+    ...(localAdmin ? ['name'] : []), 'blender', 'files',
+    ...(['farm', 'studio'].includes(setupState.mode) && role === 'admin' ? ['pair'] : []),
+    ...(setupState.mode === 'studio' ? ['team'] : []), 'test'];
+}
+function restoreSetupControls() {
+  for (const control of settingsSlots) {
+    if (control.node.parentNode === control.slot) {
+      control.anchor.after(control.node);
+      control.node.open = control.wasOpen;
+    }
+  }
+}
+function setupStepTo(step) {
+  restoreSetupControls();
+  setupStep = step;
+  setupError.textContent = '';
+  setupPairMessage.textContent = '';
+  setupPairLink.value = '';
+  setupPairLink.hidden = true;
+  const path = setupPath();
+  const index = path.indexOf(step);
+  setupTitle.textContent = setupPanels[step][1];
+  document.querySelector('#setup-progress').textContent = index === 0 ? 'Setup' : 'Step ' + (index + 1) + ' of ' + path.length;
+  document.querySelector('#setup-steps').replaceChildren(...path.map(key => {
+    const item = element('li', setupPanels[key][0]);
+    if (key === step) item.setAttribute('aria-current', 'step');
+    return item;
+  }));
+  for (const panel of setup.querySelectorAll('[data-setup-step]')) panel.hidden = panel.dataset.setupStep !== step;
+  setupBack.hidden = index === 0;
+  setupNext.hidden = index === 0;
+  setupNext.textContent = step === 'server' ? 'Continue on this manager'
+    : step === 'name' ? 'Save and continue'
+    : step === 'pair' && !setupStatus?.lan_online ? 'Continue for now'
+    : step === 'test' ? 'Open render queue' : 'Continue';
+  document.querySelector('#setup-join').hidden = !setupStatus?.can_invite_team;
+  document.querySelector('#setup-studio-blender').hidden = setupState.mode !== 'studio';
+  document.querySelector('#setup-local-files').hidden = setupState.mode !== 'solo';
+  document.querySelector('#setup-mapping-help').hidden = setupState.mode === 'solo';
+  document.querySelector('#setup-team-managed').hidden = setupStatus?.can_invite_team && role === 'admin';
+  if (step === 'server') showStudioHost();
+  if (step === 'name') setupName.value = setupStatus.queue_name || '';
+  if (role === 'admin') {
+    for (const control of settingsSlots) {
+      if (control.step !== step || (step === 'files' && setupState.mode === 'solo')
+          || (step === 'team' && !setupStatus.can_invite_team)) continue;
+      control.wasOpen = control.node.open;
+      control.slot.append(control.node);
+      control.node.open = true;
+      if (step === 'team') refreshTeamMembers().catch(error => { teamStatus.textContent = error.message; });
+    }
+  }
+  saveSetup();
+  updateSetupStatus();
+  setupTitle.focus();
+}
+function launchSetup(reset = false) {
+  if (setup.open) return;
+  if (setupState.done && reset) setupState = {};
+  setup.showModal();
+  setupStepTo(setupState.mode && setupPath().includes(setupState.step) ? setupState.step : 'choose');
+}
+function updateSetupStatus() {
+  if (!setup.open || !setupStatus) return;
+  if (setupStep === 'pair') {
+    setupSecure.hidden = !setupStatus.can_invite_team || setupStatus.secure_worker_pairing || !!setupState.restart;
+    setupPair.hidden = !setupStatus.secure_worker_pairing;
+    setupPrivate.hidden = !setupStatus.can_invite_team || setupStatus.secure_worker_pairing || !!setupState.restart;
+    if (setupState.restart && setupStatus.secure_worker_pairing) {
+      delete setupState.restart;
+      saveSetup();
+    }
+    const workers = (setupStatus.workers || []).filter(worker => worker.online);
+    const compatible = workers.filter(worker => !worker.paused && !worker.draining &&
+      (!worker.version || !setupStatus.manager_version || worker.version === setupStatus.manager_version));
+    const message = setupState.restart && !setupStatus.secure_worker_pairing
+      ? 'After active jobs finish, restart queuetie with the desktop launcher. Return here for the secure link.'
+      : compatible.length ? compatible.map(worker => worker.name).join(', ') + ' · Connected and available'
+      : workers.length ? 'A computer is connected. Check its Blender version and rendering status in Workers.'
+      : !setupStatus.can_invite_team && !setupStatus.secure_worker_pairing
+      ? 'Ask your administrator to enable secure worker pairing on the manager.'
+      : 'Waiting for a render computer to connect.';
+    const workerState = document.querySelector('#setup-worker-state');
+    if (workerState.textContent !== message) workerState.textContent = message;
+    setupNext.textContent = compatible.length ? 'Continue' : 'Continue for now';
+    setupWorkerForm.hidden = !workers.length;
+    const snapshot = JSON.stringify(workers.map(({id, name, alias}) => [id, name, alias]));
+    if (snapshot !== setupWorkersSnapshot) {
+      setupWorkersSnapshot = snapshot;
+      const selected = setupWorkers.value;
+      setupWorkers.replaceChildren(...workers.map(worker => {
+        const option = element('option', worker.name);
+        option.value = worker.id;
+        return option;
+      }));
+      if (workers.some(worker => worker.id === selected)) setupWorkers.value = selected;
+      if (setupWorkerAlias !== document.activeElement) setSetupAlias();
+    }
+  }
+  if (setupStep === 'test') {
+    const latest = jobs.find(job => job.mode === 'test');
+    readyTest = latest?.frames.length && ['Complete', 'Finished'].includes(latest.state) ? latest : null;
+    const label = readyTest ? readyTest.name + ' · Ready to review'
+      : latest ? latest.name + ' · ' + (latest.state === 'Failed' ? 'Needs attention' : latest.state)
+      : 'Waiting for a test render';
+    const testState = document.querySelector('#setup-test-state');
+    if (testState.textContent !== label) testState.textContent = label;
+    setupNext.textContent = readyTest ? 'Review test in queue' : 'Open render queue';
+  }
+}
+function setSetupAlias() {
+  setupWorkerAlias.value = setupStatus?.workers?.find(worker => worker.id === setupWorkers.value)?.alias || '';
+}
+async function configureSetup(button, work, status = setupError) {
+  if (setupBusy) return;
+  setupBusy = true;
+  button.disabled = true;
+  status.textContent = '';
+  try { await work(); }
+  catch (error) { status.textContent = error.message; }
+  finally {
+    button.disabled = false;
+    setupBusy = false;
+  }
+}
+setup.querySelectorAll('[data-setup-mode]').forEach(button => button.onclick = () => {
+  setupState.mode = button.dataset.setupMode;
+  setupStepTo(setupPath()[1]);
+});
+setupNext.onclick = () => configureSetup(setupNext, async () => {
+  if (setupStep === 'name' && setupName.value.trim() !== (setupStatus.queue_name || '')) {
+    const {name} = await request('/queue-name', 'setup', {name:setupName.value.trim()});
+    setupStatus.queue_name = name;
+    showQueueName(name);
+  }
+  if (setupStep === 'test') {
+    setupState.done = true;
+    selectPanel('queue');
+    if (readyTest) {
+      if (filter === 'active') filter = 'all';
+      search = '';
+      document.querySelector('#job-search').value = '';
+      const history = jobs.filter(job => !activeStates.includes(job.state));
+      visibleLimit = Math.max(20, history.indexOf(readyTest) + 1 + (filter === 'all' ? jobs.length - history.length : 0));
+      collapsedJobs.delete(readyTest.id);
+      renderJobs(true);
+    }
+    setup.close();
+    if (readyTest) {
+      const job = queue.querySelector('[data-job="' + readyTest.id + '"]');
+      job?.scrollIntoView({block:'center'});
+      job?.querySelector('.job-fold')?.focus();
+    } else document.querySelector('[data-panel="queue"]').focus();
+    return;
+  }
+  const path = setupPath();
+  setupStepTo(path[path.indexOf(setupStep) + 1]);
+});
+setupNameForm.onsubmit = event => {
+  event.preventDefault();
+  setupNext.click();
+};
+setupBack.onclick = () => {
+  if (!setupBusy) setupStepTo(setupPath()[setupPath().indexOf(setupStep) - 1]);
+};
+document.querySelector('#setup-close').onclick = () => setup.close();
+setup.onclose = () => {
+  setupState.dismissed = true;
+  saveSetup();
+  restoreSetupControls();
+  setupPairLink.value = '';
+};
+document.querySelector('#setup-join').onclick = async () => {
+  setup.close();
+  selectPanel('workers');
+  try {
+    showWorkstation(await request('/workstation'));
+    workstationSettings.hidden = false;
+    workstationJoin.open = true;
+    (workstationJoin.hidden ? workstationLeave : workstationConnect.elements.link).focus();
+  } catch (error) {
+    document.querySelector('[data-panel="workers"]').focus();
+    connection.textContent = error.message;
+  }
+};
+setupSecure.onclick = () => configureSetup(setupSecure, async () => {
+  setupPairMessage.textContent = 'Preparing secure pairing…';
+  const network = await saveNetworkSettings({automatic_https:true});
+  if (!network) throw Error(networkMessage.textContent);
+  setupState.restart = network.restart;
+  saveSetup();
+  setupPairMessage.textContent = '';
+  updateSetupStatus();
+}, setupPairMessage);
+
+async function copySetupPairing() {
+  setupPairLink.hidden = true;
+  setupPairLink.value = '';
+  const {link} = await request('/pair-worker', 'pair');
+  const message = await copyPairingLink(link, setupPairLink);
+  setupPairMessage.textContent = message;
+}
+setupPair.onclick = () => configureSetup(setupPair, copySetupPairing, setupPairMessage);
+setupLegacy.onclick = () => configureSetup(setupLegacy, copySetupPairing, setupPairMessage);
+setupWorkers.onchange = setSetupAlias;
+setupWorkerForm.onsubmit = event => {
+  event.preventDefault();
+  configureSetup(event.submitter, async () => {
+    const worker = setupStatus.workers.find(worker => worker.id === setupWorkers.value);
+    if (!worker?.online) throw Error('This computer disconnected. Wait for it to reconnect.');
+    await request('/worker-settings', 'worker', {id:worker.id, pool:worker.pool, name:setupWorkerAlias.value, drain:worker.draining ? '1' : '0'});
+    setupWorkerMessage.textContent = 'Name saved.';
+  }, setupWorkerMessage);
+};
+document.querySelector('#start-setup').onclick = () => launchSetup(true);
+document.querySelector('#reopen-setup').onclick = () => launchSetup(true);
+function showQueueName(name) {
+  document.querySelector('#queue-title').textContent = name || 'Render queue';
+  document.title = 'queuetie · ' + (name || 'Render queue');
+}
+
 for (const button of filters) button.onclick = () => { filter = button.dataset.filter; visibleLimit = 20; remember('filter', filter); renderJobs(true); };
 renderJobs(true);
 async function poll() {
@@ -1555,6 +2280,9 @@ async function poll() {
     role = status.role || 'admin';
     rendererID = status.renderer_id || 'blender';
     strictPairing = status.strict_pairing;
+    setupStatus = status;
+    showQueueName(status.queue_name);
+    document.querySelector('#reopen-setup').hidden = rendererID !== 'blender' || !canManageJobs();
     showNearby(status.nearby_workers);
     canOpenFolder = !!status.can_open_folder;
     pairingCard.hidden = role !== 'admin';
@@ -1567,7 +2295,13 @@ async function poll() {
     document.querySelector('#rendering-settings').hidden = role !== 'admin';
     workerOptions = (status.workers || []).map(({id, name, online, pool, draining, paused}) => ({id, name, online, pool, draining, paused}));
     showWorkers(status);
-    if (activePanel === 'queue') await refreshJobs();
+    if (activePanel === 'queue' || (setup.open && setupStep === 'test')) await refreshJobs();
+    updateSetupStatus();
+    if (!setupLaunchChecked && activePanel === 'queue') {
+      setupLaunchChecked = true;
+      if (!jobs.length && rendererID === 'blender' && canManageJobs()
+          && status.can_invite_team && !setupState.dismissed && !setupState.done) launchSetup();
+    }
   } catch (error) {
     connection.dataset.online = 'false';
     connection.textContent = error.status === 502 ? 'Team host unavailable' : error.status === 403 ? 'Team access unavailable' : 'Manager disconnected';

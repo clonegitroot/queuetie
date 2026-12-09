@@ -8,10 +8,11 @@ import subprocess
 from urllib.error import HTTPError, URLError
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
-VERSION = "0.2.16"
+VERSION = "0.2.17"
 REPOSITORY = "clonegitroot/queuetie"
 RELEASES = f"https://github.com/{REPOSITORY}/releases"
 API = f"repos/{REPOSITORY}/releases/latest"
+STUDIO_ASSET = "queuetie-studio-update.zip"
 ASSETS = {
     "macOS": ("queuetie-macos.dmg", "queuetie-macos.zip"),
     "Windows": ("queuetie-windows-setup.exe", "queuetie-windows.zip"),
@@ -30,23 +31,36 @@ def version_tuple(tag):
     return tuple(map(int, tag.lstrip("v").split(".")))
 
 
+def studio_asset(release):
+    for asset in release.get("assets", []):
+        if (asset.get("name") == STUDIO_ASSET and asset.get("state") == "uploaded"
+                and type(asset.get("id")) is int and asset["id"] > 0
+                and type(asset.get("size")) is int and 0 < asset["size"] <= 16 * 1024**2
+                and re.fullmatch(r"sha256:[0-9a-f]{64}", asset.get("digest") or "")):
+            return asset
+    return None
+
+
 def release_status(release):
     tag = release.get("tag_name")
     latest = version_tuple(tag)
     if not latest or release.get("draft") or release.get("prerelease"):
         return {"state": "unavailable"}
+    notes = release.get("body") or ""
+    notes = notes[:24000] if isinstance(notes, str) else ""
     if latest <= version_tuple(VERSION):
-        return {"state": "current"}
+        return {"state": "current", "notes": notes if latest == version_tuple(VERSION) else ""}
     uploaded = {asset.get("name") for asset in release.get("assets", []) if asset.get("state") == "uploaded"}
     files = {}
     for platform, names in ASSETS.items():
         name = next((name for name in names if name in uploaded), None)
         if name:
             files[platform] = f"{RELEASES}/download/{tag}/{name}"
-    if not files:
+    studio = studio_asset(release) is not None
+    if not files and not studio:
         return {"state": "unavailable"}
     return {"state": "available", "latest": tag.lstrip("v"), "downloads": files,
-            "release": f"{RELEASES}/tag/{tag}"}
+            "release": f"{RELEASES}/tag/{tag}", "notes": notes, "studio_update": studio}
 
 
 def github_release():

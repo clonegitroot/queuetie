@@ -79,7 +79,7 @@ The consolidation audit is milestone M0. M1 onward is the recommended order and 
 - **Objective and changes** — Add a guided first render, secure discovery/pairing with manual fallback, drain-before-update, and supported backup/restore. Apply consistent worker availability controls.
 - **Affected code and dependencies** — Pairing, team listener, manager auth, launchers, dashboard, installers and updates. Depends on M4 and M6 for the promised workflows.
 - **Acceptance and automated tests** — Cover token lifetime, rotation, revocation, role and filesystem scope, discovery trust boundaries, installer startup, preserved settings, and safe updates with work in flight.
-- **Manual verification** — A creative unfamiliar with Queuetie completes onboarding and a distributed render. Verify macOS, Windows, and Linux installation and upgrade on real systems.
+- **Manual verification** — A creative unfamiliar with queuetie completes onboarding and a distributed render. Verify macOS, Windows, and Linux installation and upgrade on real systems.
 - **Migration, risk, and rollback** — Document mixed-version pairing behavior, preserve existing identities where safe, and explain re-pairing when security policy changes. Allow restore from a known-good installer and compatible backup.
 - **Done when** — Installation, secure pairing, drain, and restoration work on the published support matrix.
 

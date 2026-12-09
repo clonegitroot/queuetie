@@ -22,7 +22,7 @@
         }
         try {
             if (!socket.open("127.0.0.1:" + port, "BINARY")) {
-                throw new Error("Could not connect to Queuetie. Start the After Effects pilot queue and check its port.");
+                throw new Error("Could not connect to queuetie. Start the After Effects pilot queue and check its port.");
             }
             var length = project.length;
             var header = "POST /jobs?" + query.join("&") + " HTTP/1.0\r\n" +
@@ -43,7 +43,7 @@
             var status = /^HTTP\/1\.[01] (\d{3})/.exec(response);
             if (!status || status[1] !== "201") {
                 var reason = /"error"\s*:\s*"([^"\\]*)"/.exec(response);
-                throw new Error(reason ? reason[1] : "Could not confirm submission. Check the Queuetie dashboard before retrying.");
+                throw new Error(reason ? reason[1] : "Could not confirm submission. Check the queuetie dashboard before retrying.");
             }
         } finally {
             socket.close();
@@ -53,17 +53,17 @@
 
     var project = app.project;
     if (!project || !project.file || !/\.aep$/i.test(project.file.name)) {
-        alert("Save this project as an .aep file before sending it to Queuetie.", "Queuetie");
+        alert("Save this project as an .aep file before sending it to queuetie.", "queuetie");
         return;
     }
     var renderQueue = project.renderQueue;
     if (!renderQueue.numItems || renderQueue.rendering) {
-        alert("Add a composition to the After Effects Render Queue and stop any local render first.", "Queuetie");
+        alert("Add a composition to the After Effects Render Queue and stop any local render first.", "queuetie");
         return;
     }
     var version = /^(\d+)\.(\d+)(?:\.(\d+))?/.exec(app.version);
     if (!version) {
-        alert("Queuetie could not identify this After Effects version.", "Queuetie");
+        alert("queuetie could not identify this After Effects version.", "queuetie");
         return;
     }
 
@@ -118,12 +118,12 @@
     var output = destination.add("edittext");
     output.characters = 24;
     destination.add("button", undefined, "Choose…").onClick = function () {
-        var folder = Folder.selectDialog("Choose where Queuetie delivers the PNG frames");
+        var folder = Folder.selectDialog("Choose where queuetie delivers the PNG frames");
         if (folder) {
             output.text = folder.fsName;
         }
     };
-    delivery.add("statictext", undefined, "Leave the folder blank to keep outputs in the Queuetie queue.");
+    delivery.add("statictext", undefined, "Leave the folder blank to keep outputs in the queuetie queue.");
     var confirm = dialog.add("checkbox", undefined, "This item has one PNG output and renders independently without linked assets.");
     var status = dialog.add("statictext", undefined, "", {multiline: true});
     status.preferredSize = [475, 35];
@@ -171,6 +171,6 @@
         }
     };
     if (dialog.show() === 1) {
-        alert("Render added to the Queuetie queue.", "Queuetie");
+        alert("Render added to the queuetie queue.", "queuetie");
     }
 }());

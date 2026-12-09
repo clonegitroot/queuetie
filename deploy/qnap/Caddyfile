@@ -1,0 +1,16 @@
+{
+    admin off
+    auto_https disable_redirects
+    skip_install_trust
+}
+
+https://{$QUEUETIE_STUDIO_HOST}:8780 {
+    tls internal
+    basicauth {
+        admin {$QUEUETIE_STUDIO_HASH}
+    }
+    reverse_proxy 127.0.0.1:8765 {
+        header_up Host 127.0.0.1:8765
+        header_up -Authorization
+    }
+}

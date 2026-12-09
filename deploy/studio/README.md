@@ -1,4 +1,39 @@
-# Studio recovery deployment
+# Studio manager deployment
+
+## Studio setup without a cluster
+
+Open the queuetie desktop app on a computer that can stay on during renders.
+In the dashboard, choose **Settings → Setup wizard → Studio with a server**.
+Pair the render computers, then create team invitations in the wizard.
+
+A QNAP can hold Blender projects, linked assets and completed renders over a
+shared folder while the studio computer runs the queue. Mount the share on the
+studio computer and the artists’ workstations. In the wizard, use **Shared asset
+folders** to match the paths on each platform. In Blender, choose an output path
+on that share. Keep queuetie’s queue database on the manager’s local disk.
+
+## Linux homelab and WSL 2
+
+Choose the host in the studio wizard for the relevant steps. On Debian or
+Ubuntu, use the packaged desktop launcher. On a headless server, start the
+portable Linux manager and open the loopback dashboard through an SSH tunnel
+from your computer. The wizard provides the tunnel command. Keep the queue on
+the server’s local disk and mount shared project folders separately.
+
+On WSL 2, install Linux Blender and run the portable Linux launcher from your
+Linux home directory. Open the dashboard through localhost from Windows. LAN
+worker and team connections need reachable addresses and firewall rules.
+[Microsoft’s WSL networking guide](https://learn.microsoft.com/windows/wsl/networking)
+covers mirrored networking on supported Windows 11 hosts. Choose the native
+Windows app if you want to avoid WSL networking setup.
+
+## QNAP Container Station
+
+Use the [QNAP studio image and Container Station walkthrough](../qnap/README.md)
+for x86-64 QNAP devices such as the TS-1685. It uses a persistent queue
+volume and a password-protected HTTPS dashboard.
+
+## Cluster recovery deployment
 
 Use an existing Kubernetes cluster with a CSI-backed storage class supporting
 ReadWriteOncePod and volume reattachment across nodes. Keep exactly one manager

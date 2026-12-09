@@ -1,5 +1,82 @@
 # Progress
 
+## 2026-12-09 — QNAP studio image and in-app manager updates
+
+**Status** Preview built for Linux x86-64. The Container Station application
+uses a password-protected HTTPS dashboard, individually paired HTTPS workers,
+a persistent queue volume, and a separate NAS folder for output. See the
+[QNAP guide](../deploy/qnap/README.md) and
+[studio update decision](decisions/005-studio-container-updates.md).
+
+- **Browser** — Verified formatted release notes and the install action with a
+  fixture release. The dashboard renders the release body as text.
+- **Container rehearsal** — An x86-64 image ran in an isolated Linux VM on
+  macOS arm64. Verified unauthenticated dashboards return 401, the read-only CA
+  can validate the dashboard connection, and the manager starts with secure
+  worker pairing. Blender 5.2.3 rendered generated scenes on the CPU. A fixture
+  update finished the active render, held a queued job, restarted, and resumed
+  work. The previous frame kept its checksum and modification time. A
+  deliberately broken candidate restarted the previous version and preserved
+  the queue and published frame.
+- **Automated checks** — All 90 tests passed on macOS with disposable queues,
+  including release note metadata, digest validation, archive path checks and
+  rejection of a different queue schema.
+- **Migration and remaining work** — The preview starts with a fresh queue
+  volume and requires no schema migration. Keep the volume when replacing or
+  moving the image. Direct updates are for compatible studio manager releases.
+  Desktop launchers, workers and installed creative-app integrations keep
+  their existing update paths. Import and pairing on physical QTS hardware
+  and a published stable update asset still need verification.
+
+## 2026-12-09 — Product wording
+
+Updated app copy, documentation, and installer metadata to use lowercase
+**queuetie** and introduce it as a render manager for creatives. Blender and
+After Effects setup remain documented by integration. Existing API headers
+and script filenames retain their spelling for compatibility. No migration.
+Python and both JavaScript syntax checks passed.
+
+## 2026-12-09 — Copyable studio setup prompts
+
+The Studio host step now provides a prompt for each host type. Prompts ask for
+platform details and current package availability, prefer graphical controls,
+keep credentials out of the chat, and end with worker and render verification.
+The wizard uses fixed prompt text and sends no data to an AI service. There is
+no queue or deployment migration.
+
+Verified all four host-specific previews and the copy success feedback in the
+disposable macOS browser session. The browser tool’s separate clipboard
+readback was empty, so pasted clipboard contents were not independently
+verified. JavaScript syntax validation passed.
+
+## 2026-12-09 — Studio host walkthroughs
+
+The studio onboarding now shows host-specific installation and dashboard steps
+for Mac and Windows, Linux including headless homelabs, Windows with WSL 2, and
+QNAP running QTS. It keeps advanced networking and the administrator-provided
+Container Station image and configuration behind disclosures. Host selection
+resumes with the wizard. There is no queue or deployment migration.
+
+Verified all four choices, the WSL networking disclosure, resume after reload,
+and continuation to queue naming in the browser with a disposable macOS
+manager. JavaScript syntax validation passed. Native Linux, WSL LAN pairing,
+and QNAP Container Station deployment still need hardware verification.
+
+## 2026-12-09 — Studio setup without Kubernetes
+
+The wizard and studio guide now lead with a dedicated desktop manager and optional NAS storage. The QNAP help distinguishes that workflow from installing the manager inside Container Station. There is no migration. Docker Compose creation in the Container Station 3 web interface was checked against QNAP’s documentation, and the dashboard script passes the JavaScript syntax check. A ready-to-import image, authenticated Container Station template, and hardware verification remain open.
+
+## 2026-12-09 — M7 setup wizard and queued job ordering
+
+**Status** M7 remains open. On the first visit to an empty local Blender queue, the dashboard offers single-computer, personal farm, and studio setup. The wizard downloads the extension, saves a queue name, opens the existing shared-folder editor and folder picker, prepares secure pairing, and reports connected computers and completed test renders. Full desktop installs can join through the Workers panel. The studio walkthrough connects to a dedicated manager, with deployment and gateway identity handled by the administrator. Existing users can reopen the wizard from Settings. The wizard remembers its position in the browser.
+
+The Queued board column and the list now have drag handles and keyboard controls. A drop can move a queued job before or after a job of the same priority. The manager still validates both states and priorities inside the reorder transaction. Older callers can continue supplying a before target without a placement parameter.
+
+- **Migration and rollback** — Startup adds an optional queue name with an empty default in `render_settings`. The queue schema version, existing settings, pairing identities, render paths and order are retained until the operator changes them. Current schema-4 managers that predate the wizard can ignore the added name. The extension is served from the bundled ZIP or built in memory from the current source for source and studio runs.
+- **Verified** — All 87 Python tests passed on macOS arm64 with Python 3.14, including queue name persistence and validation, extension ZIP integrity, before/after ordering and cross-priority rejection. Python, dashboard JavaScript and packaging shell syntax checks and macOS plist lint passed. Built packages in an isolated source copy, checked the Windows ZIP and Linux archive contents, and verified the signed universal macOS bundle with its native startup check against a fresh queue.
+- **Browser and Blender** — On a disposable manager, completed the single-computer path, previewed a completed three-frame Blender 5.2.3 test submitted with `submit.py`, opened the shared-folder picker from the personal farm path, and verified the studio invite handoff. Dragged a queued job above another, moved it back down with the keyboard, and verified the saved order after reloading the board. The wizard also resumed at the saved step after reload.
+- **Remaining acceptance** — Observe a first-time creative installing the extension and completing a distributed render with physical Windows, macOS and Linux machines. Verify the studio setup behind its deployed gateway and the cross-platform secure pairing restart, installation and upgrade checks in M7.
+
 ## 2026-12-09 — Windows Cycles preferences
 
 Windows Auto renders now use Blender's enabled Cycles devices when a GPU scene has usable saved preferences. The prior detected-backend selection is the fallback. The renderer logs the configured device names. Both the single-frame and batch commands keep automatic project script execution disabled. Explicit backend selection uses the existing policy.

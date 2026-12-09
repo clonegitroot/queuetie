@@ -1,6 +1,6 @@
 # Product and engineering requirements
 
-These are intended outcomes for Queuetie. Current implementation evidence is tracked in the [audit](AUDIT.md) and [progress log](PROGRESS.md).
+These are intended outcomes for queuetie. Current implementation evidence is tracked in the [audit](AUDIT.md) and [progress log](PROGRESS.md).
 
 | ID | Requirement | Evidence needed |
 | --- | --- | --- |

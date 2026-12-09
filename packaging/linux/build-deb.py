@@ -32,8 +32,8 @@ def build(suite, version, icon, output):
     control = (
         f"Package: queuetie\nVersion: {version}\nArchitecture: all\nSection: graphics\n"
         "Priority: optional\nMaintainer: queuetie\nRecommends: xdg-utils\n"
-        "Description: Blender-first LAN render manager\n"
-        " Installs manager and worker launchers for an existing Blender installation.\n"
+        "Description: Local-first render manager for creatives\n"
+        " Installs manager and worker launchers. The default launcher uses Blender for its runtime.\n"
     )
     files = []
     for path in suite.rglob("*"):

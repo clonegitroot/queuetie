@@ -6,3 +6,18 @@
 4. Build using `packaging/build-release.sh` on macOS with Xcode and Python 3.11+. Inspect the platform archives and verify the Mac signature. Run `packaging/build-release.sh --installers` with `MAKENSIS` available for the Windows setup EXE, macOS DMG, and Debian package. For a release, download the native `queuetie.exe` artifact from the Windows validation job for the exact source commit and set `QUEUETIE_WINDOWS_APP` to its path before packaging. Verify each installer separately before adding it to a release. Generate a SHA-256 manifest for the Mac ZIP, Windows suite ZIP, Linux tarball, Windows worker ZIP, and standalone Blender extension. Keep contact details, queue data, customer scenes, and credentials out of release artifacts.
 5. Push approved source changes to GitHub. Attach the packages and checksum manifest to a GitHub Release targeting the verified source commit. Mark validation builds as prereleases. The in-app update check follows stable releases. Verify the uploaded files by downloading and comparing hashes.
 6. Run the github-to-vibes workflow with that release’s approved README and media. Back up the live WordPress site before changes. Update English and German content in place and verify Vibes visibility. Use public-safe project copy while downloads require GitHub access.
+
+
+## Studio Container Station updates
+
+Generate `queuetie-studio-update.zip` in the isolated release checkout with
+`python3 packaging/package-studio-update.py`. Include it in the checksums and
+publish it as a stable release asset only after verifying the upgrade and
+rollback in a disposable studio container. The updater uses GitHub's release
+asset SHA-256 digest, so verify that the uploaded asset has a digest before
+announcing the in-app update. Keep patch notes in the GitHub release body.
+
+Publish a replacement image for changes to the queue schema, supervisor,
+Blender binary, Caddy, or base OS. The manager-only update archive is for
+releases compatible with the image's existing supervisor and queue schema.
+Build and export the QNAP image using the [Container Station guide](../deploy/qnap/README.md).

@@ -2,6 +2,7 @@
 from contextlib import closing, contextmanager
 from http.client import HTTPConnection
 import hashlib
+from io import BytesIO
 import json
 import os
 from pathlib import Path
@@ -20,6 +21,7 @@ from unittest.mock import patch
 from urllib.error import HTTPError
 from urllib.parse import urlencode, urlsplit
 from urllib.request import Request, urlopen
+from zipfile import ZipFile
 
 PROJECT = Path(__file__).resolve().parents[1]
 FIXTURES = Path(__file__).with_name("fixtures")
@@ -282,6 +284,44 @@ class FarmTest(unittest.TestCase):
         request = Request(self.base + "/network-settings", data=json.dumps(settings).encode(), headers=headers)
         with urlopen(request, timeout=5) as response:
             return json.load(response)
+
+    def test_setup_download_and_queue_name_survive_restart(self):
+        self.assertEqual(self.request("/workers")["queue_name"], "")
+        with urlopen(self.base + "/blender-extension.zip", timeout=5) as response:
+            self.assertEqual(response.headers.get_filename(), "Install in Blender.zip")
+            with ZipFile(BytesIO(response.read())) as archive:
+                self.assertEqual(set(archive.namelist()),
+                                 {"__init__.py", "blender_manifest.toml", "asset_paths.py", "verified_assets.py"})
+                self.assertIsNone(archive.testzip())
+        for action, name, status in (("bad", "Wrong", 403), ("setup", "Line\nbreak", 400)):
+            with self.assertRaises(HTTPError) as rejected:
+                self.request("/queue-name", action, name=name)
+            self.assertEqual(rejected.exception.code, status)
+            rejected.exception.close()
+        self.assertEqual(self.request("/queue-name", "setup", name="  Studio North  "), {"name": "Studio North"})
+        self.stop_process(self.manager)
+        self.manager = self.start_manager()
+        self.assertEqual(self.request("/workers")["queue_name"], "Studio North")
+
+    def test_queue_reorder_before_and_after_keeps_priority(self):
+        self.request("/update-drain", "update-drain", action="drain")
+        first, second, third = [self.submit(name, end=1) for name in ("One", "Two", "Three")]
+        high = self.request("/jobs", "submit", name="High", start=1, end=1, priority=1)["id"]
+
+        def ordered_ids():
+            jobs = self.request("/jobs")
+            return [job["id"] for job in sorted(jobs, key=lambda job:
+                    (-job["priority"], job["queue_position"] or 0))]
+
+        self.request("/queue-action", "queue", id=first, action="reorder", value=third, placement="after")
+        self.assertEqual(ordered_ids(), [high, second, third, first])
+        with self.assertRaises(HTTPError) as rejected:
+            self.request("/queue-action", "queue", id=second, action="reorder", value=high, placement="after")
+        self.assertEqual(rejected.exception.code, 409)
+        rejected.exception.close()
+        self.assertEqual(ordered_ids(), [high, second, third, first])
+        self.request("/queue-action", "queue", id=first, action="reorder", value=second)
+        self.assertEqual(ordered_ids(), [high, first, second, third])
 
     def test_dashboard_network_settings_enable_discovery_and_preserve_existing_worker_pairing(self):
         import ssl

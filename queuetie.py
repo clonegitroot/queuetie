@@ -6,6 +6,7 @@ import errno
 import hashlib
 import hmac
 import ipaddress
+from io import BytesIO
 import json
 import os
 import re
@@ -22,13 +23,14 @@ import subprocess
 import sys
 import threading
 import tempfile
-from time import monotonic, time
+from time import monotonic, sleep, time
 from http.cookies import SimpleCookie, CookieError
 from http.server import BaseHTTPRequestHandler
 from urllib.error import HTTPError
 from urllib.request import Request
 from urllib.parse import parse_qs, quote, urlsplit
 from uuid import uuid4
+from zipfile import ZIP_DEFLATED, ZipFile
 
 from lan import (DISCOVERY_PORT, LEASE_SECONDS, Broker, RenderHTTPServer, answer_discovery, open_endpoint, pairing_details, pairing_payload,
                  serve_workers, supports_execution, worker_loop, worker_pairing_details)
@@ -51,6 +53,24 @@ render_args, batch_args, valid_frame = renderer.render_args, renderer.batch_args
 ROOT = Path(os.environ.get("QUEUETIE_DATA", os.environ.get("QUEUETY_DATA", "data"))).resolve()
 DASHBOARD = Path(__file__).with_name("dashboard.html")
 LOCAL_RENDER = threading.Lock()
+
+
+def blender_extension():
+    folder = DASHBOARD.parent
+    for bundle in (folder / "Install in Blender.zip", folder.parent / "Install in Blender.zip"):
+        if bundle.is_file():
+            return bundle.read_bytes()
+    source = {
+        "__init__.py": folder / "addon" / "__init__.py",
+        "blender_manifest.toml": folder / "addon" / "blender_manifest.toml",
+        "asset_paths.py": folder / "asset_paths.py",
+        "verified_assets.py": folder / "verified_assets.py",
+    }
+    output = BytesIO()
+    with ZipFile(output, "w", ZIP_DEFLATED) as archive:
+        for name, path in source.items():
+            archive.write(path, name)
+    return output.getvalue()
 
 
 def database():
@@ -1108,7 +1128,7 @@ class NetworkSettings:
             try:
                 config.write_text(
                     "[req]\nprompt = no\ndistinguished_name = subject\nx509_extensions = extensions\n"
-                    f"[subject]\nCN = Queuetie worker host\n[extensions]\nsubjectAltName = {kind}:{host}\n"
+                    f"[subject]\nCN = queuetie worker host\n[extensions]\nsubjectAltName = {kind}:{host}\n"
                     "basicConstraints = critical,CA:false\nextendedKeyUsage = serverAuth\n", encoding="utf-8")
                 try:
                     subprocess.run([openssl, "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-sha256",
@@ -1527,7 +1547,7 @@ class TeamAccess:
         listener.team = self
         listener.is_team_listener = True
         listener.gateway_key = ""
-        for attr in ("pairing", "output_root", "blender_version", "renderer_executable"):
+        for attr in ("pairing", "output_root", "blender_version", "renderer_executable", "studio_update_lock"):
             setattr(listener, attr, getattr(manager, attr))
         self.listener = listener
         threading.Thread(target=listener.serve_forever, daemon=True).start()
@@ -1588,13 +1608,49 @@ class TeamAccess:
                 listener.server_close()
 
 
+def studio_update_path():
+    value = os.environ.get("QUEUETIE_STUDIO_UPDATES")
+    return Path(value) if value else None
+
+
+def stage_studio_update(server, root, version):
+    from studio_update import save_json, stage, status
+
+    pairing = server.pairing
+    previous_drain = pairing.draining
+    try:
+        stage(root, version)
+        with database() as db:
+            db.execute("BEGIN IMMEDIATE")
+            previous_drain = pairing.draining
+            pairing.draining = True
+        status(root, "draining", version=version)
+        while pairing.active_job is not None:
+            sleep(0.5)
+        status(root, "restarting", version=version)
+        save_json(root / "pending.json", {"version": version})
+        server.shutdown()
+    except Exception as exc:
+        with database() as db:
+            db.execute("BEGIN IMMEDIATE")
+            pairing.draining = previous_drain
+        print(f"Studio update failed: {type(exc).__name__}", file=sys.stderr, flush=True)
+        message = str(exc) if isinstance(exc, ValueError) else "The update could not be downloaded or staged."
+        status(root, "failed", error=message)
+    finally:
+        server.studio_update_lock.release()
+
+
+
 class Handler(BaseHTTPRequestHandler):
-    def respond(self, status, data, kind="application/json"):
+    def respond(self, status, data, kind="application/json", *, attachment=None):
         if kind == "application/json":
             data = json.dumps(data).encode()
         self.send_response(status)
         self.send_header("Content-Type", kind)
         self.send_header("Content-Length", str(len(data)))
+        if attachment:
+            self.send_header("Content-Disposition", f'attachment; filename="{attachment}"')
         self.send_header("X-Content-Type-Options", "nosniff")
         if self.team_client():
             self.send_header("Cache-Control", "no-store")
@@ -1761,11 +1817,27 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/update-version":
             self.respond(200, {"installed": VERSION})
             return
+        if path == "/studio-update" and studio_update_path() and not self.team_client() and not self.server.gateway_key:
+            from studio_update import read_json
+
+            self.respond(200, read_json(studio_update_path() / "status.json", {"state": "idle"}))
+            return
         if path == "/updates":
-            self.respond(200, check_update())
+            result = check_update()
+            result["studio_update"] = bool(result.get("studio_update") and studio_update_path()
+                                           and not self.team_client() and not self.server.gateway_key)
+            self.respond(200, result)
             return
         if path == "/":
             self.respond(200, DASHBOARD.read_bytes(), "text/html; charset=utf-8")
+            return
+        if path == "/blender-extension.zip" and renderer.MODULE_ID == "blender":
+            try:
+                bundle = blender_extension()
+            except OSError:
+                self.respond(404, {"error": "Use Install in Blender.zip from the queuetie installer."})
+            else:
+                self.respond(200, bundle, "application/zip", attachment="Install in Blender.zip")
             return
         if path == "/render-settings":
             with database() as db:
@@ -1812,7 +1884,11 @@ class Handler(BaseHTTPRequestHandler):
             if pairing.discovery_active and self.user()[1] == "admin":
                 with pairing.lock:
                     nearby = pairing.nearby_workers()
+            with database() as db:
+                queue_name = db.execute("SELECT queue_name FROM render_settings WHERE id = 1").fetchone()[0]
             self.respond(200, {"lan_enabled": pairing.listener is not None,
+                               "queue_name": queue_name,
+                               "secure_worker_pairing": bool(pairing.strict and pairing.tls and not pairing.setup_error),
                                "lan_online": any(worker["online"] for worker in workers),
                                "workers": workers, "manager_version": self.server.blender_version,
                                "renderer_name": renderer.DISPLAY_NAME, "renderer_id": renderer.MODULE_ID,
@@ -1908,6 +1984,42 @@ class Handler(BaseHTTPRequestHandler):
         if url.path == "/network-settings":
             self.network_settings()
             return
+        if url.path == "/studio-update":
+            root = studio_update_path()
+            if (not root or user[1] != "admin" or self.team_client() or self.server.gateway_key
+                    or self.headers.get("X-Queuetie-Action") != "studio-update"):
+                self.respond(403, {"error": "Install updates from the studio manager’s admin dashboard."})
+                return
+            from studio_update import status, VERSION_PATTERN
+
+            version = parse_qs(url.query).get("version", [""])[0]
+            if not VERSION_PATTERN.fullmatch(version):
+                self.respond(400, {"error": "Choose an available update."})
+                return
+            if not self.server.studio_update_lock.acquire(blocking=False):
+                self.respond(409, {"error": "An update is already in progress."})
+                return
+            try:
+                status(root, "downloading", version=version)
+                threading.Thread(target=stage_studio_update, args=(self.server, root, version), daemon=True).start()
+            except (OSError, RuntimeError):
+                self.server.studio_update_lock.release()
+                self.respond(500, {"error": "The studio update folder is unavailable."})
+                return
+            self.respond(202, {"state": "downloading", "version": version})
+            return
+        if url.path == "/queue-name":
+            if user[1] != "admin" or self.team_client() or self.server.gateway_key or self.headers.get("X-Queuetie-Action") != "setup":
+                self.respond(403, {"error": "Rename the queue from the manager’s local dashboard."})
+                return
+            name = parse_qs(url.query).get("name", [""])[0].strip()
+            if len(name) > 80 or any(not character.isprintable() for character in name):
+                self.respond(400, {"error": "Enter a queue name of up to 80 characters on one line."})
+                return
+            with database() as db:
+                db.execute("UPDATE render_settings SET queue_name = ? WHERE id = 1", (name,))
+            self.respond(200, {"name": name})
+            return
         if url.path == "/desktop-stop" and not self.team_client() and not self.server.gateway_key:
             key = os.environ.get("QUEUETIE_DESKTOP_STOP_KEY", "")
             supplied = self.headers.get("X-Queuetie-Desktop-Key", "")
@@ -1995,6 +2107,9 @@ class Handler(BaseHTTPRequestHandler):
             action = parse_qs(url.query).get("action", [""])[0]
             if action not in ("drain", "resume"):
                 self.respond(400, {"error": "Choose drain or resume"})
+                return
+            if self.server.studio_update_lock.locked():
+                self.respond(409, {"error": "An update is already managing the queue."})
                 return
             pairing = self.server.pairing
             with database() as db:
@@ -2376,8 +2491,9 @@ class Handler(BaseHTTPRequestHandler):
                 changed = queue_state.transition(db, action, identifier, value=value)
             elif action == "reorder":
                 db.execute("BEGIN IMMEDIATE")
-                before = params.get("value", [""])[0]
-                if not queue_state.reorder(db, identifier, before):
+                target = params.get("value", [""])[0]
+                after = params.get("placement", ["before"])[0] == "after"
+                if not queue_state.reorder(db, identifier, target, after=after):
                     self.respond(409, {"error": "Reorder two queued jobs of the same priority"})
                     return
                 changed = 1
@@ -2470,7 +2586,7 @@ def copy_stopped_queue(source, destination):
     if destination == source or destination.is_relative_to(source):
         raise ValueError("Choose a destination outside the source queue")
     if not (source / "queue.sqlite").is_file() or (source / COPY_MARKER).exists():
-        raise ValueError("Choose a complete Queuetie queue")
+        raise ValueError("Choose a complete queuetie queue")
     copied = {}
 
     def copy_file(path, target):
@@ -2557,8 +2673,15 @@ def serve_manager(options, blender, cycles_device, on_ready):
     if secret and len(secret) < 24:
         raise RuntimeError("Set QUEUETIE_WORKER_KEY to a secret of at least 24 characters")
     server.network = NetworkSettings(ROOT / "network-settings.json", options.worker_advertised_host)
+    studio_host = os.environ.get("QUEUETIE_STUDIO_HOST")
+    if studio_host and not server.network.path.exists():
+        server.network.saved.update(worker_host=studio_host, team_host=studio_host)
+        server.network.setup_https(studio_host)
+        server.network = NetworkSettings(server.network.path, options.worker_advertised_host)
     pairing = Pairing(options.worker_bind, options.worker_port, secret, server.network)
     server.pairing = pairing
+    pairing.draining = os.environ.get("QUEUETIE_START_DRAINED") == "1"
+    server.studio_update_lock = threading.Lock()
     server.team = TeamAccess(server.network.active["team_host"])
     server.output_root = os.environ.get("QUEUETIE_OUTPUT_ROOT", "")
     server.gateway_key = os.environ.get("QUEUETIE_GATEWAY_KEY", "")

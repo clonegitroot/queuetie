@@ -1,6 +1,6 @@
 # Product vision
 
-Queuetie makes the computers a creative team already owns available for rendering. It is a local-first render manager designed for independent creatives and small production studios, with the goal of an open-source core and a documented integration path.
+queuetie makes the computers a creative team already owns available for rendering. It is a local-first render manager designed for independent creatives and small production studios, with the goal of an open-source core and a documented integration path.
 
 | Audience | Environment | Workflow |
 | --- | --- | --- |

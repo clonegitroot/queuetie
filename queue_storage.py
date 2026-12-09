@@ -52,6 +52,7 @@ def migrate(db, renderer_id, *, allow_untagged_jobs=True):
             id TEXT PRIMARY KEY, credential_hash TEXT NOT NULL UNIQUE,
             name TEXT NOT NULL, role TEXT NOT NULL, joined REAL NOT NULL
         )""")
+    add_columns(db, "render_settings", (("queue_name", "TEXT NOT NULL DEFAULT ''"),))
     saved_renderer = db.execute("SELECT renderer_id FROM render_settings WHERE id = 1").fetchone()[0]
     if saved_renderer and saved_renderer != renderer_id:
         raise RuntimeError("This queue uses a different renderer module. Select another queue folder.")

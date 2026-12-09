@@ -1,7 +1,7 @@
 # After Effects pilot
 
 This opt-in pilot uses Adobe's `aerender` executable and the output module
-saved in the project. It runs in a separate Queuetie queue via Python 3.12 or
+saved in the project. It runs in a separate queuetie queue via Python 3.12 or
 later. [Adobe’s aerender guide](https://helpx.adobe.com/after-effects/desktop/render-and-export/automate-rendering/automated-rendering-network-rendering.html)
 
 | Platform | After Effects versions accepted | Native pilot verification |
@@ -32,7 +32,7 @@ each queue. Use a project saved in a format that version can open. The
 
 ## Start a dedicated queue and submit
 
-Run from the Queuetie source or the packaged `Runtime` folder. This macOS
+Run from the queuetie source or the packaged `Runtime` folder. This macOS
 example gives the pilot its own queue directory and renders frames 1 and 3.
 Use a fresh destination pattern for each test.
 
@@ -48,7 +48,7 @@ python3 queuetie.py --renderer-executable "$AE_RENDER" --port 8775
 1. Open the saved project in After Effects. Choose **File → Scripts → Run Script File** and select **Queuetie for After Effects.jsx** from the macOS or Windows suite, or `packaging/after-effects/Queuetie.jsx` from source.
 2. Choose the render queue item, frame range and step, priority, and frames per task. Use the local pilot queue’s port and optionally choose a delivery folder. Leave task size blank to use the queue default. Confirm the saved PNG output and self-contained project requirements.
 3. Click **Save and Add to Queue**. The script saves the open project and sends that copy to the manager on this computer. If After Effects blocks the request, enable **Allow Scripts to Write Files and Access Network** under **Preferences → Scripting & Expressions**.
-4. Open **Render settings** on the Queuetie job card to edit priority or frames per task. For a running job, the current tasks finish before the new size is used. **Job details → Requeue a frame range** submits a different range as a separate job.
+4. Open **Render settings** on the queuetie job card to edit priority or frames per task. For a running job, the current tasks finish before the new size is used. **Job details → Requeue a frame range** submits a different range as a separate job.
 
 ### Submit from the terminal
 
