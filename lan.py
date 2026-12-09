@@ -691,7 +691,7 @@ def worker_endpoint(pin):
 
 
 def worker_loop(url, secret, blender, device, version="", identity=None, shutdown=None, on_contact=None,
-                can_claim=None, certificate_pin=""):
+                can_claim=None, certificate_pin="", finish_requested=None):
     identity = identity or uuid4().hex
     shutdown = shutdown or threading.Event()
     device = resolve_device(blender, device)
@@ -723,7 +723,7 @@ def worker_loop(url, secret, blender, device, version="", identity=None, shutdow
         scene = folder / renderer.PROJECT_FILENAME
         cached = None
         cache = folder / "asset-cache"
-        while not shutdown.is_set():
+        while not shutdown.is_set() and not (finish_requested and finish_requested.is_set()):
             paused = can_claim is not None and not can_claim()
             try:
                 with connect("/presence" if paused else "/claim") as response:

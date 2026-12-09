@@ -691,23 +691,37 @@ class Workstation:
         self.lock = threading.Lock()
         self.thread = None
         self.shutdown = None
+        self.finish_requested = None
+        self.stopping = False
+        self.redeeming_invite = False
         self.last_contact = 0
         self.error = ""
-        self.settings = {"identity": uuid4().hex, "link": "", "paused": False, "queue": None}
-        if path.is_file():
-            try:
+        self.settings = {"identity": uuid4().hex, "link": "", "paused": False, "queue": None,
+                         "connections": {}, "active": "", "next": None}
+        try:
+            if path.is_file():
                 self.settings.update(json.loads(path.read_text(encoding="utf-8")))
-            except (OSError, ValueError):
-                self.error = "Unable to read saved workstation settings."
-        if self.settings["link"]:
-            try:
+            if self.settings["link"] and not self.settings["active"]:
+                identifier = uuid4().hex
+                self.settings["connections"][identifier] = self.connection(self.settings["link"], self.settings["queue"])
+                self.settings["active"] = identifier
+            if self.settings["next"] is not None:
+                self.activate(self.settings, self.settings["next"])
+            elif self.settings["link"]:
                 self.start()
-            except ValueError as exc:
-                self.error = str(exc)
+        except (OSError, ValueError, TypeError) as exc:
+            self.error = "Unable to restore the saved queue connection: " + str(exc)
+
+    @staticmethod
+    def connection(link, queue, name=""):
+        address, _, _ = worker_pairing_details(link)
+        host = urlsplit(queue["base"] if queue else address).hostname
+        return {"name": name or host or "Saved queue", "link": link, "queue": queue}
 
     def start(self):
         address, secret, pin = worker_pairing_details(self.settings["link"])
-        self.shutdown = threading.Event()
+        shutdown = self.shutdown = threading.Event()
+        finish_requested = self.finish_requested = threading.Event()
         self.last_contact, self.error = 0, ""
 
         def contact():
@@ -716,8 +730,9 @@ class Workstation:
         def run():
             try:
                 worker_loop(address, secret, self.blender, self.device, self.version,
-                            identity=self.settings["identity"], shutdown=self.shutdown, on_contact=contact,
-                            can_claim=lambda: not self.settings["paused"], certificate_pin=pin)
+                            identity=self.settings["identity"], shutdown=shutdown, on_contact=contact,
+                            can_claim=lambda: not self.settings["paused"], certificate_pin=pin,
+                            finish_requested=finish_requested)
             except (SystemExit, OSError, ValueError) as exc:
                 self.error = str(exc)
 
@@ -727,53 +742,134 @@ class Workstation:
     def status(self):
         with self.lock:
             helping = bool(self.settings["link"])
+            connections = self.settings["connections"]
             return {"helping": helping, "paused": self.settings["paused"],
                     "shared_queue": bool(self.settings["queue"]),
                     "online": helping and bool(self.thread and self.thread.is_alive())
-                    and self.last_contact > 0 and monotonic() - self.last_contact < 20, "error": self.error}
+                    and self.last_contact > 0 and monotonic() - self.last_contact < 20,
+                    "error": self.error, "active": self.settings["active"], "next": self.settings["next"],
+                    "connections": [{"id": key, "name": entry["name"],
+                                     "mode": "team" if entry["queue"] else "worker"}
+                                    for key, entry in connections.items()]}
 
     def queue(self):
         with self.lock:
             return self.settings["queue"]
 
-    def change(self, action, link="", queue=None):
+    def save(self, settings):
+        with tempfile.NamedTemporaryFile(mode="w", dir=self.path.parent, delete=False, encoding="utf-8") as file:
+            temp = Path(file.name)
+            try:
+                json.dump(settings, file)
+                file.flush()
+                os.fsync(file.fileno())
+                file.close()
+                temp.replace(self.path)
+            finally:
+                temp.unlink(missing_ok=True)
+        self.settings = settings
+
+    def activate(self, settings, identifier):
+        selected = settings["connections"].get(identifier, {})
+        settings = settings | {"active": identifier, "next": None, "link": selected.get("link", ""),
+                               "queue": selected.get("queue")}
+        self.save(settings)
+        self.error = ""
+        if self.settings["link"]:
+            self.start()
+
+    def switch(self, settings, identifier):
+        if self.thread and self.thread.is_alive():
+            thread = self.thread
+            self.save(settings | {"next": identifier})
+            self.finish_requested.set()
+
+            def finish():
+                thread.join()
+                with self.lock:
+                    if self.stopping:
+                        return
+                    try:
+                        self.activate(self.settings, identifier)
+                    except (OSError, ValueError):
+                        self.settings["next"] = None
+                        self.error = "Could not switch queues. Select the destination again."
+
+            threading.Thread(target=finish, daemon=True).start()
+        else:
+            self.activate(settings, identifier)
+
+    @contextmanager
+    def reserve_team_join(self):
+        # Hold the scheduler's writer lock only while reserving the workstation.
+        with database() as db:
+            db.execute("BEGIN IMMEDIATE")
+            if db.execute("SELECT 1 FROM jobs WHERE state = 'Rendering'").fetchone():
+                raise ValueError("Wait for this workstation's current job to finish before joining.")
+            with self.lock:
+                if self.stopping or self.redeeming_invite or self.settings["next"] is not None:
+                    raise ValueError("Wait for the current queue connection to finish.")
+                self.redeeming_invite = True
+        try:
+            yield
+        finally:
+            with self.lock:
+                self.redeeming_invite = False
+
+    def change(self, action, link="", queue=None, identifier="", name="", *, reserved=False):
         with self.lock:
+            if self.stopping:
+                raise ValueError("The workstation is shutting down.")
+            if self.settings["next"] is not None or (self.redeeming_invite and not reserved):
+                raise ValueError("Wait for the current queue switch to finish.")
+            settings = self.settings | {"connections": dict(self.settings["connections"])}
+            connections = settings["connections"]
             if action == "join":
-                worker_pairing_details(link)
-                if self.thread and self.thread.is_alive():
-                    raise ValueError("Disconnect the current team before joining another.")
-            settings = dict(self.settings)
-            if action == "join":
-                settings.update(link=link, queue=queue)
+                new = self.connection(link, queue, name)
+                address = queue["base"] if queue else worker_pairing_details(link)[0]
+                identifier = next((key for key, entry in connections.items()
+                                   if (entry["queue"]["base"] if entry["queue"] else
+                                       worker_pairing_details(entry["link"])[0]) == address
+                                   and bool(entry["queue"]) == bool(queue)), uuid4().hex)
+                if identifier not in connections and len(connections) >= 32:
+                    raise ValueError("Remove a saved queue before adding another.")
+                if not name and identifier in connections:
+                    new["name"] = connections[identifier]["name"]
+                connections[identifier] = new
+                self.switch(settings, identifier)
+            elif action == "switch":
+                if identifier and identifier not in connections:
+                    raise ValueError("Choose a saved queue.")
+                if identifier != settings["active"]:
+                    self.switch(settings, identifier)
+            elif action == "forget":
+                if not identifier or identifier == settings["active"] or identifier not in connections:
+                    raise ValueError("Switch away from the queue before removing it.")
+                del connections[identifier]
+                self.save(settings)
             elif action == "leave":
-                settings.update(link="", queue=None)
-            else:
-                settings["paused"] = action == "pause"
-            with tempfile.NamedTemporaryFile(mode="w", dir=self.path.parent, delete=False, encoding="utf-8") as file:
-                temp = Path(file.name)
-                try:
-                    json.dump(settings, file)
-                    file.close()
-                    temp.replace(self.path)
-                finally:
-                    temp.unlink(missing_ok=True)
-            self.settings = settings
-            if action == "leave" and self.shutdown:
-                self.shutdown.set()
+                # Keep the existing API's immediate disconnect. The dashboard uses a graceful switch.
+                self.save(settings | {"link": "", "queue": None, "active": ""})
+                if self.shutdown:
+                    self.shutdown.set()
                 self.error = ""
-            elif action == "join":
-                self.start()
+            else:
+                self.save(settings | {"paused": action == "pause"})
 
     def available(self):
         with self.lock:
-            return not (self.settings["link"] or self.settings["paused"]
+            return not (self.redeeming_invite or self.settings["link"] or self.settings["paused"]
+                        or self.settings["next"] is not None
                         or (self.thread and self.thread.is_alive()))
 
     def stop(self):
-        if self.shutdown:
-            self.shutdown.set()
-        if self.thread:
-            self.thread.join(timeout=3)
+        with self.lock:
+            self.stopping = True
+            if self.shutdown:
+                self.shutdown.set()
+            thread = self.thread
+        if thread:
+            thread.join(timeout=3)
 
 
 def render_loop(blender, cycles_device, pairing, version, shutdown, workstation):
@@ -2033,13 +2129,18 @@ class Handler(BaseHTTPRequestHandler):
             return
         if (url.path == "/workstation" and not self.team_client() and not self.server.gateway_key
                 and self.headers.get("X-Queuetie-Action") == "workstation"):
-            action = parse_qs(url.query).get("action", [""])[0]
+            workstation = self.server.workstation
+            params = parse_qs(url.query)
+            action = params.get("action", [""])[0]
+            identifier = params.get("id", [""])[0]
+            name = params.get("name", [""])[0].strip()
             try:
-                if action not in ("join", "join-team", "leave", "pause", "resume"):
+                if action not in ("join", "join-team", "switch", "forget", "leave", "pause", "resume"):
                     raise ValueError("Unknown workstation action.")
                 link = ""
-                queue = None
                 if action in ("join", "join-team"):
+                    if len(name) > 80 or any(not character.isprintable() for character in name):
+                        raise ValueError("Enter a queue name of up to 80 characters on one line.")
                     length = int(self.headers.get("Content-Length", "0"))
                     if not 0 < length <= 2048:
                         raise ValueError("Paste a valid worker pairing link.")
@@ -2049,24 +2150,27 @@ class Handler(BaseHTTPRequestHandler):
                     base, token = pairing_details(link)
                     if base == f"http://127.0.0.1:{self.server.server_port}":
                         raise ValueError("Use an invitation from another workstation.")
-                    try:
-                        request = Request(base + "/team/join", data=b"", headers={
-                            "X-Queuetie-Invite": token, "X-Queuetie-Workstation": "1"})
-                        with open_endpoint(request, timeout=5) as response:
-                            joined = json.load(response)
-                    except (OSError, ValueError) as exc:
-                        raise ValueError("Unable to join. Confirm the host is online and use a fresh workstation invite.") from exc
-                    link = joined.get("worker_link", "")
-                    if not link:
-                        raise ValueError("Ask the host for an invite with workstation rendering enabled.")
-                    queue = {"base": base, "session": joined["session"]}
-                    action = "join"
-                # Serialize joining with the scheduler's transition to Rendering.
-                with database() as db:
-                    db.execute("BEGIN IMMEDIATE")
-                    if action == "join" and db.execute("SELECT 1 FROM jobs WHERE state = 'Rendering'").fetchone():
-                        raise ValueError("Wait for this workstation's current job to finish before joining.")
-                    self.server.workstation.change(action, link, queue)
+                    with workstation.reserve_team_join():
+                        try:
+                            request = Request(base + "/team/join", data=b"", headers={
+                                "X-Queuetie-Invite": token, "X-Queuetie-Workstation": "1"})
+                            with open_endpoint(request, timeout=5) as response:
+                                joined = json.load(response)
+                        except (OSError, ValueError) as exc:
+                            raise ValueError("Unable to join. Confirm the host is online and use a fresh workstation invite.") from exc
+                        link = joined.get("worker_link", "")
+                        if not link:
+                            raise ValueError("Ask the host for an invite with workstation rendering enabled.")
+                        queue = {"base": base, "session": joined["session"]}
+                        workstation.change("join", link, queue, name=name, reserved=True)
+                else:
+                    # Serialize connecting with the scheduler's transition to Rendering.
+                    with database() as db:
+                        db.execute("BEGIN IMMEDIATE")
+                        if (action == "join" or (action == "switch" and identifier)) and db.execute(
+                                "SELECT 1 FROM jobs WHERE state = 'Rendering'").fetchone():
+                            raise ValueError("Wait for this workstation's current job to finish before joining.")
+                        workstation.change(action, link=link, identifier=identifier, name=name)
             except (OSError, ValueError) as exc:
                 self.respond(409, {"error": str(exc)})
             else:

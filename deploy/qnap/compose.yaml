@@ -1,6 +1,6 @@
 services:
   queuetie:
-    image: queuetie-studio:0.2.17
+    image: queuetie-studio:0.2.18
     platform: linux/amd64
     pull_policy: never
     network_mode: host

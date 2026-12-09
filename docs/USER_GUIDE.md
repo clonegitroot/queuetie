@@ -4,7 +4,7 @@ queuetie is a local-first render manager for creatives. Run it on a workstation 
 
 ## Install the full suite
 
-Download [queuetie 0.2.17](https://github.com/clonegitroot/queuetie/releases/tag/v0.2.17). For an upgrade, stop the manager and back up your queue first.
+Download [queuetie 0.2.18](https://github.com/clonegitroot/queuetie/releases/tag/v0.2.18). For an upgrade, stop the manager and back up your queue first.
 
 Install Blender 4.5 or later. Each suite includes the desktop entry point,
 a LAN worker, and the same Blender extension. The packaged launchers use
@@ -12,11 +12,11 @@ Blender’s Python runtime.
 
 | Platform | Install | Open queuetie |
 | --- | --- | --- |
-| macOS | [DMG](https://github.com/clonegitroot/queuetie/releases/download/v0.2.17/queuetie-macos.dmg) | Drag **queuetie.app** into Applications |
-| Windows | [Setup EXE](https://github.com/clonegitroot/queuetie/releases/download/v0.2.17/queuetie-windows-setup.exe) | Choose **queuetie** from Start |
-| Linux | [Debian/Ubuntu package](https://github.com/clonegitroot/queuetie/releases/download/v0.2.17/queuetie-linux.deb) or [portable archive](https://github.com/clonegitroot/queuetie/releases/download/v0.2.17/queuetie-linux.tar.gz) | Choose **queuetie** from the app menu or run **./Start-Manager.sh** from the archive |
+| macOS | [DMG](https://github.com/clonegitroot/queuetie/releases/download/v0.2.18/queuetie-macos.dmg) | Drag **queuetie.app** into Applications |
+| Windows | [Setup EXE](https://github.com/clonegitroot/queuetie/releases/download/v0.2.18/queuetie-windows-setup.exe) | Choose **queuetie** from Start |
+| Linux | [Debian/Ubuntu package](https://github.com/clonegitroot/queuetie/releases/download/v0.2.18/queuetie-linux.deb) or [portable archive](https://github.com/clonegitroot/queuetie/releases/download/v0.2.18/queuetie-linux.tar.gz) | Choose **queuetie** from the app menu or run **./Start-Manager.sh** from the archive |
 
-In Blender, choose **Preferences → Get Extensions → Install from Disk** and select **Install in Blender.zip** from your suite. Enable Blender’s **Allow Online Access**. A [standalone copy of the extension](https://github.com/clonegitroot/queuetie/releases/download/v0.2.17/queuetie-0.2.17.zip) is also available.
+In Blender, choose **Preferences → Get Extensions → Install from Disk** and select **Install in Blender.zip** from your suite. Enable Blender’s **Allow Online Access**. A [standalone copy of the extension](https://github.com/clonegitroot/queuetie/releases/download/v0.2.18/queuetie-0.2.18.zip) is also available.
 
 The Mac app is ad hoc signed. The Windows installer is unsigned. If Blender is installed in a custom location, select its executable in the desktop app. The portable launchers also accept `QUEUETIE_BLENDER`.
 
@@ -40,7 +40,7 @@ A fresh local Blender queue opens the setup wizard. Choose **One machine** to wo
 
 Download **Install in Blender.zip** from the wizard. In Blender, open **Preferences → Get Extensions**, choose **Install from Disk** from the top-right menu, and enable **Allow Online Access**. Choose the render destination in Blender's **Output Properties**. Use **Shared asset folders** in the multi-machine walkthrough to map linked project folders across operating systems. Set the queue storage folder separately from the launcher with the manager stopped.
 
-For multiple computers, prepare secure pairing on the manager and restart it once active work finishes. Copy one link per computer. On the other machine, open the full app and go to **Workers → This computer → Join another queue**, paste the link, and select **Render for another queue**. The wizard shows when the computer is available and lets you give it a display name. For a studio, the wizard first asks which device will host the queue. Choose Mac or Windows, Linux (including a headless homelab), Windows with WSL 2, or QNAP running QTS. The QNAP route covers shared folders and the prerequisites for running the manager in Container Station. Once your studio manager is running, the wizard can create team invites from its local dashboard. Use an authenticated HTTPS gateway for centrally managed access. See the [studio guide](../deploy/studio/README.md). Open **Get AI help with this setup** to preview and copy a prompt for the selected host. The prompt asks the AI to confirm your hardware and software versions, then guide you one step at a time without asking for pairing secrets.
+For multiple computers, prepare secure pairing on the manager and restart it once active work finishes. Copy one link per computer. On the other machine, open the full app and go to **Workers → This computer → Add a render queue**, paste the link, and select **Lend this computer only**. The wizard shows when the computer is available and lets you give it a display name. For a studio, the wizard first asks which device will host the queue. Choose Mac or Windows, Linux (including a headless homelab), Windows with WSL 2, or QNAP running QTS. The QNAP route covers shared folders and the prerequisites for running the manager in Container Station. Once your studio manager is running, the wizard can create team invites from its local dashboard. Use an authenticated HTTPS gateway for centrally managed access. See the [studio guide](../deploy/studio/README.md). Open **Get AI help with this setup** to preview and copy a prompt for the selected host. The prompt asks the AI to confirm your hardware and software versions, then guide you one step at a time without asking for pairing secrets.
 
 Start with a simple saved scene so you can verify the workflow before submitting a production shot.
 
@@ -204,23 +204,34 @@ Run `packaging/build-release.sh` on macOS with Xcode and Python 3.11+ to rebuild
 Open **queuetie** on each artist’s computer. On the workstation hosting the queue,
 open **Settings → Share with your team**, select the teammate’s access, and
 leave **Allow workstation rendering** selected. Send them the one-use invite.
-On their workstation, open **Workers → This computer → Join another queue**, paste it, and choose
-**Join team queue**. Their dashboard and local Blender endpoint now use the
-host’s team queue. They can reuse their existing Blender extension preferences.
+On their workstation, open **Workers → This computer → Add a render queue**.
+Choose **Work in a team queue**, paste the team invite, give the queue a name,
+and select **Save and connect**. Their dashboard and local submission endpoint
+now use the team’s queue, and the computer helps render for it. They can reuse
+their existing Blender extension preferences.
 
 Choose **View and prioritize jobs** for a producer who needs to monitor the
 queue and move urgent work up. Producers change priority from **Job details →
 Queue priority**. The new priority applies when the manager selects its next job.
 
-Use **Render for another queue** with a worker-only pairing link when a machine
-should lend render capacity while leaving its dashboard attached to its own
-queue. From **Workers → This computer**, use **Pause workstation rendering**
+Use **Lend this computer only** with a worker pairing link to contribute render
+capacity while the dashboard and submissions stay on this computer’s local queue. Local jobs wait for an available renderer while this workstation is lending its capacity.
+
+Saved connections appear under **Queue connection** in the dashboard header.
+Choose a destination to switch. A workstation helping another queue finishes its
+current task before disconnecting. If this computer is running its own local job,
+let that job finish before connecting elsewhere. Select **This computer** to return
+to local rendering. Switching keeps saved links and redeemed team access, so you
+only need a fresh invite or pairing link if the host revokes or replaces access.
+Go to **Workers → This computer → Manage saved queues** to forget an inactive
+queue on this workstation.
+
+From **Workers → This computer**, use **Pause workstation rendering**
 to finish the current task and stop taking new work while helping another queue.
 The host labels the worker **Paused by workstation**. **Resume workstation
 rendering** makes it eligible again if the administrator also allows jobs.
 On the manager itself, **Pause local rendering** lets its current work finish
-while compatible remote workers remain eligible. **Stop helping** returns a
-helper to its own queue.
+while compatible remote workers remain eligible.
 
 An invite works once and expires in 10 minutes. After joining, dashboard
 access survives manager restarts and stays valid until the host revokes it.

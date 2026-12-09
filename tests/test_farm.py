@@ -1557,6 +1557,87 @@ class FarmTest(unittest.TestCase):
         self.assertEqual(missing.exception.code, 400)
         missing.exception.close()
 
+    def test_workstation_migrates_a_legacy_pairing_without_changing_identity(self):
+        directory = self.root / "legacy-workstation"
+        directory.mkdir()
+        identity = "ab" * 16
+        link = self.request("/pair-worker", "pair")["link"]
+        path = directory / "workstation.json"
+        path.write_text(json.dumps({"identity": identity, "link": link, "paused": False, "queue": None}))
+        process = self.process("queuetie.py", "--blender", self.blender, "--port", "0",
+                               extra_env={"QUEUETIE_DATA": str(directory)})
+        base = process.stdout.readline().strip().split()[-1]
+        with urlopen(base + "/workstation", timeout=5) as response:
+            state = json.load(response)
+        self.assertTrue(state["helping"])
+        self.assertEqual(state["connections"][0]["id"], state["active"])
+        request = Request(base + "/workstation?action=switch", data=b"",
+                          headers={"X-Queuetie-Action": "workstation"})
+        with urlopen(request, timeout=5):
+            pass
+        self.until(lambda: not json.loads(path.read_text())["active"])
+        saved = json.loads(path.read_text())
+        self.assertEqual(saved["identity"], identity)
+        self.assertEqual(saved["connections"][state["active"]]["link"], link)
+        self.assertEqual(saved["link"], "")
+
+    def test_workstation_switches_saved_queues_after_finishing_render(self):
+        def start(directory, *args):
+            process = self.process("queuetie.py", "--blender", self.blender, "--port", "0", *args,
+                                   extra_env={"QUEUETIE_DATA": str(directory)})
+            return process, process.stdout.readline().strip().split()[-1]
+
+        def call(base, path, *, action=None, body=b"", **params):
+            url = base + path + ("?" + urlencode(params) if params else "")
+            headers = {"X-Queuetie-Action": action} if action else {}
+            with urlopen(Request(url, data=body if action else None, headers=headers), timeout=5) as response:
+                return json.load(response)
+
+        workstation_dir = self.root / "switching-workstation"
+        _, other = start(self.root / "second-host", "--worker-bind", "127.0.0.1", "--worker-port", "0",
+                         "--worker-advertised-host", "127.0.0.1")
+        workstation, base = start(workstation_dir)
+
+        def configure(operation, body="", **params):
+            request = Request(base + "/workstation?" + urlencode({"action": operation, **params}),
+                              data=body.encode(), headers={"X-Queuetie-Action": "workstation"})
+            with urlopen(request, timeout=5) as response:
+                return json.load(response)
+
+        invite = self.request("/team/invite", "team", name="Artist", role="artist", render="yes")["link"]
+        agency = configure("join-team", invite, name="Agency")["active"]
+        self.assertTrue(self.request("/workstation?action=pause", "workstation")["paused"])
+        home_link = call(other, "/pair-worker", action="pair")["link"]
+        job = self.submit("Finish before switching", end=1)
+        self.until(lambda: any(worker["frame"] == 1 for worker in self.request("/workers")["workers"]))
+        switching = configure("join", home_link, name="Home NAS")
+        home = switching["next"]
+        self.assertEqual(switching["active"], agency)
+        self.assertTrue(switching["shared_queue"])
+        self.assertNotIn("link", switching["connections"][0])
+        self.assertNotIn("queue", switching["connections"][0])
+        self.until(lambda: call(base, "/workstation")["active"] == home)
+        self.until(lambda: self.job(job)["state"] == "Complete")
+        self.assertIn("rendered by LAN worker", (self.root / "queue" / job / "render.log").read_text())
+        output = self.root / "queue" / job / "frame_0001.png"
+        original = output.read_bytes(), output.stat().st_mtime_ns
+        self.assertFalse(call(base, "/workstation")["shared_queue"])
+        self.assertEqual(call(base, "/jobs"), [])
+        configure("switch", id=agency)
+        self.until(lambda: call(base, "/workstation")["active"] == agency)
+        self.assertEqual([entry["id"] for entry in call(base, "/jobs")], [job])
+
+        self.stop_process(workstation)
+        _, base = start(workstation_dir)
+        state = call(base, "/workstation")
+        self.assertEqual(state["active"], agency)
+        self.assertEqual({entry["name"]: entry["mode"] for entry in state["connections"]},
+                         {"Agency": "team", "Home NAS": "worker"})
+        configure("switch", id="")
+        self.until(lambda: not call(base, "/workstation")["helping"])
+        self.assertEqual(len(call(base, "/workstation")["connections"]), 2)
+        self.assertEqual((output.read_bytes(), output.stat().st_mtime_ns), original)
+
     def test_a_workstation_runs_the_dashboard_and_helps_another_queue(self):
         second = self.process("queuetie.py", "--blender", self.blender, "--port", "0",
                               extra_env={"QUEUETIE_DATA": str(self.root / "other-workstation")})

@@ -195,6 +195,22 @@ with a candidate that fails startup. Confirm the supervisor restores the
 previous manager and the stopped-queue database. Exercise Container Station
 import and worker pairing on QTS before claiming hardware validation.
 
+## Verify saved queue switching
+
+Use a disposable workstation and two managers. Connect to one with a team
+invite and the other with a worker-only link. Verify the dashboard and
+submission endpoint follow the team connection and return to the local queue
+for a worker-only connection. Switch away while the workstation is rendering.
+Verify the active task finishes, its output is published by the original
+manager, and the published bytes and timestamp are preserved after switching
+back. Restart the workstation and verify it restores the active connection
+and still lists both saved queues. Repeat from a legacy `workstation.json`
+and verify the worker identity and pairing survive.
+
+In the browser, verify the **Queue connection** picker stays available when a
+team host goes offline, and the two add-queue modes display the corresponding
+invite or pairing-link field.
+
 ## Verify studio role isolation
 
 For the studio role workflow, run `python3 tests/test_farm.py FarmTest.test_gateway_producer_prioritizes_without_controlling_jobs_or_workers FarmTest.test_team_invites_apply_roles_to_the_same_queue -v`. The gateway check holds two artist submissions with update drain. A producer prioritizes the later job, and an administrator drains and then reopens the assigned worker. The test verifies the producer's audit entry, that the urgent job runs first, and that every worker-delivered frame matches the reference. It also checks denial of submit, pause, deletion, drain changes, and worker pairing. The team check covers producer access through an invite alongside the existing viewer and artist roles.

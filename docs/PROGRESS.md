@@ -1,5 +1,43 @@
 # Progress
 
+## 2026-12-09 — M7 saved queue connections
+
+**Status** M7 remains open. Workstations can name and save multiple
+connections and switch through **Queue connection** in the dashboard header.
+**Work in a team queue** switches the dashboard and submissions as well as
+providing render capacity. **Lend this computer only** keeps the dashboard and
+submissions local. Returning to **This computer** keeps the saved connections.
+
+The workstation persists its destination before draining the active remote
+task and applies the switch after its worker loop exits. A new team connection
+reserves the workstation during invite redemption so a queued local render
+cannot start in the middle of the operation. Only the local workstation keeps
+its redeemed sessions and worker links. The browser receives names, IDs, and
+modes. There is no queue database or wire migration. A legacy active pairing
+becomes the first saved connection and keeps its worker identity. Older builds
+can still use the current pairing through the original workstation fields.
+
+Verified on a disposable macOS workstation with two managers. A remote task
+finished before switching, its published bytes and timestamp survived, the
+team queue was reopened without redeeming a new invite, and the profiles and
+active selection survived restart. A legacy pairing retained its worker identity.
+The browser picker remained usable with an offline team host. All 92 tests
+passed on macOS, and the isolated Windows ZIP and Linux archive contained the
+updated runtime. Native worker switching on Windows and Linux has yet to be
+verified.
+
+## 2026-12-09 — v0.2.17 published
+
+[Stable v0.2.17](https://github.com/clonegitroot/queuetie/releases/tag/v0.2.17)
+targets commit `a2782f79f7bc40aa842e779e07b160bcb4083b2b`. All 12 uploaded
+assets matched the local checksums. The exact release passed 90 local tests,
+Linux and Windows validation, and the macOS universal app startup check.
+The exported x86-64 QNAP image was re-imported and started successfully.
+A disposable v0.2.16 studio manager installed the public GitHub update and
+retained its queue name and secure worker setup. Both public Vibes locales
+and their download links were verified after a private webspace backup.
+Physical QTS installation and pairing remain to be verified.
+
 ## 2026-12-09 — QNAP studio image and in-app manager updates
 
 **Status** Preview built for Linux x86-64. The Container Station application

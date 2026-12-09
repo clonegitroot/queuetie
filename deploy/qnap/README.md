@@ -64,6 +64,6 @@ Build from an isolated source tree. The Dockerfile fetches and verifies the
 pinned Linux Blender distribution.
 
 ```sh
-docker build --platform linux/amd64 -t queuetie-studio:0.2.17 -f deploy/qnap/Dockerfile .
-docker save queuetie-studio:0.2.17 | gzip > queuetie-studio-qnap-amd64.tar.gz
+docker build --platform linux/amd64 -t queuetie-studio:0.2.18 -f deploy/qnap/Dockerfile .
+docker save queuetie-studio:0.2.18 | gzip > queuetie-studio-qnap-amd64.tar.gz
 ```

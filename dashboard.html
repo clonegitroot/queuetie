@@ -116,8 +116,19 @@ article, .empty { margin-bottom: 7px; }
 #workers > li > details[open] { grid-column: 1 / -1; }
 #pair-link, #team-link { display: block; width: 100%; margin-top: 8px; }
 #pair-status, #nearby-status, #workstation-error, #team-status, #asset-status { font-size: .9rem; }
-#workstation-connect input { width: min(305px, 100%); }
-#workstation-connect label { width: 100%; }
+#workstation-connect input:not([type=radio]), #workstation-connect > label { width: 100%; }
+#workstation-connect fieldset { display: grid; gap: 7px; width: 100%; min-width: 0; padding: 0; border: 0; margin: 0; }
+#workstation-connect legend { font-weight: 650; margin-bottom: 5px; }
+.workstation-mode { display: flex; align-items: start; gap: 7px; border: 1px solid var(--line); padding: 7px; border-radius: 8px; }
+.workstation-mode input { min-height: auto; margin: 5px 0 0; accent-color: var(--accent); }
+.workstation-mode small { display: block; }
+.queue-switcher { display: grid; gap: 2px; min-width: 0; }
+.queue-switcher select { max-width: min(230px, 42vw); }
+#queue-switch-status { padding: 6px 0; }
+#queue-switch-status:empty { display: none; }
+#saved-queues { display: grid; gap: 5px; margin: 5px 0 0; padding: 0; list-style: none; }
+#saved-queues li { display: flex; justify-content: space-between; gap: 6px; align-items: center; overflow-wrap: anywhere; }
+#saved-queues small { display: block; }
 #nearby-approve label { min-width: 0; }
 #nearby-approve input { max-width: 110px; }
 #network-settings-form { display: block; }
@@ -251,7 +262,9 @@ dialog img { max-width: 100%; max-height: 76vh; display: block; margin: 10px aut
 </style>
 <header><div class="brand"><span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i></span>queuetie</div>
 <nav class="tabs" aria-label="Dashboard sections"><button data-panel="queue">Queue</button><button data-panel="workers">Workers</button><button data-panel="settings">Settings</button></nav>
+<label class="queue-switcher" id="queue-switcher" hidden><small>Queue connection</small><select id="queue-select"></select></label>
 <span id="connection" class="connection" role="status">Connecting…</span></header>
+<p id="queue-switch-status" role="status"></p>
 <dialog id="updates"><div class="line"><strong>queuetie updates</strong>
 <form method="dialog"><button>Close</button></form></div>
 <div class="actions"><button type="button" id="update-drain" hidden>Drain queue for update</button></div>
@@ -290,7 +303,7 @@ dialog img { max-width: 100%; max-height: 76vh; display: block; margin: 10px aut
     <div class="worker-sidebar">
       <section class="connection-card" id="pairing-card" aria-labelledby="pair-title" hidden>
         <h2 id="pair-title">Add a computer</h2>
-        <p>On the other computer, open queuetie and go to <strong>Workers → This computer → Join another queue</strong>. Paste the pairing link and choose <strong>Render for another queue</strong>.</p>
+        <p>On the other computer, open queuetie and go to <strong>Workers → This computer → Add a render queue</strong>. Paste the pairing link and choose <strong>Lend this computer only</strong>.</p>
         <div class="actions"><button class="primary" type="button" id="pair-worker">Pair worker</button></div>
         <p id="pair-status" role="status" hidden></p>
         <input id="pair-link" aria-label="Worker pairing link" readonly hidden>
@@ -317,14 +330,26 @@ dialog img { max-width: 100%; max-height: 76vh; display: block; margin: 10px aut
       <section class="connection-card" id="workstation-settings" aria-labelledby="workstation-title" hidden>
         <h2 id="workstation-title">This computer</h2>
         <p id="workstation-state" role="status"></p>
-        <div class="actions"><button type="button" id="workstation-pause">Pause local rendering</button>
-          <button type="button" id="workstation-leave" hidden>Leave the other queue</button></div>
+        <div class="actions"><button type="button" id="workstation-pause">Pause local rendering</button></div>
+        <details id="workstation-saved" hidden>
+          <summary>Manage saved queues</summary>
+          <ul id="saved-queues"></ul>
+        </details>
         <details id="workstation-join">
-          <summary>Join another queue</summary>
+          <summary>Add a render queue</summary>
           <form id="workstation-connect">
-            <label>Invite or pairing link <input name="link" type="password" required autocomplete="off" maxlength="2048"></label>
-            <button type="submit" value="join-team">Join team queue</button>
-            <button type="submit" value="join">Render for another queue</button>
+            <fieldset>
+              <legend>How do you want to connect?</legend>
+              <label class="workstation-mode"><input type="radio" name="mode" value="join-team" checked>
+                <span><strong>Work in a team queue</strong><small>Send new jobs and view that team’s queue here. This computer also helps render for the team.</small></span></label>
+              <label class="workstation-mode"><input type="radio" name="mode" value="join">
+                <span><strong>Lend this computer only</strong><small>Render for the other queue until you switch back. Your dashboard and new submissions stay local.</small></span></label>
+            </fieldset>
+            <label id="workstation-link-label">Team invite link
+              <input name="link" type="password" required autocomplete="off" maxlength="2048">
+            </label>
+            <label>Queue name <small>(optional)</small><input name="name" maxlength="80" placeholder="e.g. Home or Agency" autocomplete="off"></label>
+            <button type="submit" class="primary">Save and connect</button>
           </form>
         </details>
         <p id="workstation-error" class="error" role="status"></p>
@@ -533,7 +558,7 @@ dialog img { max-width: 100%; max-height: 76vh; display: block; margin: 10px aut
       <section data-setup-step="pair" hidden>
         <p>Install the full queuetie app and the same Blender version on each render computer.</p>
         <div class="setup-box">
-          <p>On that computer, start queuetie and open <strong>Workers → This computer → Join another queue</strong>. Paste the pairing link and choose <strong>Render for another queue</strong>.</p>
+          <p>On that computer, start queuetie and open <strong>Workers → This computer → Add a render queue</strong>. Paste the pairing link and choose <strong>Lend this computer only</strong>.</p>
           <div class="actions">
             <button type="button" id="setup-secure">Set up secure pairing</button>
             <button type="button" id="setup-pair">Copy secure pairing link</button>
@@ -832,49 +857,121 @@ const workstationSettings = document.querySelector('#workstation-settings');
 const workstationJoin = document.querySelector('#workstation-join');
 const workstationConnect = document.querySelector('#workstation-connect');
 const workstationPause = document.querySelector('#workstation-pause');
-const workstationLeave = document.querySelector('#workstation-leave');
 const workstationError = document.querySelector('#workstation-error');
+const queueSwitcher = document.querySelector('#queue-switcher');
+const queueSelect = document.querySelector('#queue-select');
+const queueSwitchStatus = document.querySelector('#queue-switch-status');
+const savedQueues = document.querySelector('#saved-queues');
+const workstationLinkLabel = document.querySelector('#workstation-link-label').firstChild;
+let workstationSnapshot = '';
+let activeWorkstationQueue;
+let workstationActionInFlight = false;
+let workstationStateRevision = 0;
 
 function showWorkstation(state) {
-  workstationJoin.hidden = state.helping;
-  workstationLeave.hidden = !state.helping;
+  const local = {id:'', name:'This computer', mode:'local'};
+  const choices = [local, ...(state.connections || [])];
+  const selected = choices.find(queue => queue.id === state.active) || local;
+  const destination = choices.find(queue => queue.id === state.next);
+  const switching = state.next != null && !!destination;
+  if (activeWorkstationQueue !== undefined && activeWorkstationQueue !== selected.id) {
+    jobs = [];
+    previous = '';
+    renderJobs(true);
+  }
+  activeWorkstationQueue = selected.id;
+  const snapshot = JSON.stringify([choices, selected.id, switching]);
+  if (snapshot !== workstationSnapshot) {
+    workstationSnapshot = snapshot;
+    queueSelect.replaceChildren(...choices.map(choice => {
+      const mode = {team:'Team queue', worker:'Lending this computer', local:'Local queue'}[choice.mode];
+      const option = element('option', choice.name + ' · ' + mode);
+      option.value = choice.id;
+      return option;
+    }));
+    queueSelect.value = selected.id;
+    savedQueues.replaceChildren(...choices.slice(1).map(choice => {
+      const row = element('li');
+      const info = element('span', choice.name);
+      info.append(element('small', choice.mode === 'team' ? 'Dashboard, submissions, and rendering' : 'Rendering only'));
+      row.append(info);
+      if (choice.id !== selected.id) {
+        const remove = element('button', 'Forget');
+        remove.type = 'button';
+        remove.disabled = switching;
+        remove.setAttribute('aria-label', 'Forget ' + choice.name);
+        remove.onclick = () => changeWorkstation('forget', '', {id:choice.id});
+        row.append(remove);
+      }
+      return row;
+    }));
+  }
+  queueSwitcher.hidden = choices.length === 1;
+  queueSelect.disabled = switching || workstationActionInFlight;
+  document.querySelector('#workstation-saved').hidden = choices.length === 1;
+  queueSwitchStatus.textContent = switching
+    ? 'Switching to ' + destination.name + ' after the current render task finishes.' : (state.error || '');
   const rendering = state.helping ? 'workstation rendering' : 'local rendering';
   workstationPause.textContent = (state.paused ? 'Resume ' : 'Pause ') + rendering;
   workstationPause.dataset.action = state.paused ? 'resume' : 'pause';
+  workstationPause.disabled = switching || workstationActionInFlight;
+  workstationConnect.querySelector('[type=submit]').disabled = switching || workstationActionInFlight;
   document.querySelector('#workstation-state').textContent = state.paused
     ? 'Rendering paused. Current work can finish.'
-    : state.helping
-    ? (state.shared_queue ? (state.online ? 'Joined team queue' : 'Waiting for team host') : (state.online ? 'Helping another queue' : 'Waiting for the other queue'))
-    : 'Available for this queue';
-  if (state.error) workstationError.textContent = state.error;
+    : !state.helping ? 'Available for this computer’s queue.'
+    : !state.online ? 'Waiting for ' + selected.name + ' to connect.'
+    : state.shared_queue ? 'Working in ' + selected.name + '. New jobs go to this team queue.'
+    : 'Rendering for ' + selected.name + '. New jobs stay on this computer.';
 }
 
-async function changeWorkstation(action, body) {
+async function changeWorkstation(action, body, values = {}, fromHeader = false) {
+  if (workstationActionInFlight) return false;
+  workstationActionInFlight = true;
+  workstationStateRevision++;
   workstationError.textContent = '';
+  queueSwitchStatus.textContent = '';
+  queueSelect.disabled = true;
+  workstationConnect.querySelector('[type=submit]').disabled = true;
+  const params = new URLSearchParams({action, ...values});
   try {
-    const response = await fetch('/workstation?action=' + action, {
+    const response = await fetch('/workstation?' + params, {
       method: 'POST', headers: {'X-Queuetie-Action': 'workstation'}, body
     });
     const state = await response.json();
     if (!response.ok) throw Error(state.error || 'Could not change workstation settings');
+    workstationStateRevision++;
+    workstationActionInFlight = false;
     showWorkstation(state);
     return true;
   } catch (error) {
-    workstationError.textContent = error.message;
+    (fromHeader ? queueSwitchStatus : workstationError).textContent = error.message;
+    queueSelect.value = activeWorkstationQueue ?? '';
+    queueSelect.disabled = false;
+    workstationConnect.querySelector('[type=submit]').disabled = false;
     return false;
+  } finally {
+    workstationActionInFlight = false;
   }
 }
+function updateWorkstationLinkLabel() {
+  workstationLinkLabel.textContent = workstationConnect.elements.mode.value === 'join-team'
+    ? 'Team invite link ' : 'Worker pairing link ';
+}
+workstationConnect.elements.mode.forEach(radio => radio.onchange = updateWorkstationLinkLabel);
 workstationConnect.onsubmit = async event => {
   event.preventDefault();
-  const link = new FormData(workstationConnect).get('link');
-  if (await changeWorkstation(event.submitter.value, link)) {
+  const data = Object.fromEntries(new FormData(workstationConnect));
+  if (await changeWorkstation(data.mode, data.link, {name:data.name.trim()})) {
     workstationConnect.reset();
+    updateWorkstationLinkLabel();
     workstationJoin.open = false;
-    if (event.submitter.value === 'join-team') selectPanel('queue');
+    selectPanel('queue');
   }
 };
 workstationPause.onclick = () => changeWorkstation(workstationPause.dataset.action);
-workstationLeave.onclick = () => changeWorkstation('leave');
+queueSelect.onchange = async () => {
+  if (await changeWorkstation('switch', '', {id:queueSelect.value}, true)) selectPanel('queue');
+};
 
 const teamSettings = document.querySelector('#team-settings');
 const teamStatus = document.querySelector('#team-status');
@@ -891,7 +988,7 @@ document.querySelector('#team-invite').onsubmit = async event => {
     teamLink.hidden = false;
     teamLink.select();
     teamStatus.textContent = (invite.render
-      ? 'In queuetie, paste the invite under Workers → This computer → Join another queue and choose Join team queue.'
+      ? 'In queuetie, paste the invite under Workers → This computer → Add a render queue and choose Work in a team queue.'
       : 'Open the link in a browser to join the team queue.') + ' The link expires in 10 minutes.';
   } catch (error) {
     teamStatus.textContent = error.message;
@@ -2225,7 +2322,9 @@ document.querySelector('#setup-join').onclick = async () => {
     showWorkstation(await request('/workstation'));
     workstationSettings.hidden = false;
     workstationJoin.open = true;
-    (workstationJoin.hidden ? workstationLeave : workstationConnect.elements.link).focus();
+    workstationConnect.elements.mode.value = 'join-team';
+    updateWorkstationLinkLabel();
+    workstationConnect.elements.link.focus();
   } catch (error) {
     document.querySelector('[data-panel="workers"]').focus();
     connection.textContent = error.message;
@@ -2271,8 +2370,9 @@ for (const button of filters) button.onclick = () => { filter = button.dataset.f
 renderJobs(true);
 async function poll() {
   try {
-    if (activePanel === 'workers') {
-      const station = await request('/workstation').catch(() => null);
+    const stationRevision = workstationStateRevision;
+    const station = await request('/workstation').catch(() => null);
+    if (!workstationActionInFlight && stationRevision === workstationStateRevision) {
       workstationSettings.hidden = !station;
       if (station) showWorkstation(station);
     }
