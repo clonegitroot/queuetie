@@ -26,7 +26,7 @@ The **0.2.18 release** includes a manager and worker launcher. See [Render integ
 
 ### QNAP studio preview
 
-Use Container Station to host the queue on an x86-64 QNAP such as the TS-1685. The preview includes a private HTTPS dashboard, persistent queue storage, and a separate folder for delivered renders. Download the [QNAP image](https://github.com/clonegitroot/queuetie/releases/download/v0.2.18/queuetie-studio-qnap-amd64.tar.gz) and [Compose file](https://github.com/clonegitroot/queuetie/releases/download/v0.2.18/compose.yaml), then follow the [QNAP guide](https://github.com/clonegitroot/queuetie/blob/release/0.2.18/deploy/qnap/README.md).
+Use Container Station to host the queue on an x86-64 QNAP such as the TS-1685. The preview includes a private HTTPS dashboard, persistent queue storage, and a separate folder for delivered renders. Download the [QNAP image](https://github.com/clonegitroot/queuetie/releases/download/v0.2.18/queuetie-studio-qnap-amd64-legacy.tar.gz) and [Compose file](https://github.com/clonegitroot/queuetie/releases/download/v0.2.18/compose.yaml), then follow the [QNAP guide](https://github.com/clonegitroot/queuetie/blob/release/0.2.18/deploy/qnap/README.md).
 
 The studio manager can install compatible releases from **Settings → App updates → Check for updates**. Desktop dashboards display release notes and link to the platform installers.
 
