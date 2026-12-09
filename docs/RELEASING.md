@@ -21,3 +21,6 @@ Publish a replacement image for changes to the queue schema, supervisor,
 Blender binary, Caddy, or base OS. The manager-only update archive is for
 releases compatible with the image's existing supervisor and queue schema.
 Build and export the QNAP image using the [Container Station guide](../deploy/qnap/README.md).
+Verify the legacy Docker archive layout and re-import it with Docker 24
+before attaching the QTS download. A successful load on a current Docker
+engine alone does not verify Container Station compatibility.

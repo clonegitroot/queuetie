@@ -1,5 +1,27 @@
 # Progress
 
+## 2026-12-09 — QTS legacy image archive
+
+The TS-1685 rejected the original v0.2.18 export even after decompression and
+checksum verification. Its archive included OCI metadata and blob paths.
+The replacement was exported with Docker 24 as a classic Docker save archive.
+Its image configuration, tag, Linux amd64 architecture, and all 12 layer
+digests match the original. A clean Docker 24 import restored the same image
+ID. The Compose file and queue data require no
+migration. The replacement is intended for Container Station’s **Images →
+Import** screen. Physical QTS import still needs confirmation.
+
+## 2026-12-09 — v0.2.18 published
+
+[Stable v0.2.18](https://github.com/clonegitroot/queuetie/releases/tag/v0.2.18)
+targets commit `c946bb4346bc3940575905c3a8695b726c55f7e9`. All 92 tests
+passed on macOS, the native macOS startup check passed, and Windows and
+Linux installer CI passed. The AMD64 QNAP image was built and re-imported.
+All 12 staged GitHub assets matched the expected checksums. The public
+studio updater installed v0.2.18 from v0.2.17 and migrated an existing
+workstation pairing in a disposable Linux container. The bilingual Vibes
+entry was backed up, refreshed, and verified in both languages.
+
 ## 2026-12-09 — M7 saved queue connections
 
 **Status** M7 remains open. Workstations can name and save multiple

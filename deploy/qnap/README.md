@@ -8,7 +8,7 @@ computers. The setup runs entirely in QTS and your browser.
 ## Install from Container Station
 
 1. In **QTS App Center**, open **Container Station**. Under **Images → Import**,
-   select `queuetie-studio-qnap-amd64.tar.gz` from your computer or NAS. Import
+   select `queuetie-studio-qnap-amd64-legacy.tar.gz` from your computer or NAS. Import
    the image as supplied, then go to **Applications → Create**.
 2. Name the application `queuetie` and paste the contents of
    [compose.yaml](compose.yaml). Replace `QUEUETIE_STUDIO_HOST` with the NAS's
@@ -63,7 +63,18 @@ Blender, Caddy, the container OS or the queue schema require a new image.
 Build from an isolated source tree. The Dockerfile fetches and verifies the
 pinned Linux Blender distribution.
 
+Build the image, then export it from Docker Engine 24 for Container Station.
+If the build uses a newer engine, load its archive into the Docker 24 engine
+first. An export from Docker 29 can include OCI metadata even with its classic
+image store selected.
+
 ```sh
 docker build --platform linux/amd64 -t queuetie-studio:0.2.18 -f deploy/qnap/Dockerfile .
-docker save queuetie-studio:0.2.18 | gzip > queuetie-studio-qnap-amd64.tar.gz
+# Run the export against the Docker Engine 24 daemon.
+docker save queuetie-studio:0.2.18 | gzip > queuetie-studio-qnap-amd64-legacy.tar.gz
 ```
+
+Check that the archive has root-level `manifest.json` and `repositories`,
+with image layers stored in `*/layer.tar`. The QTS download uses this format
+without an OCI index. Extracting the outer gzip from a newer archive leaves
+its image layout intact. See [QNAP’s import format note](https://www.qnap.com/en-ph/how-to/faq/article/docker-oci-image-import-container-station-invalid-file-format).
