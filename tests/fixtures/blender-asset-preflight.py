@@ -7,6 +7,7 @@ import bpy
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 import addon
+from asset_paths import platform_name, remap_blender
 
 
 with tempfile.TemporaryDirectory(prefix="queuetie-blender-preflight-") as directory:
@@ -33,8 +34,17 @@ with tempfile.TemporaryDirectory(prefix="queuetie-blender-preflight-") as direct
     submit = bpy.ops.queuetie.submit.get_rna_type().properties
     assert submit["frames_per_task"].hard_max == 10000
     assert submit["queue_default"].default is True
+    assert submit["ignore_missing_assets"].default is False
     assert list(submit["priority"].enum_items.keys()) == ["-1", "0", "1"]
     assert "confirm_text" in bpy.types.WindowManager.bl_rna.functions["invoke_props_dialog"].parameters
     assert bpy.ops.outliner.show_active.get_rna_type()
+    settings = dict(platform=platform_name(), source_file=bpy.data.filepath, mappings=[])
+    try:
+        remap_blender(settings)
+    except RuntimeError as exc:
+        assert "External assets are unavailable" in str(exc)
+    else:
+        raise AssertionError("Strict shared paths accepted a missing texture")
+    remap_blender(dict(settings, ignore_missing_assets=True))
     addon.unregister()
 print("Queuetie Blender preflight and render controls passed.")

@@ -447,8 +447,7 @@ def process_frames(job, take_frame, blender, device, stopped, shutdown, broker=N
         if frame_complete(folder, frame):
             continue
         remote = bool(broker and compatible_workers(broker, job["blender_version"], output_format, target,
-                                                     shared_assets=bool(assets),
-                                                     verified=requires_verified_assets(assets)))
+                                                     assets=assets))
         attempt, work = issue_frame_grants(folder, [frame], remote)
         started = monotonic()
         if remote:
@@ -605,14 +604,16 @@ def process_tasks(job, blender, device, stopped, shutdown, broker, helpers, loca
                 future.result()
 
 
-def compatible_workers(broker, version, output_format, target="", batched=False, shared_assets=False, verified=False):
-    return matching_workers(broker.snapshot(), version, output_format, target, batched, shared_assets, verified)
+def compatible_workers(broker, version, output_format, target="", batched=False, assets=None):
+    return matching_workers(broker.snapshot(), version, output_format, target, batched, assets)
 
 
-def matching_workers(workers, version, output_format, target, batched, shared_assets=False, verified=False):
+def matching_workers(workers, version, output_format, target, batched, assets):
+    ignore_missing = (assets or {}).get("ignore_missing_assets", False)
     return [worker for worker in workers if worker["online"] and not worker["draining"] and not worker.get("paused")
             and (not target or target in (worker["id"], f"pool:{worker['pool']}"))
-            and supports_execution(worker, version, output_format, batched, shared_assets, verified)]
+            and supports_execution(worker, version, output_format, batched,
+                                   bool(assets), requires_verified_assets(assets), ignore_missing)]
 
 
 class Workstation:
@@ -736,17 +737,25 @@ def render_loop(blender, cycles_device, pairing, version, shutdown, workstation)
                 allow_local = platform_name() in SUPPORTED_PLATFORMS and workstation.available()
                 format_name = "PNG" if candidate["mode"] == "test" else candidate["output_format"]
                 needs_remote = target not in ("", "local") or not allow_local
-                inputs = ROOT / candidate["id"]
+                assets = None
+                if needs_remote and target != "local":
+                    try:
+                        assets = asset_settings(ROOT / candidate["id"])
+                    except (OSError, ValueError):
+                        # The render path reports unreadable settings as a job failure.
+                        pass
                 reason = ""
                 if target == "local" and not allow_local:
                     reason = "Waiting for this workstation to resume local rendering."
                 elif needs_remote and (
                     not matching_workers(available_workers, candidate["blender_version"] or version,
                                          format_name, target, INDEPENDENT_FRAMES and candidate["batch_size"] != 1,
-                                         (inputs / "assets.json").is_file(), (inputs / ".snapshot").is_file())
+                                         assets)
                 ):
-                    if (inputs / ".snapshot").is_file():
+                    if requires_verified_assets(assets):
                         reason = "Waiting for a compatible worker that supports verified assets."
+                    elif (assets or {}).get("ignore_missing_assets"):
+                        reason = "Waiting for an updated Blender worker that can ignore missing linked assets."
                     else:
                         reason = ("Waiting for a compatible worker that supports frame tasks." if candidate["batch_size"] != 1
                                   else "Waiting for a compatible render worker.")
@@ -777,7 +786,7 @@ def render_loop(blender, cycles_device, pairing, version, shutdown, workstation)
             batched = INDEPENDENT_FRAMES and job["batch_size"] != 1
             assets = asset_settings(ROOT / job["id"])
             workers = (compatible_workers(broker, job["blender_version"], output_format,
-                                          target, batched, bool(assets), requires_verified_assets(assets))
+                                          target, batched, assets)
                        if broker and target != "local" else [])
             missing = unrendered_frames(job, job_frames(job))
             outcome, error = "complete", ""
@@ -2162,6 +2171,13 @@ class Handler(BaseHTTPRequestHandler):
             output_format = params.get("output_format", ["PNG"])[0]
             source_file = params.get("source_file", [""])[0]
             source_system = params.get("source_system", [""])[0]
+            ignore_missing = params.get("ignore_missing_assets", ["0"])
+            if ignore_missing not in (["0"], ["1"]):
+                raise ValueError("Invalid missing asset override")
+            ignore_missing = ignore_missing == ["1"]
+            if ignore_missing and (snapshot or not source_file
+                                   or not getattr(renderer, "SUPPORTS_IGNORING_MISSING_ASSETS", False)):
+                raise ValueError("Ignoring missing linked assets requires Blender Shared paths and its source project path")
             bundle_roots = json.loads(params.get("bundle_roots", ["[]"])[0])
             if (not isinstance(bundle_roots, list) or len(bundle_roots) > 4
                     or any(not isinstance(root, str) or source_system not in PLATFORMS
@@ -2242,6 +2258,8 @@ class Handler(BaseHTTPRequestHandler):
                 if source_file:
                     assets = dict(source_file=source_file, platform=source_system,
                                   mappings=configured_mappings(db), bundle_roots=bundle_roots)
+                    if ignore_missing:
+                        assets["ignore_missing_assets"] = True
                     if manifest is not None:
                         assets["snapshot_source"] = assets.pop("source_file")
                         assets["manifest"] = manifest

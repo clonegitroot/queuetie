@@ -241,6 +241,7 @@ def remap_blender(settings):
     origin = settings["source_file"]
     mappings = settings["mappings"]
     missing = []
+    ignore_missing = settings.get("ignore_missing_assets") is True
     source_bundle = [{source: root} for root in settings.get("bundle_roots", [])]
     destination_bundle = bundled_roots(bpy)
 
@@ -259,6 +260,10 @@ def remap_blender(settings):
                            or installed_geometry_nodes_library(original, destination_bundle))
         if not destination or not dependency_available(destination):
             missing.append(original)
+            if library and ignore_missing:
+                # Blender has already loaded a placeholder for a missing library.
+                # Reload only libraries that resolved to an available file.
+                return None
         return destination
 
     libraries = list(bpy.data.libraries)
@@ -281,7 +286,7 @@ def remap_blender(settings):
             library.filepath = replacement
             if library.parent is None:
                 reload_roots.append(library)
-    if missing:
+    if missing and not ignore_missing:
         raise RuntimeError("Shared libraries are unavailable: " + ", ".join(sorted(set(missing))[:8]))
     for library in reload_roots:
         library.reload()
@@ -297,7 +302,11 @@ def remap_blender(settings):
         if replacement and replacement != raw and not block.library:
             block.filepath = replacement
     if missing:
-        raise RuntimeError("External assets are unavailable on this worker: " + ", ".join(sorted(set(missing))[:8]))
+        paths = sorted(set(missing))
+        names = ", ".join(paths[:8])
+        if not ignore_missing:
+            raise RuntimeError("External assets are unavailable on this worker: " + names)
+        print(f"Queuetie: continuing with {len(paths)} unavailable linked assets: {names}", flush=True)
 
 
 def blender_args(settings, folder):

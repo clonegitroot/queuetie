@@ -103,6 +103,11 @@ class QUEUETIE_OT_submit(bpy.types.Operator):
     bl_label = "Send to queuetie"
 
     test_frames: bpy.props.BoolProperty(default=False, options={"SKIP_SAVE"})
+    ignore_missing_assets: bpy.props.BoolProperty(
+        name="Ignore missing linked assets",
+        description="Render with available files. Missing textures or objects can change the result",
+        default=False, options={"SKIP_SAVE"},
+    )
     priority: bpy.props.EnumProperty(name="Queue priority", items=[
         ("-1", "Low", "Let other jobs go first"), ("0", "Normal", "Use standard queue order"),
         ("1", "High", "Run ahead of normal and low priority jobs"),
@@ -131,6 +136,9 @@ class QUEUETIE_OT_submit(bpy.types.Operator):
         row = layout.row()
         row.enabled = not self.queue_default
         row.prop(self, "frames_per_task")
+        entry = context.preferences.addons.get(__package__)
+        if not entry or entry.preferences.asset_mode == "shared":
+            layout.prop(self, "ignore_missing_assets")
         if QUEUETIE_PT_queue.asset_report and QUEUETIE_PT_queue.asset_scene == bpy.data.filepath:
             layout.label(text="Some linked assets need attention. See Output Properties.", icon="INFO")
 
@@ -169,6 +177,9 @@ class QUEUETIE_OT_submit(bpy.types.Operator):
             arguments["batch_size"] = self.frames_per_task
         entry = context.preferences.addons.get(__package__)
         asset_mode = entry.preferences.asset_mode if entry else "shared"
+        if self.ignore_missing_assets and asset_mode != "shared":
+            self.report({"ERROR"}, "Ignoring missing linked assets requires Shared paths")
+            return {"CANCELLED"}
         if asset_mode == "shared":
             dependencies = blender_dependencies(bpy)
         else:
@@ -177,7 +188,9 @@ class QUEUETIE_OT_submit(bpy.types.Operator):
             except ValueError as exc:
                 self.report({"ERROR"}, str(exc))
                 return {"CANCELLED"}
-        if dependencies or asset_mode != "shared":
+        if self.ignore_missing_assets:
+            arguments["ignore_missing_assets"] = "1"
+        if dependencies or asset_mode != "shared" or self.ignore_missing_assets:
             # Older managers still use asset_platforms for scheduling.
             arguments.update(source_file=str(path), asset_platforms=",".join(PLATFORMS),
                              bundle_roots=json.dumps(bundled_roots(bpy)))

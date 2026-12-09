@@ -524,6 +524,23 @@ class FarmTest(unittest.TestCase):
         self.worker_request(f"/frame/{assignment['token']}", self.fixture_png(), identity="supported-version")
         self.until(lambda: self.job(job)["state"] == "Complete")
 
+        from asset_paths import platform_name
+
+        params = dict(name="Optional links", start=1, end=1, source_system=platform_name(),
+                      source_file=str(self.root / "source.blend"), ignore_missing_assets=1)
+        with self.assertRaises(HTTPError) as rejected:
+            self.request("/asset-jobs", "submit", **params)
+        self.assertEqual(rejected.exception.code, 400)
+        self.assertIn("requires Blender Shared paths", json.load(rejected.exception)["error"])
+        rejected.exception.close()
+        job = self.request("/jobs", "submit", **params)["id"]
+        self.assertIsNone(claim("supported-version"))
+        self.until(lambda: "ignore missing" in self.job(job)["error"])
+        assignment = self.until(lambda: claim("updated-worker", ignore_missing_assets=True))
+        self.assertIs(assignment["assets"]["ignore_missing_assets"], True)
+        self.worker_request(f"/frame/{assignment['token']}", self.fixture_png(), identity="updated-worker")
+        self.until(lambda: self.job(job)["state"] == "Complete")
+
     @contextmanager
     def partial_upload(self, upload, payload, folder):
         endpoint = urlsplit(self.worker_url)

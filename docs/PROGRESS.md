@@ -1,5 +1,13 @@
 # Progress
 
+## 2026-12-09 — Optional missing Blender links
+
+The Blender submit dialog offers **Ignore missing linked assets** for Shared paths jobs. The default still checks for unavailable inputs. The manager stores the selection with the submitted asset paths, so promotion and requeue retain it. Workers advertise support through the existing protocol 2 metadata. Older workers remain eligible for jobs that use the default. Managed and verified shared snapshots still require their declared files.
+
+On macOS arm64 with Blender 5.2.3, the extension submitted a disposable scene with an available image, a missing texture and a missing linked Blender library. The strict job failed without publishing frames. With the override, the local manager delivered three half-resolution previews and a paired worker delivered three full-size PNGs in a batch over loopback. Native Windows and Linux Blender tests for this option remain open.
+
+There is no database migration. Update the Blender extension and manager together, and update any workers that should run these jobs. Existing jobs keep their previous behavior. Real NAS and native Linux acceptance for M6 remain open.
+
 ## 2026-12-08 — Queue storage and 0.2.14 testing release
 
 Queue storage exposes independent limits for accepted jobs and temporary files.

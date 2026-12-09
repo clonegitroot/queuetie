@@ -37,6 +37,11 @@ version is known. The scheduler and claim handler apply the same format, batch
 and shared-asset checks. Device reporting describes the worker's render
 configuration.
 
+Blender workers advertise `ignore_missing_assets` when they can honor that
+opt-in Shared paths setting. Workers that omit it remain eligible for ordinary
+jobs. The missing asset override is unavailable for managed and verified
+snapshots.
+
 An adapter can require a newer worker protocol with `MIN_WORKER_PROTOCOL` and
 restrict advertised versions with `REQUIRED_WORKER_VERSION` or
 `WORKER_VERSIONS_BY_PLATFORM`. Jobs still require the selected renderer

@@ -8,6 +8,7 @@ from urllib.error import HTTPError
 from urllib.parse import urlencode, urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
+from asset_paths import platform_name
 from render_modules import preflight, renderer, validate_frame_range
 
 
@@ -28,6 +29,9 @@ def main():
     parser.add_argument("--output", default="", help="Absolute destination, including optional # placeholders")
     parser.add_argument("--format", choices=tuple(renderer.FORMATS), default="PNG")
     parser.add_argument("--test", action="store_true")
+    if getattr(renderer, "SUPPORTS_IGNORING_MISSING_ASSETS", False):
+        parser.add_argument("--ignore-missing-assets", action="store_true",
+                            help="Render with available Blender links. Missing assets may change the result")
     add_arguments = getattr(renderer, "add_submit_arguments", None)
     if add_arguments is not None:
         add_arguments(parser)
@@ -50,6 +54,9 @@ def main():
                           priority=options.priority, **metadata)
             if options.frames_per_task is not None:
                 params["batch_size"] = options.frames_per_task
+            if getattr(options, "ignore_missing_assets", False):
+                params.update(ignore_missing_assets="1", source_file=str(options.project.resolve()),
+                              source_system=platform_name())
             headers = {"Content-Type": "application/octet-stream", "Content-Length": str(project.stat().st_size)}
             token = os.environ.get("QUEUETIE_SUBMIT_TOKEN")
             if token and url.scheme == "https":

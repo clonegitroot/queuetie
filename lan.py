@@ -120,10 +120,12 @@ def parse_worker_metadata(raw, address):
     batching = data.get("batch", False)
     shared = data.get("shared_assets", renderer.SUPPORTS_SHARED_ASSETS if protocol == 1 else None)
     verified = data.get("verified_assets", False)
+    ignore_missing = data.get("ignore_missing_assets", False)
     if (not isinstance(version, str) or len(version) > 30
             or not isinstance(formats, list) or len(formats) > 32
             or any(not isinstance(item, str) or len(item) > 32 for item in formats)
-            or type(batching) is not bool or type(shared) is not bool or type(verified) is not bool):
+            or type(batching) is not bool or type(shared) is not bool or type(verified) is not bool
+            or type(ignore_missing) is not bool):
         raise ValueError("Malformed renderer capabilities")
     if protocol == WORKER_PROTOCOL:
         adapter = data.get("adapter_api")
@@ -144,13 +146,16 @@ def parse_worker_metadata(raw, address):
         "formats": [name for name in FORMATS if name in formats], "batched": batching and INDEPENDENT_FRAMES,
         "platform": platform, "protocol": protocol, "shared_assets": shared,
         "verified_assets": verified and protocol == WORKER_PROTOCOL,
+        "ignore_missing_assets": ignore_missing and protocol == WORKER_PROTOCOL,
     }
 
 
-def supports_execution(worker, version, output_format, batched, shared_assets=False, verified=False):
+def supports_execution(worker, version, output_format, batched, shared_assets=False, verified=False,
+                       ignore_missing=False):
     return (output_format in worker["formats"] and (not batched or worker["batched"])
             and (not shared_assets or worker["shared_assets"])
             and (not verified or worker.get("verified_assets", False))
+            and (not ignore_missing or worker.get("ignore_missing_assets", False))
             and (not version or worker["version"] == version
                  or (not worker["version"] and worker["protocol"] == 1)))
 
@@ -171,6 +176,11 @@ def validate_assignment(task):
     if "assets" in task and (not renderer.SUPPORTS_SHARED_ASSETS or not isinstance(task["assets"], dict)):
         raise ValueError("Unsupported assignment asset mapping")
     assets = task.get("assets", {})
+    if "ignore_missing_assets" in assets and (
+        assets["ignore_missing_assets"] is not True or "manifest" in assets or protocol != WORKER_PROTOCOL
+        or not getattr(renderer, "SUPPORTS_IGNORING_MISSING_ASSETS", False)
+    ):
+        raise ValueError("Unsupported missing asset override")
     if "manifest" in assets:
         source = assets.get("platform")
         if (protocol != WORKER_PROTOCOL or not getattr(renderer, "SUPPORTS_VERIFIED_ASSETS", False)
@@ -277,7 +287,8 @@ class Broker:
                  "batched": identity in self.batch_workers, "platform": self.worker_platforms.get(identity),
                  "protocol": self.worker_contracts.get(identity, (1, renderer.SUPPORTS_SHARED_ASSETS, False))[0],
                  "shared_assets": self.worker_contracts.get(identity, (1, renderer.SUPPORTS_SHARED_ASSETS, False))[1],
-                 "verified_assets": self.worker_contracts.get(identity, (1, True, False))[2]}
+                 "verified_assets": self.worker_contracts.get(identity, (1, True, False, False))[2],
+                 "ignore_missing_assets": self.worker_contracts.get(identity, (1, True, False, False))[3]}
                 for identity, (label, device, version, formats, seen) in self.workers.items()
             ]
 
@@ -384,7 +395,7 @@ class WorkerHandler(BaseHTTPRequestHandler):
                                             metadata["formats"], now)
                 broker.worker_platforms[identity] = metadata["platform"]
                 broker.worker_contracts[identity] = (metadata["protocol"], metadata["shared_assets"],
-                                                     metadata["verified_assets"])
+                                                     metadata["verified_assets"], metadata["ignore_missing_assets"])
                 if metadata["batched"]:
                     broker.batch_workers.add(identity)
                 else:
@@ -404,11 +415,12 @@ class WorkerHandler(BaseHTTPRequestHandler):
                 pool, draining = broker.worker_settings.get(identity, ("", False))
                 if not busy and not draining:
                     for task, required in broker.assignments.values():
+                        assets = task.assets or {}
                         if (task.worker or (task.target and task.target not in (identity, f"pool:{pool}"))
                                 or task.expires <= now
                                 or not supports_execution(metadata, required, task.output_format,
                                                           bool(task.batch), bool(task.assets),
-                                                          "manifest" in (task.assets or {}))):
+                                                          "manifest" in assets, assets.get("ignore_missing_assets", False))):
                             continue
                         if not broker.record_lease(task, identity, "claim"):
                             continue
@@ -693,6 +705,7 @@ def worker_loop(url, secret, blender, device, version="", identity=None, shutdow
         "protocol": WORKER_PROTOCOL, "adapter_api": renderer.API_VERSION,
         "shared_assets": renderer.SUPPORTS_SHARED_ASSETS,
         "verified_assets": getattr(renderer, "SUPPORTS_VERIFIED_ASSETS", False),
+        "ignore_missing_assets": getattr(renderer, "SUPPORTS_IGNORING_MISSING_ASSETS", False),
     })
     def connect(path, data=None, length=None, seconds=None, timeout=15, offset=0):
         headers = {"Authorization": f"Bearer {secret}", "X-Queuetie-Worker": identity,

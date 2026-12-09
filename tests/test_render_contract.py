@@ -56,6 +56,10 @@ class RendererContractTest(unittest.TestCase):
         self.assertTrue(supports_execution(worker, "5.2.3", "OPEN_EXR", True))
         self.assertFalse(supports_execution(worker, "5.2.3", "OPEN_EXR", True, True))
         self.assertFalse(supports_execution(worker, "5.2.4", "OPEN_EXR", True))
+        self.assertFalse(supports_execution(worker, "5.2.3", "PNG", False, ignore_missing=True))
+        updated = parse_worker_metadata(json.dumps({**settings, "shared_assets": True,
+                                                     "ignore_missing_assets": True}), "worker")
+        self.assertTrue(supports_execution(updated, "5.2.3", "PNG", False, True, ignore_missing=True))
         unknown = parse_worker_metadata(json.dumps({**settings, "version": ""}), "worker")
         self.assertFalse(supports_execution(unknown, "5.2.3", "OPEN_EXR", True))
         for key, value in (("protocol", 9), ("platform", "android"), ("adapter_api", 9), ("renderer", "colorbars")):
@@ -70,8 +74,10 @@ class RendererContractTest(unittest.TestCase):
         task = dict(token="a" * 32, scene="scene-id", frame=1, mode="full")
         validate_assignment(task)
         validate_assignment({**task, "protocol": 2, "format": "OPEN_EXR", "frames": [1, 3]})
+        validate_assignment({**task, "protocol": 2, "assets": {"ignore_missing_assets": True}})
         for extra in ({"protocol": 9}, {"frames": [1, 1]}, {"frame": True}, {"token": "/wrong"},
-                      {"frames": [3, 5]}, {"format": []}):
+                      {"frames": [3, 5]}, {"format": []}, {"assets": {"ignore_missing_assets": True}},
+                      {"protocol": 2, "assets": {"ignore_missing_assets": True, "manifest": {}}}):
             with self.subTest(extra=extra), self.assertRaises(ValueError):
                 validate_assignment({**task, **extra})
 
