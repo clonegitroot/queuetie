@@ -10,4 +10,4 @@ license = ["SPDX:GPL-3.0-or-later"]
 
 [permissions]
 network = "Submit scenes to the local queuetie manager"
-files = "Read the saved Blender project and its dependencies for submission"
+files = "Read the saved Blender project and linked files for submission"

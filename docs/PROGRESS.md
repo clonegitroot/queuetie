@@ -6,6 +6,8 @@ The Blender submit dialog offers **Ignore missing linked assets** for Shared pat
 
 On macOS arm64 with Blender 5.2.3, the extension submitted a disposable scene with an available image, a missing texture and a missing linked Blender library. The strict job failed without publishing frames. With the override, the local manager delivered three half-resolution previews and a paired worker delivered three full-size PNGs in a batch over loopback. Native Windows and Linux Blender tests for this option remain open.
 
+All 82 local tests passed with Python 3.12.14. Blender’s package validator caught a file permission description beyond its 64-character limit. The extension manifest now uses a shorter description.
+
 There is no database migration. Update the Blender extension and manager together, and update any workers that should run these jobs. Existing jobs keep their previous behavior. Real NAS and native Linux acceptance for M6 remain open.
 
 ## 2026-12-08 — Queue storage and 0.2.14 testing release
