@@ -1788,6 +1788,11 @@ def studio_update_path():
     return Path(value) if value else None
 
 
+def managed_update_path():
+    value = os.environ.get("QUEUETIE_DESKTOP_UPDATES")
+    return studio_update_path() or (Path(value) if value else None)
+
+
 def stage_studio_update(server, root, version):
     from studio_update import save_json, stage, status
 
@@ -1809,7 +1814,7 @@ def stage_studio_update(server, root, version):
         with database() as db:
             db.execute("BEGIN IMMEDIATE")
             pairing.draining = previous_drain
-        print(f"Studio update failed: {type(exc).__name__}", file=sys.stderr, flush=True)
+        print(f"Manager update failed: {type(exc).__name__}", file=sys.stderr, flush=True)
         message = str(exc) if isinstance(exc, ValueError) else "The update could not be downloaded or staged."
         status(root, "failed", error=message)
     finally:
@@ -1995,14 +2000,14 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/update-version":
             self.respond(200, {"installed": VERSION})
             return
-        if path == "/studio-update" and studio_update_path() and not self.team_client() and not self.server.gateway_key:
+        if path == "/studio-update" and managed_update_path() and not self.team_client() and not self.server.gateway_key:
             from studio_update import read_json
 
-            self.respond(200, read_json(studio_update_path() / "status.json", {"state": "idle"}))
+            self.respond(200, read_json(managed_update_path() / "status.json", {"state": "idle"}))
             return
         if path == "/updates":
             result = check_update()
-            result["studio_update"] = bool(result.get("studio_update") and studio_update_path()
+            result["studio_update"] = bool(result.get("studio_update") and managed_update_path()
                                            and not self.team_client() and not self.server.gateway_key)
             self.respond(200, result)
             return
@@ -2216,10 +2221,10 @@ class Handler(BaseHTTPRequestHandler):
             self.respond(200, {"enabled": enabled == ["1"]})
             return
         if url.path == "/studio-update":
-            root = studio_update_path()
+            root = managed_update_path()
             if (not root or user[1] != "admin" or self.team_client() or self.server.gateway_key
                     or self.headers.get("X-Queuetie-Action") != "studio-update"):
-                self.respond(403, {"error": "Install updates from the studio manager’s admin dashboard."})
+                self.respond(403, {"error": "Install updates from the manager’s own administrator dashboard."})
                 return
             from studio_update import status, VERSION_PATTERN
 
@@ -2235,7 +2240,7 @@ class Handler(BaseHTTPRequestHandler):
                 threading.Thread(target=stage_studio_update, args=(self.server, root, version), daemon=True).start()
             except (OSError, RuntimeError):
                 self.server.studio_update_lock.release()
-                self.respond(500, {"error": "The studio update folder is unavailable."})
+                self.respond(500, {"error": "The manager update folder is unavailable."})
                 return
             self.respond(202, {"state": "downloading", "version": version})
             return

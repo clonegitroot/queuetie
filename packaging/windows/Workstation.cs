@@ -372,6 +372,16 @@ internal sealed class Workstation : Form
         }
     }
 
+    void StopLaunchingTree(Process current)
+    {
+        if (current.HasExited) return;
+        var options = new ProcessStartInfo(Path.Combine(Environment.SystemDirectory, "taskkill.exe"),
+                                           "/F /T /PID " + current.Id) {
+            UseShellExecute = false, CreateNoWindow = true
+        };
+        using (var kill = Process.Start(options)) { kill.WaitForExit(3000); }
+    }
+
     async Task<bool> Stop()
     {
         var current = manager;
@@ -385,8 +395,8 @@ internal sealed class Workstation : Form
             stopped = await Task.Run(delegate {
                 if (current.HasExited) return true;
                 try { Send("/desktop-stop", true); }
-                catch (WebException) { if (cancelStartup && !current.HasExited) current.Kill(); }
-                catch (IOException) { if (cancelStartup && !current.HasExited) current.Kill(); }
+                catch (WebException) { if (cancelStartup) StopLaunchingTree(current); }
+                catch (IOException) { if (cancelStartup) StopLaunchingTree(current); }
                 return current.WaitForExit(6000);
             });
         }

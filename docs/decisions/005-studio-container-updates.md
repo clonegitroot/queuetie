@@ -46,3 +46,14 @@ container use the existing worker TLS identity and pinning mechanism.
 Workstations rejoin with a fresh invite when migrating a saved HTTP team
 connection. Keep the previous image and a complete stopped-queue backup
 for rollback, and preserve the original output mounts.
+
+## Desktop manager updates
+
+Native and portable desktop launchers supervise the Python manager in a
+child process. The existing stable release asset and schema checks are
+shared with Container Station. The desktop supervisor installs the runtime
+under the selected queue, verifies the candidate reports the intended
+version, and rolls back from its SQLite backup if startup fails. An
+installation lock prevents two supervisors from acting on the same queue.
+Native app bundles, system packages, Blender and installed integrations
+remain installed by their platform installers.

@@ -8,12 +8,12 @@
 6. Run the github-to-vibes workflow with that release’s approved README and media. Back up the live WordPress site before changes. Update English and German content in place and verify Vibes visibility. Use public-safe project copy while downloads require GitHub access.
 
 
-## Studio Container Station updates
+## Online manager runtime updates
 
 Generate `queuetie-studio-update.zip` in the isolated release checkout with
 `python3 packaging/package-studio-update.py`. Include it in the checksums and
 publish it as a stable release asset only after verifying the upgrade and
-rollback in a disposable studio container. The updater uses GitHub's release
+rollback using disposable queues and the affected supervisors. The updater uses GitHub's release
 asset SHA-256 digest, so verify that the uploaded asset has a digest before
 announcing the in-app update. Keep patch notes in the GitHub release body.
 

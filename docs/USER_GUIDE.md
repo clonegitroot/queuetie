@@ -198,6 +198,20 @@ manual transfer after checking the project and frame range. The manager
 rejects stale automatic uploads. Already uploaded copies stay in the folder
 until the operator removes them.
 
+## Install manager updates from the dashboard
+
+Starting with the 0.3 desktop launcher, open the manager's own dashboard
+and go to **Settings → App updates → Check for updates → Install**.
+A compatible stable runtime update lets the current job finish first.
+The launcher restarts the manager and restores the previous runtime if the
+candidate fails to start. Queue data stays in the selected queue folder.
+
+A one-time manual installation of the 0.3 launcher enables this feature
+on older desktop installations. The dashboard updates the manager runtime.
+Use the platform installer for changes to native launcher or worker-only
+packages, Blender, and already-installed Blender extensions. Use the
+Container Station image for changes to a studio's supervisor or gateway.
+
 ## Keep the desktop manager running
 
 Close the launcher window to leave the queue running in the macOS menu bar or

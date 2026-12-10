@@ -24,9 +24,9 @@ def copy_runtime(suite, windows=False):
     runtime = suite / "Runtime"
     runtime.mkdir(parents=True)
     for name in ("lan.py", "queuetie.py", "queue_state.py", "queue_storage.py", "updates.py",
-                 "thumbnails.py", "asset_paths.py", "verified_assets.py", "submit.py", "dashboard.html"):
+                 "thumbnails.py", "studio_update.py", "asset_paths.py", "verified_assets.py", "submit.py", "dashboard.html"):
         shutil.copyfile(ROOT / name, runtime / name)
-    for name in ("worker_start.py", "manager_start.py", "runtime_paths.py"):
+    for name in ("worker_start.py", "manager_start.py", "runtime_paths.py", "desktop_update.py"):
         shutil.copyfile(PLATFORM / "portable" / name, runtime / name)
     shutil.copytree(ROOT / "render_modules", runtime / "render_modules", ignore=shutil.ignore_patterns("__pycache__"))
     if windows:

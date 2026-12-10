@@ -298,7 +298,7 @@ final class ManagerDelegate: NSObject, NSApplicationDelegate, ObservableObject {
         guard let blender, let python = bundledPython(in: blender) else {
             throw LaunchIssue.blender
         }
-        guard let program = Bundle.main.url(forResource: "queuetie", withExtension: "py") else { throw LaunchIssue.resources }
+        guard let program = Bundle.main.url(forResource: "desktop_update", withExtension: "py") else { throw LaunchIssue.resources }
         try FileManager.default.createDirectory(at: support, withIntermediateDirectories: true)
         try FileManager.default.createDirectory(at: queue, withIntermediateDirectories: true)
         if !FileManager.default.fileExists(atPath: log.path) {

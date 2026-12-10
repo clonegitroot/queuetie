@@ -234,6 +234,15 @@ VPN acceptance, disconnect after a Managed snapshot has downloaded, inspect
 the worker's local PNGs, and restore the link within the lease. Verify that
 a cancelled or superseded assignment cannot publish the retained frames.
 
+## Verify online updates for desktop managers
+
+Run `python3 tests/test_desktop_update.py -v` against a disposable queue.
+The test installs a deliberately broken candidate and verifies rollback.
+It then installs a compatible fixture, verifies the same completed frame
+bytes and timestamp, stops through the desktop launcher endpoint, and
+restarts into the installed runtime. Run this before publishing a stable
+manager update for the desktop channel.
+
 ## Verify the desktop launcher lifecycle
 
 Build from an isolated checkout and use a disposable queue. Start the manager

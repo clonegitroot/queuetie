@@ -25,6 +25,7 @@ jobs:
       - run: python tests/test_after_effects.py -v
       - run: python tests/test_thumbnails.py -v
       - run: python tests/test_queue_storage.py -v
+      - run: python tests/test_desktop_update.py -v
       - run: python tests/test_farm.py -v
 
   windows-launchers:

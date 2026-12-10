@@ -1,5 +1,36 @@
 # Progress
 
+## 2026-12-11 — Desktop online updater for 0.3.0
+
+A native or portable 0.3 desktop launcher starts a supervised manager
+runtime. It uses the same GitHub checksums and runtime-only update package
+as Container Station. The update drains the active job and validates a
+candidate startup before completing installation. The launcher can
+restore the previous runtime and its SQLite backup after a startup
+failure. The desktop path uses the selected queue's private update
+directory and does not change the studio-rendering policy.
+
+Older desktop installations need the new launcher before online
+installation is available. Native launcher binaries, worker-only
+packages and installed creative app integrations use their existing
+installer paths. No queue schema migration is required.
+
+## 2026-12-11 — Stable 0.2.19 online update
+
+[Stable v0.2.19](https://github.com/clonegitroot/queuetie/releases/tag/v0.2.19)
+targets commit `173f22159fe2310c594879e72aeb2d7b723b30ee`.
+GitHub serves it as latest with the verified manager update ZIP. All
+release artifacts were downloaded from the draft and checked against the
+SHA-256 manifest. The public updater on a stock 0.2.18 AMD64 studio
+container in the disposable Linux VM offered and installed 0.2.19 and
+preserved the queue name. A separate supervisor rehearsal restored 0.2.18
+after a deliberately broken candidate and successfully installed the
+exact 0.2.19 ZIP afterward. No SQLite migration is required.
+
+The updater changes the runtime. Changes to Compose, Caddy, the container
+supervisor and HTTPS team listener configuration require image replacement.
+Physical QTS import and real Wake-on-LAN remain open for the matching image.
+
 ## 2026-12-10 — Home-visit worker controls and deferred delivery
 
 **Status** Local preview packaged for hardware acceptance.
