@@ -5,10 +5,12 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
+import ssl
+import sys
 from urllib.error import HTTPError, URLError
-from urllib.request import HTTPRedirectHandler, Request, build_opener
+from urllib.request import HTTPSHandler, HTTPRedirectHandler, Request, build_opener
 
-VERSION = "0.3.1"
+VERSION = "0.3.2"
 REPOSITORY = "clonegitroot/queuetie"
 RELEASES = f"https://github.com/{REPOSITORY}/releases"
 API = f"repos/{REPOSITORY}/releases/latest"
@@ -23,6 +25,15 @@ ASSETS = {
 class NoRedirect(HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, message, headers, new_url):
         return None
+
+
+def release_opener():
+    # Blender's bundled Python on macOS may not ship a CA file.
+    system_ca = Path("/etc/ssl/cert.pem")
+    if (sys.platform == "darwin" and not ssl.get_default_verify_paths().cafile
+            and system_ca.is_file()):
+        return build_opener(NoRedirect(), HTTPSHandler(context=ssl.create_default_context(cafile=system_ca)))
+    return build_opener(NoRedirect())
 
 
 def version_tuple(tag):
@@ -81,7 +92,7 @@ def github_release():
     if token:
         headers["Authorization"] = f"Bearer {token}"
     request = Request(f"https://api.github.com/{API}", headers=headers)
-    with build_opener(NoRedirect()).open(request, timeout=5) as response:
+    with release_opener().open(request, timeout=5) as response:
         return json.load(response)
 
 

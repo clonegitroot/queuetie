@@ -10,11 +10,11 @@ import stat
 import tempfile
 from urllib.error import HTTPError
 from urllib.parse import urlsplit
-from urllib.request import Request, build_opener
+from urllib.request import Request
 from zipfile import ZipFile
 
 from queue_storage import SCHEMA_VERSION
-from updates import NoRedirect, REPOSITORY, VERSION, github_release, studio_asset, version_tuple
+from updates import REPOSITORY, VERSION, github_release, release_opener, studio_asset, version_tuple
 
 REQUIRED_FILES = frozenset({
     "queuetie.py", "queue_state.py", "queue_storage.py", "lan.py", "updates.py", "studio_update.py",
@@ -59,7 +59,7 @@ def download(asset):
     if token:
         headers["Authorization"] = "Bearer " + token
     address = f"https://api.github.com/repos/{REPOSITORY}/releases/assets/{asset['id']}"
-    opener = build_opener(NoRedirect())
+    opener = release_opener()
     try:
         response = opener.open(Request(address, headers=headers), timeout=12)
     except HTTPError as redirect:
@@ -111,7 +111,7 @@ def stage(root, requested_version):
         raise ValueError("The selected release is no longer available. Check for updates again.")
     asset = studio_asset(release)
     if not asset:
-        raise ValueError("This release has no verified manager update for Container Station.")
+        raise ValueError("This release has no verified manager update.")
     payload = download(asset)
     with tempfile.TemporaryDirectory(prefix=".download-", dir=root) as temporary:
         stage_dir = Path(temporary) / "runtime"

@@ -44,7 +44,7 @@ class StudioUpdateTest(unittest.TestCase):
         payload = b"fixture asset"
         asset = release()["assets"][0] | {"size": len(payload)}
         response = BytesIO(payload)
-        with patch("studio_update.build_opener") as opener:
+        with patch("studio_update.release_opener") as opener:
             opener.return_value.open.return_value = response
             with self.assertRaisesRegex(ValueError, "SHA-256"):
                 studio_update.download(asset)
