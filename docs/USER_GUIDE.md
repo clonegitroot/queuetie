@@ -178,7 +178,8 @@ releases when the rendering process exits. The manager dashboard's
 ## Deferred delivery over a VPN
 
 On the computer that will render, set an existing writable folder under
-**Workers → This computer → Deferred delivery (VPN)**. Leave the field blank
+**Workers → This computer → Deferred delivery (VPN)**. Use **Browse folders**
+to choose it, then **Save folder**. Leave the field blank
 to turn it off. A command-line or portable worker can use the same mode
 with `QUEUETIE_WORKER_SPOOL` set to an absolute local folder. Connect using
 an individual HTTPS pairing link from the matching manager build.

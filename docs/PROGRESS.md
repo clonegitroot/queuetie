@@ -1,6 +1,6 @@
 # Progress
 
-## 2026-12-11 — Desktop online updater for 0.3.0
+## 2026-12-11 — Desktop online updater and deferred-delivery picker
 
 A native or portable 0.3 desktop launcher starts a supervised manager
 runtime. It uses the same GitHub checksums and runtime-only update package
@@ -9,6 +9,8 @@ candidate startup before completing installation. The launcher can
 restore the previous runtime and its SQLite backup after a startup
 failure. The desktop path uses the selected queue's private update
 directory and does not change the studio-rendering policy.
+
+The VPN output-folder setting supports the existing local folder browser.
 
 Older desktop installations need the new launcher before online
 installation is available. Native launcher binaries, worker-only

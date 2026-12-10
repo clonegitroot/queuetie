@@ -350,6 +350,7 @@ dialog img { max-width: 100%; max-height: 76vh; display: block; margin: 10px aut
           <p>Save rendered frames on this workstation before uploading. The queue must use HTTPS and the job must be a Managed snapshot.</p>
           <form id="workstation-spool">
             <label>Local render folder <input id="spool-folder" autocomplete="off" placeholder="Leave blank to turn off"></label>
+            <button type="button" id="browse-spool-folder">Browse folders</button>
             <button type="submit">Save folder</button>
             <small id="spool-status" role="status"></small>
           </form>
@@ -627,7 +628,7 @@ dialog img { max-width: 100%; max-height: 76vh; display: block; margin: 10px aut
   </div>
 </dialog>
 <dialog id="asset-browser" aria-labelledby="asset-browser-title">
-<div class="line"><strong id="asset-browser-title">Choose a shared folder</strong><form method="dialog"><button>Close</button></form></div>
+<div class="line"><strong id="asset-browser-title">Choose a folder</strong><form method="dialog"><button>Close</button></form></div>
 <p id="asset-browser-path" style="overflow-wrap:anywhere"></p>
 <div id="asset-browser-list" style="display:grid;gap:4px;max-height:45vh;overflow:auto;margin:8px 0"></div>
 <div class="actions"><button type="button" class="primary" id="asset-browser-use" disabled>Use this folder</button></div>
@@ -948,6 +949,9 @@ let workstationStateRevision = 0;
 
 const spoolFolder = document.querySelector('#spool-folder');
 const spoolStatus = document.querySelector('#spool-status');
+document.querySelector('#browse-spool-folder').onclick = () => {
+  browseLocalFolder(spoolFolder, spoolStatus, 'Choose a local render folder', 'Folder selected. Save to use it.');
+};
 document.querySelector('#workstation-spool').onsubmit = async event => {
   event.preventDefault();
   spoolStatus.textContent = '';
@@ -1296,7 +1300,8 @@ function folderButton(label, status, perform) {
   return button;
 }
 
-function browseMapping(input, status) {
+function browseLocalFolder(input, status, title = 'Choose a shared folder', message = 'Opened successfully on this computer.') {
+  document.querySelector('#asset-browser-title').textContent = title;
   async function load(path) {
     folderUse.disabled = true;
     folderPath.textContent = 'Opening folders…';
@@ -1312,7 +1317,7 @@ function browseMapping(input, status) {
       folderUse.disabled = !result.path;
       folderUse.onclick = () => {
         input.value = result.path;
-        status.textContent = 'Opened successfully on this computer.';
+        status.textContent = message;
         folderDialog.close();
       };
     } catch (error) {
@@ -1352,7 +1357,7 @@ function appendMapping(mapping = {}) {
       const controls = element('div', '', 'actions');
       const browse = element('button', 'Browse folders');
       browse.type = 'button';
-      browse.onclick = () => browseMapping(input, status);
+      browse.onclick = () => browseLocalFolder(input, status);
       const check = folderButton('Check this folder', status, async () => {
         if (!input.value.trim()) throw Error('Choose a folder first.');
         const query = new URLSearchParams({folder:input.value.trim()});
