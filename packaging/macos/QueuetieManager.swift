@@ -1,4 +1,5 @@
 import AppKit
+import ServiceManagement
 import SwiftUI
 import UniformTypeIdentifiers
 
@@ -7,11 +8,32 @@ struct QueuetieManager: App {
     @NSApplicationDelegateAdaptor(ManagerDelegate.self) private var manager
 
     var body: some Scene {
-        WindowGroup("queuetie") {
+        Window("queuetie", id: "manager") {
             ManagerView(manager: manager)
         }
         .defaultSize(width: 520, height: 245)
         .windowResizability(.contentSize)
+        MenuBarExtra("queuetie", systemImage: "square.stack.3d.up") {
+            ManagerMenu(manager: manager)
+        }
+    }
+}
+
+private struct ManagerMenu: View {
+    @ObservedObject var manager: ManagerDelegate
+    @Environment(\.openWindow) private var openWindow
+
+    var body: some View {
+        Text(manager.status)
+        Button("Show Queuetie") {
+            NSApp.setActivationPolicy(.regular)
+            openWindow(id: "manager")
+            NSApp.activate(ignoringOtherApps: true)
+        }
+        Button("Open Dashboard") { manager.openDashboard() }
+            .disabled(!manager.online)
+        Divider()
+        Button("Quit Queuetie") { NSApp.terminate(nil) }
     }
 }
 
@@ -63,6 +85,9 @@ private struct ManagerView: View {
         }
         .padding(24)
         .frame(width: 520)
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            manager.refreshLoginStatus()
+        }
     }
 
     private var setupControls: some View {
@@ -81,6 +106,12 @@ private struct ManagerView: View {
                     Button("Choose Queue Folder…") { manager.chooseQueue() }
                 }
                 .disabled(manager.ownsProcess || manager.starting)
+            }
+            Toggle("Start at login", isOn: Binding(
+                get: { manager.startsAtLogin }, set: { manager.setStartAtLogin($0) }
+            ))
+            if manager.loginNeedsApproval {
+                Button("Open Login Items Settings") { SMAppService.openSystemSettingsLoginItems() }
             }
             HStack {
                 Button("Show Blender Extension") { manager.showExtension() }
@@ -101,6 +132,8 @@ final class ManagerDelegate: NSObject, NSApplicationDelegate, ObservableObject {
     @Published private(set) var starting = false
     @Published private(set) var ownsProcess = false
     @Published private(set) var error: String?
+    @Published private(set) var startsAtLogin = false
+    @Published private(set) var loginNeedsApproval = false
 
     private var child: Process?
     private var probe: Task<Void, Never>?
@@ -141,6 +174,7 @@ final class ManagerDelegate: NSObject, NSApplicationDelegate, ObservableObject {
             Task { await runStartupCheck() }
             return
         }
+        refreshLoginStatus()
         start()
     }
 
@@ -178,7 +212,27 @@ final class ManagerDelegate: NSObject, NSApplicationDelegate, ObservableObject {
         exit(ready && launched?.terminationStatus == 0 ? 0 : 1)
     }
 
-    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
+        sender.setActivationPolicy(.accessory)
+        return false
+    }
+
+    func refreshLoginStatus() {
+        let status = SMAppService.mainApp.status
+        startsAtLogin = status == .enabled || status == .requiresApproval
+        loginNeedsApproval = status == .requiresApproval
+    }
+
+    func setStartAtLogin(_ enabled: Bool) {
+        do {
+            if enabled { try SMAppService.mainApp.register() }
+            else { try SMAppService.mainApp.unregister() }
+            error = nil
+        } catch {
+            self.error = "Could not change Start at login: \(error.localizedDescription)"
+        }
+        refreshLoginStatus()
+    }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         guard let child, child.isRunning else { return .terminateNow }
@@ -216,7 +270,6 @@ final class ManagerDelegate: NSObject, NSApplicationDelegate, ObservableObject {
             if await detectManager() {
                 online = true
                 starting = false
-                openDashboard()
                 return
             }
             do {
@@ -232,7 +285,6 @@ final class ManagerDelegate: NSObject, NSApplicationDelegate, ObservableObject {
                     guard !Task.isCancelled, child?.isRunning == true else { return }
                     online = true
                     starting = false
-                    openDashboard()
                     return
                 }
                 try? await Task.sleep(for: .milliseconds(300))
@@ -269,14 +321,17 @@ final class ManagerDelegate: NSObject, NSApplicationDelegate, ObservableObject {
         process.standardError = output
         process.terminationHandler = { [weak self] task in
             try? output.close()
-            Task { @MainActor in
-                guard let self, self.child === task else { return }
-                self.child = nil
-                self.ownsProcess = false
-                self.online = false
-                self.starting = false
-                if task.terminationStatus != 0 { self.error = "The manager stopped. Open the log for details." }
-                if self.deferredTermination { NSApp.reply(toApplicationShouldTerminate: true) }
+            // AppKit runs a modal loop while waiting for an application termination reply.
+            RunLoop.main.perform(inModes: [.common, .modalPanel]) { [weak self] in
+                MainActor.assumeIsolated {
+                    guard let self, self.child === task else { return }
+                    self.child = nil
+                    self.ownsProcess = false
+                    self.online = false
+                    self.starting = false
+                    if task.terminationStatus != 0 { self.error = "The manager stopped. Open the log for details." }
+                    if self.deferredTermination { NSApp.reply(toApplicationShouldTerminate: true) }
+                }
             }
         }
         try process.run()

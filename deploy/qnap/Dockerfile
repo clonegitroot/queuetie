@@ -17,8 +17,8 @@ COPY LICENSE /app/LICENSE
 COPY addon/__init__.py addon/blender_manifest.toml /app/addon/
 COPY render_modules/ /app/render_modules/
 COPY deploy/qnap/Caddyfile deploy/qnap/studio.py /opt/studio/
-ENV QUEUETIE_DATA=/queue QUEUETIE_OUTPUT_ROOT=/queue/outputs PYTHONUNBUFFERED=1
-VOLUME ["/queue"]
+ENV QUEUETIE_DATA=/queue QUEUETIE_OUTPUT_ROOT=/queue/outputs QUEUETIE_STUDIO_PROJECT_OUTPUTS=1 QUEUETIE_STUDIO_SECURE_TEAMS=1 PYTHONUNBUFFERED=1
+VOLUME ["/queue", "/trust"]
 STOPSIGNAL SIGTERM
 HEALTHCHECK --interval=30s --timeout=5s --start-period=45s CMD ["python", "-c", "from urllib.request import urlopen; urlopen('http://127.0.0.1:8765/health', timeout=3).close()"]
 ENTRYPOINT ["python", "/opt/studio/studio.py"]

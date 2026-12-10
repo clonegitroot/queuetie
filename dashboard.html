@@ -122,8 +122,10 @@ article, .empty { margin-bottom: 7px; }
 .workstation-mode { display: flex; align-items: start; gap: 7px; border: 1px solid var(--line); padding: 7px; border-radius: 8px; }
 .workstation-mode input { min-height: auto; margin: 5px 0 0; accent-color: var(--accent); }
 .workstation-mode small { display: block; }
-.queue-switcher { display: grid; gap: 2px; min-width: 0; }
-.queue-switcher select { max-width: min(230px, 42vw); }
+.queue-switcher { display: flex; align-items: center; gap: 7px; min-width: 0; }
+.queue-switcher select { max-width: min(210px, 44vw); min-height: 32px; font-size: .86rem; }
+.job-panel-switch { display: flex; gap: 5px; border-bottom: 1px solid var(--line); margin-bottom: 6px; }
+.job-panel-switch button[aria-pressed="true"] { color: var(--accent); background: var(--accent-wash); }
 #queue-switch-status { padding: 6px 0; }
 #queue-switch-status:empty { display: none; }
 #saved-queues { display: grid; gap: 5px; margin: 5px 0 0; padding: 0; list-style: none; }
@@ -262,7 +264,7 @@ dialog img { max-width: 100%; max-height: 76vh; display: block; margin: 10px aut
 </style>
 <header><div class="brand"><span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i></span>queuetie</div>
 <nav class="tabs" aria-label="Dashboard sections"><button data-panel="queue">Queue</button><button data-panel="workers">Workers</button><button data-panel="settings">Settings</button></nav>
-<label class="queue-switcher" id="queue-switcher" hidden><small>Queue connection</small><select id="queue-select"></select></label>
+<label class="queue-switcher" id="queue-switcher" hidden><small>Queue</small><select id="queue-select" aria-label="Queue connection"></select></label>
 <span id="connection" class="connection" role="status">Connecting…</span></header>
 <p id="queue-switch-status" role="status"></p>
 <dialog id="updates"><div class="line"><strong>queuetie updates</strong>
@@ -291,12 +293,17 @@ dialog img { max-width: 100%; max-height: 76vh; display: block; margin: 10px aut
 <p>Set up Blender and send a few frames to this queue.</p>
 <div class="actions"><button type="button" class="primary" id="start-setup">Open setup wizard</button></div>
 </section>
-<p id="queue-order-status" role="status"></p><div id="queue"></div></section>
+<p id="queue-refresh-status" role="status" hidden></p><p id="queue-order-status" role="status"></p><div id="queue"></div></section>
 <section id="panel-workers" aria-labelledby="workers-title" hidden>
   <div class="page-heading"><div><h1 id="workers-title">Rendering computers</h1><p>See which computers can help render this queue.</p></div></div>
   <div class="workers-layout">
     <div class="workers">
       <h2>Computers on this queue</h2>
+      <div class="actions">
+        <button id="restart-manager" type="button" hidden>Restart queuetie</button>
+        <small id="worker-admin-status" role="status"></small>
+      </div>
+      <p id="worker-summary" class="muted"></p>
       <ul class="worker-list" id="workers"></ul>
       <details id="profiles"><summary>Render performance</summary><ul id="profile-list" class="worker-list"></ul></details>
     </div>
@@ -327,10 +334,26 @@ dialog img { max-width: 100%; max-height: 76vh; display: block; margin: 10px aut
           </div>
         </details>
       </section>
+      <section class="connection-card" id="studio-rendering" hidden>
+        <h2>Studio server</h2>
+        <label><input id="studio-render-enabled" type="checkbox"> Allow this studio server to render</label>
+        <p>When disabled, the server manages the queue and delivers files. Jobs wait for an eligible render worker.</p>
+        <p id="studio-render-status" role="status"></p>
+        <p id="studio-render-error" role="alert"></p>
+      </section>
       <section class="connection-card" id="workstation-settings" aria-labelledby="workstation-title" hidden>
         <h2 id="workstation-title">This computer</h2>
         <p id="workstation-state" role="status"></p>
         <div class="actions"><button type="button" id="workstation-pause">Pause local rendering</button></div>
+        <details>
+          <summary>Deferred delivery (VPN)</summary>
+          <p>Save rendered frames on this workstation before uploading. The queue must use HTTPS and the job must be a Managed snapshot.</p>
+          <form id="workstation-spool">
+            <label>Local render folder <input id="spool-folder" autocomplete="off" placeholder="Leave blank to turn off"></label>
+            <button type="submit">Save folder</button>
+            <small id="spool-status" role="status"></small>
+          </form>
+        </details>
         <details id="workstation-saved" hidden>
           <summary>Manage saved queues</summary>
           <ul id="saved-queues"></ul>
@@ -480,8 +503,8 @@ dialog img { max-width: 100%; max-height: 76vh; display: block; margin: 10px aut
             <p>Use the x86-64 queuetie studio image and its Compose file on supported Intel or AMD models, such as the TS-1685. Get both files from whoever supplied your build.</p>
             <ol class="setup-instructions">
               <li>In QTS <strong>App Center</strong>, install and open <strong>Container Station</strong>.</li>
-              <li>In <strong>Images → Import</strong>, select the studio image archive. Then open the supplied Compose file and set the NAS address, administrator password, and private folder for the exported dashboard certificate.</li>
-              <li>In <strong>Applications → Create</strong>, paste the Compose file, validate it, and create the application. Import your NAS’s exported <code>queuetie-studio-ca.crt</code> as a trusted root on your admin computer, then open <code>https://&lt;NAS address&gt;:8780</code> as <strong>admin</strong>.</li>
+              <li>In <strong>Images → Import</strong>, select the studio image archive. Then open the supplied Compose file and set the NAS address and administrator password, and add your existing project share mounts.</li>
+              <li>In <strong>Applications → Create</strong>, paste the Compose file, validate it, and create the application. Download the public CA certificate, verify its fingerprint against the Container Station log, and install it on your admin computer. Then open <code>https://&lt;NAS address&gt;:8780</code> as <strong>admin</strong>.</li>
             </ol>
             <a href="https://www.qnap.com/en-us/how-to/tutorial/article/how-to-use-container-station-3" target="_blank" rel="noopener">QNAP Container Station guide ↗</a>
           </details>
@@ -535,6 +558,12 @@ dialog img { max-width: 100%; max-height: 76vh; display: block; margin: 10px aut
           <label for="setup-name">Queue name</label>
           <input id="setup-name" placeholder="My render queue" maxlength="80" autocomplete="off">
         </form>
+      </section>
+      <section data-setup-step="participation" hidden>
+        <p>Choose whether this server can also render jobs. You can change this later in Workers.</p>
+        <label><input type="radio" name="studio-participation" value="0"> Dedicated queue manager</label>
+        <label><input type="radio" name="studio-participation" value="1"> Queue manager + render worker</label>
+        <p id="setup-participation-error" role="alert"></p>
       </section>
       <section data-setup-step="blender" hidden>
         <p>Install the extension on every computer you submit scenes from.</p>
@@ -822,6 +851,55 @@ document.querySelector('#job-search').oninput = event => {
 selectPanel(location.hash === '#workers' ? 'workers' : 'queue');
 let jobs = [];
 let workerOptions = [];
+let studioRendering = null;
+let studioRenderingSaving = false;
+let studioRenderingRevision = 0;
+const studioRenderingCard = document.querySelector('#studio-rendering');
+const studioRenderingToggle = document.querySelector('#studio-render-enabled');
+const studioChoices = [...document.querySelectorAll('[name="studio-participation"]')];
+
+function studioRenderingLabel(settings) {
+  return !settings.enabled ? 'Manager only' : settings.paused ? 'Local rendering paused' : 'Local rendering enabled';
+}
+function showStudioRendering(settings) {
+  studioRendering = settings;
+  studioRenderingCard.hidden = !settings || role !== 'admin';
+  if (!settings) return;
+  studioRenderingToggle.checked = settings.enabled;
+  studioRenderingToggle.disabled = studioRenderingSaving;
+  document.querySelector('#studio-render-status').textContent = studioRenderingLabel(settings);
+  for (const choice of studioChoices) {
+    choice.checked = (choice.value === '1') === settings.enabled;
+    choice.disabled = studioRenderingSaving;
+  }
+}
+async function setStudioRendering(enabled, message) {
+  if (studioRenderingSaving || !studioRendering) return;
+  studioRenderingSaving = true;
+  if (setup.open && setupStep === 'participation') setupNext.disabled = true;
+  studioRenderingRevision++;
+  showStudioRendering(studioRendering);
+  document.querySelector(message).textContent = '';
+  try {
+    const response = await fetch('/studio-rendering?enabled=' + Number(enabled), {
+      method:'POST', headers:{'X-Queuetie-Action':'studio-rendering'}
+    });
+    const result = await response.json();
+    if (!response.ok) throw Error(result.error);
+    studioRendering = {...studioRendering, enabled:result.enabled};
+    renderJobs(true);
+  } catch (error) {
+    document.querySelector(message).textContent = error.message;
+  } finally {
+    studioRenderingSaving = false;
+    if (setup.open && setupStep === 'participation') setupNext.disabled = false;
+    showStudioRendering(studioRendering);
+  }
+}
+studioRenderingToggle.onchange = () => setStudioRendering(studioRenderingToggle.checked, '#studio-render-error');
+for (const choice of studioChoices) {
+  choice.onchange = () => setStudioRendering(choice.value === '1', '#setup-participation-error');
+}
 let role = "admin";
 let rendererID = null;
 let strictPairing = false;
@@ -868,7 +946,19 @@ let activeWorkstationQueue;
 let workstationActionInFlight = false;
 let workstationStateRevision = 0;
 
+const spoolFolder = document.querySelector('#spool-folder');
+const spoolStatus = document.querySelector('#spool-status');
+document.querySelector('#workstation-spool').onsubmit = async event => {
+  event.preventDefault();
+  spoolStatus.textContent = '';
+  if (await changeWorkstation('spool', spoolFolder.value.trim())) spoolStatus.textContent = 'Saved.';
+};
+
 function showWorkstation(state) {
+  if (document.activeElement !== spoolFolder && spoolFolder.dataset.saved !== (state.spool_folder || '')) {
+    spoolFolder.value = state.spool_folder || '';
+    spoolFolder.dataset.saved = spoolFolder.value;
+  }
   const local = {id:'', name:'This computer', mode:'local'};
   const choices = [local, ...(state.connections || [])];
   const selected = choices.find(queue => queue.id === state.active) || local;
@@ -1265,8 +1355,14 @@ function appendMapping(mapping = {}) {
       browse.onclick = () => browseMapping(input, status);
       const check = folderButton('Check this folder', status, async () => {
         if (!input.value.trim()) throw Error('Choose a folder first.');
-        await request('/asset-folders', null, {folder:input.value.trim()});
-        status.textContent = 'Opened successfully on this computer.';
+        const query = new URLSearchParams({folder:input.value.trim()});
+        const response = await fetch('/asset-folder-access?' + query, {
+          method:'POST', headers:{'X-Queuetie-Action':'asset-folder-access'}
+        });
+        const access = await response.json();
+        if (!response.ok) throw Error(access.error);
+        status.textContent = (access.readable ? 'Read access confirmed' : 'Cannot read this folder')
+          + ' · ' + (access.writable ? 'Write access confirmed' : 'Cannot write to this folder');
       });
       controls.append(browse, check, status);
       group.append(controls);
@@ -1678,6 +1774,7 @@ function addReorderControl(card, heading, job) {
   };
 }
 
+const jobPanels = new Map();
 function jobCard(job) {
   const card = element('article', '', 'job-card');
   card.dataset.job = job.id;
@@ -1704,11 +1801,11 @@ function jobCard(job) {
   const overview = element('div', '', 'job-overview');
   overview.append(heading);
   card.append(overview);
-  if (collapsed) return card;
   const stats = element('div', '', 'job-stats');
   const format = job.mode === 'test' ? 'PNG' : job.output_format === 'OPEN_EXR' ? 'OpenEXR' : (job.output_format || 'PNG');
-  stats.append(element('small', job.frames.length + ' / ' + job.total + ' frames · ' + format), progress);
+  stats.append(element('small', job.frames.length + ' / ' + job.total + ' frames' + (collapsed ? '' : ' · ' + format)), progress);
   overview.append(stats);
+  if (collapsed) return card;
   if (job.error) card.append(element('p', job.error, 'error'));
   if (showPreviews && job.frames.length) {
     const strip = element('div', '', 'frames');
@@ -1741,19 +1838,36 @@ function jobCard(job) {
   const status = element('p', '', 'error');
   status.setAttribute('role', 'status');
   const actions = element('div', '', 'actions');
-  const secondary = element('details', '', 'job-details');
-  secondary.append(element('summary', 'Job details'));
+  const jobDetails = element('details', '', 'job-details');
+  jobDetails.append(element('summary', 'Job details'));
+  const secondary = element('section');
   const advanced = element('div', '', 'actions');
   secondary.append(jobProgress(job), advanced);
-  const settings = element('details', '', 'job-details');
-  settings.append(element('summary', 'Render settings'));
+  const settings = element('section');
   const options = element('div', '', 'actions');
   settings.append(options);
   const toolbar = element('div', '', 'job-toolbar');
   toolbar.append(actions);
-  if ((role !== 'viewer' && activeStates.includes(job.state))
-      || (canManageJobs() && job.state === 'Failed')) toolbar.append(settings);
-  toolbar.append(secondary);
+  let showJobPanel;
+  const canEdit = (role !== 'viewer' && activeStates.includes(job.state))
+      || (canManageJobs() && job.state === 'Failed');
+  if (canEdit) {
+    const switcher = element('div', '', 'job-panel-switch');
+    const overviewButton = element('button', 'Overview');
+    const settingsButton = element('button', 'Render settings');
+    showJobPanel = editing => {
+      secondary.hidden = editing;
+      settings.hidden = !editing;
+      overviewButton.setAttribute('aria-pressed', String(!editing));
+      settingsButton.setAttribute('aria-pressed', String(editing));
+    };
+    overviewButton.onclick = () => { jobPanels.delete(job.id); showJobPanel(false); };
+    settingsButton.onclick = () => { jobPanels.set(job.id, true); showJobPanel(true); };
+    switcher.append(overviewButton, settingsButton);
+    jobDetails.append(switcher, secondary, settings);
+    showJobPanel(jobPanels.has(job.id));
+  } else jobDetails.append(secondary);
+  toolbar.append(jobDetails);
   if (job.frames.length && job.output_folder && canOpenFolder && canManageJobs()) {
     actions.append(actionButton('Open output folder', status, () => request('/open-output','folder',{id:job.id})));
   }
@@ -1799,7 +1913,9 @@ function jobCard(job) {
   if (['Queued', 'Rendering', 'Paused', 'Failed'].includes(job.state)) {
     const assign = element('select');
     assign.setAttribute('aria-label', 'Assign worker');
-    const targets = [['','Auto assign'], ['local','Manager only'],
+    const targets = [['','Auto assign'],
+      ...((studioRendering?.enabled !== false || job.worker_target === 'local')
+        ? [['local', studioRendering?.enabled === false ? 'Studio server · rendering disabled' : 'Manager only']] : []),
       ...[...new Set(workerOptions.map(worker => worker.pool).filter(Boolean))].map(pool => ['pool:' + pool, 'Pool · ' + pool]),
       ...workerOptions.map(worker => [worker.id, worker.name + (!worker.online ? ' · offline'
         : worker.draining ? ' · draining' : worker.paused ? ' · paused' : '')])];
@@ -1867,7 +1983,9 @@ function jobCard(job) {
   if (completedTest && job.state === 'Complete') {
     const promote = element('button', 'Queue full render', 'primary');
     promote.onclick = () => {
-      secondary.open = true;
+      jobDetails.open = true;
+      jobPanels.delete(job.id);
+      showJobPanel?.(false);
       details.open = true;
       inputs[0].focus();
     };
@@ -1972,15 +2090,42 @@ function renderJobs(force = false) {
 }
 async function refreshJobs(force = false) {
   const result = await request('/jobs');
+  document.querySelector('#queue-refresh-status').hidden = true;
   jobs = result.map((job, position) => ({...job, sequence: result.length - position}));
   renderJobs(force);
 }
+const restartManager = document.querySelector('#restart-manager');
+restartManager.onclick = async () => {
+  if (!confirm('Restart this queue manager after the active job finishes?')) return;
+  const message = document.querySelector('#worker-admin-status');
+  restartManager.disabled = true;
+  try {
+    await request('/manager-restart', 'manager-restart');
+    message.textContent = 'Restart requested. The manager will finish the active job first.';
+  } catch (error) {
+    message.textContent = error.message;
+  } finally {
+    restartManager.disabled = false;
+  }
+};
+
 function showWorkers(status) {
   const helpers = status.workers || [];
-  const count = helpers.filter(worker => worker.online).length;
-  const connectionLabel = count ? 'Online · ' + count + ' ' + (count === 1 ? 'worker' : 'workers') : 'Online';
+  restartManager.hidden = !status.can_restart_manager;
+  const rendering = worker => worker.rendering ?? worker.frame != null;
+  const compatible = worker => !worker.version || !status.manager_version || worker.version === status.manager_version;
+  const ready = worker => worker.online && (!worker.packed_only || worker.deferred_available) && !rendering(worker) && !worker.draining && !worker.paused && compatible(worker);
+  const onlineCount = helpers.filter(worker => worker.online).length;
+  const summary = helpers.length ? [
+    helpers.filter(ready).length + ' ready',
+    helpers.filter(worker => worker.online && rendering(worker)).length + ' rendering',
+    (helpers.length - onlineCount) + ' offline'
+  ].join(' · ') : 'No remote workers connected yet.';
+  document.querySelector('#worker-summary').textContent = summary;
+  const connectionLabel = 'Manager online · ' + onlineCount + ' worker' + (onlineCount === 1 ? '' : 's') + ' connected';
   if (connection.textContent !== connectionLabel) connection.textContent = connectionLabel;
   connection.dataset.online = 'true';
+  workersList.hidden = false;
   const current = JSON.stringify(status);
   if (current === previousWorkers) return;
   previousWorkers = current;
@@ -1988,17 +2133,24 @@ function showWorkers(status) {
     .map(details => details.parentElement.dataset.worker));
   const local = element('li');
   local.append(element('span', status.manager_name || 'Queue host', 'worker-name'), element('small', status.manager_version ? 'Queue host · ' + (status.renderer_name || 'Blender') + ' ' + status.manager_version : 'Queue host'));
-  workersList.replaceChildren(local, ...helpers.map(worker => {
+  if (status.studio_rendering) local.append(element('small', studioRenderingLabel(status.studio_rendering)));
+  workersList.replaceChildren(local, ...helpers.slice().sort((a, b) =>
+    Number(b.online) - Number(a.online) || Number(rendering(b)) - Number(rendering(a))
+    || a.name.localeCompare(b.name)).map(worker => {
     const item = element('li');
     item.dataset.worker = worker.id;
     item.append(element('span', worker.name, 'worker-name'));
     const version = worker.version ? (status.renderer_name || 'Blender') + ' ' + worker.version : 'Renderer version unknown';
-    const compatible = !worker.version || !status.manager_version || worker.version === status.manager_version;
-    const state = !worker.online ? 'Offline'
-      : worker.draining ? (worker.frame == null ? 'Drained by administrator' : 'Draining after current task')
+    const state = !worker.online ? (rendering(worker) ? 'Offline · task still assigned' : 'Offline')
+      : worker.draining ? (rendering(worker) ? 'Draining after current task' : 'Drained by administrator')
+      : rendering(worker) ? (worker.task_size > 1 ? 'Rendering a ' + worker.task_size + '-frame task'
+        : worker.frame == null ? 'Rendering' : 'Rendering frame ' + worker.frame)
       : worker.paused ? 'Paused by workstation'
-      : !compatible ? 'Different renderer version' : worker.frame == null ? 'Ready to render' : 'Rendering frame ' + worker.frame;
-    item.append(element('small', [state, worker.device, version, worker.pool].filter(Boolean).join(' · ')));
+      : worker.packed_only && !worker.deferred_available ? 'Deferred delivery requires secure pairing'
+      : !compatible(worker) ? 'Different renderer version'
+      : worker.packed_only ? 'Ready for packed projects' : 'Ready to render';
+    const transfer = worker.task_staged ? worker.task_staged + ' staged · ' + worker.task_uploaded + ' uploaded' : '';
+    item.append(element('small', [state, transfer, worker.device, version, worker.pool].filter(Boolean).join(' · ')));
     const actions = element('div', '', 'actions');
     const status = element('small');
     const save = (pool, draining, name = worker.alias) => request('/worker-settings', 'worker', {id: worker.id, pool, name, drain: draining ? '1' : '0'});
@@ -2019,6 +2171,32 @@ function showWorkers(status) {
       try { await save(worker.pool, !worker.draining); } catch (error) { status.textContent = error.message; }
     };
     actions.append(rename, poolButton, drainButton);
+    const powerActions = element('div', '', 'actions');
+    function power(label, action, value = '', available = true) {
+      const button = element('button', label);
+      button.disabled = !available;
+      button.onclick = async () => {
+        let input = value;
+        if (action === 'configure-wake') {
+          input = prompt('Worker Ethernet MAC address. Leave blank to clear it.', '');
+          if (input === null) return;
+        }
+        try {
+          await request('/worker-command', 'worker-command', {id:worker.id, action, value:input});
+          status.textContent = action === 'wake' ? 'Wake packet sent.'
+            : action === 'restart' ? 'Restart requested after the current task.' : 'Saved.';
+        } catch (error) { status.textContent = error.message; }
+      };
+      return button;
+    }
+    powerActions.append(
+      power('Set Wake-on-LAN address', 'configure-wake'),
+      power('Wake up', 'wake', '', worker.wake_configured && !worker.online),
+      power(worker.restart_pending ? 'Restart pending' : 'Restart worker', 'restart', '',
+        worker.remote_restart && worker.online && !worker.restart_pending),
+      power(worker.keep_awake ? 'Allow idle sleep' : 'Keep awake while rendering', 'keep-awake',
+        worker.keep_awake ? '0' : '1', worker.can_keep_awake || worker.keep_awake)
+    );
     if (strictPairing) {
       const revoke = element('button', 'Revoke pairing', 'danger');
       revoke.onclick = async () => {
@@ -2031,7 +2209,7 @@ function showWorkers(status) {
     if (role === 'admin') {
       const details = element('details');
       details.open = expanded.has(worker.id);
-      details.append(element('summary', 'Worker settings'), actions, status);
+      details.append(element('summary', 'Manage worker'), actions, powerActions, status);
       item.append(details);
     }
     return item;
@@ -2113,6 +2291,7 @@ const setupPanels = {
   choose: ['Setup type', 'Set up queuetie'],
   server: ['Studio manager', 'Connect your studio'],
   name: ['Queue name', 'Name your queue'],
+  participation: ['Rendering participation', 'Choose what the studio server does'],
   blender: ['Blender extension', 'Connect Blender'],
   files: ['Folders', 'Choose where files go'],
   pair: ['Render computers', 'Add render computers'],
@@ -2143,7 +2322,8 @@ setupHost.onchange = () => {
 function setupPath() {
   const localAdmin = setupStatus?.can_invite_team && role === 'admin';
   return ['choose', ...(setupState.mode === 'studio' ? ['server'] : []),
-    ...(localAdmin ? ['name'] : []), 'blender', 'files',
+    ...(localAdmin ? ['name'] : []),
+    ...(setupState.mode === 'studio' && studioRendering && role === 'admin' ? ['participation'] : []), 'blender', 'files',
     ...(['farm', 'studio'].includes(setupState.mode) && role === 'admin' ? ['pair'] : []),
     ...(setupState.mode === 'studio' ? ['team'] : []), 'test'];
 }
@@ -2369,6 +2549,7 @@ function showQueueName(name) {
 for (const button of filters) button.onclick = () => { filter = button.dataset.filter; visibleLimit = 20; remember('filter', filter); renderJobs(true); };
 renderJobs(true);
 async function poll() {
+  let managerResponded = false;
   try {
     const stationRevision = workstationStateRevision;
     const station = await request('/workstation').catch(() => null);
@@ -2376,11 +2557,14 @@ async function poll() {
       workstationSettings.hidden = !station;
       if (station) showWorkstation(station);
     }
+    const studioRevision = studioRenderingRevision;
     const status = await request('/workers');
+    managerResponded = true;
     role = status.role || 'admin';
     rendererID = status.renderer_id || 'blender';
     strictPairing = status.strict_pairing;
     setupStatus = status;
+    if (!studioRenderingSaving && studioRevision === studioRenderingRevision) showStudioRendering(status.studio_rendering);
     showQueueName(status.queue_name);
     document.querySelector('#reopen-setup').hidden = rendererID !== 'blender' || !canManageJobs();
     showNearby(status.nearby_workers);
@@ -2395,7 +2579,13 @@ async function poll() {
     document.querySelector('#rendering-settings').hidden = role !== 'admin';
     workerOptions = (status.workers || []).map(({id, name, online, pool, draining, paused}) => ({id, name, online, pool, draining, paused}));
     showWorkers(status);
-    if (activePanel === 'queue' || (setup.open && setupStep === 'test')) await refreshJobs();
+    if (activePanel === 'queue' || (setup.open && setupStep === 'test')) {
+      await refreshJobs().catch(() => {
+        const message = document.querySelector('#queue-refresh-status');
+        message.textContent = 'Queue could not refresh. Retrying…';
+        message.hidden = false;
+      });
+    }
     updateSetupStatus();
     if (!setupLaunchChecked && activePanel === 'queue') {
       setupLaunchChecked = true;
@@ -2403,6 +2593,9 @@ async function poll() {
           && status.can_invite_team && !setupState.dismissed && !setupState.done) launchSetup();
     }
   } catch (error) {
+    if (managerResponded) return;
+    workersList.hidden = true;
+    document.querySelector('#worker-summary').textContent = 'Worker status unavailable.';
     connection.dataset.online = 'false';
     connection.textContent = error.status === 502 ? 'Team host unavailable' : error.status === 403 ? 'Team access unavailable' : 'Manager disconnected';
   } finally {

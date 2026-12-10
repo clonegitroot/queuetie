@@ -8,7 +8,7 @@ import subprocess
 from urllib.error import HTTPError, URLError
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
-VERSION = "0.2.18"
+VERSION = "0.2.19"
 REPOSITORY = "clonegitroot/queuetie"
 RELEASES = f"https://github.com/{REPOSITORY}/releases"
 API = f"repos/{REPOSITORY}/releases/latest"

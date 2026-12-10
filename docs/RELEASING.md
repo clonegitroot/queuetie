@@ -20,7 +20,9 @@ announcing the in-app update. Keep patch notes in the GitHub release body.
 Publish a replacement image for changes to the queue schema, supervisor,
 Blender binary, Caddy, or base OS. The manager-only update archive is for
 releases compatible with the image's existing supervisor and queue schema.
-Build and export the QNAP image using the [Container Station guide](../deploy/qnap/README.md).
-Verify the legacy Docker archive layout and re-import it with Docker 24
-before attaching the QTS download. A successful load on a current Docker
-engine alone does not verify Container Station compatibility.
+Run the **Build QNAP image candidate** workflow at the release ref, or run
+`packaging/build-qnap-image.sh` from an isolated checkout against a disposable
+Docker Engine 24 daemon. Attach the classic archive, matching Compose file,
+and `SHA256SUMS-QNAP.txt` only after the [QNAP smoke test](TESTING.md#verify-the-qnap-image-and-studio-updater).
+Record the exact archive checksum, QTS model/version and Container Station
+version. A successful load on Docker alone does not establish QTS compatibility.

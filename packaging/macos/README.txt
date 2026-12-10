@@ -1,7 +1,11 @@
 queuetie for Mac
 
 1. Install Blender 4.5 or later.
-2. Open queuetie.app to host the queue. It opens the local dashboard.
+2. Open queuetie.app to host the queue. Choose Open Dashboard when needed.
+   Close the window to keep the queue running in the menu bar. Use the
+   queuetie menu bar icon to show the launcher, open the dashboard or quit.
+   Use Setup and diagnostics > Start at login to opt in to starting the
+   manager when you sign in. The browser opens only when requested.
 3. To use this Mac as a worker, click Start Worker in queuetie.app or open Start Worker.command in the ZIP and paste
    the link from Pair worker in the manager dashboard.
 4. In Blender, open Preferences > Get Extensions > Install from Disk,

@@ -91,3 +91,26 @@ The consolidation audit is milestone M0. M1 onward is the recommended order and 
 - **Manual verification** — Run the producer/artist studio workflow, verify release artifacts independently, and resolve critical beta findings.
 - **Migration, risk, and rollback** — Stage changes and roll out to disposable or opt-in farms first. Keep stable deployments on a compatible version through verified backup/restore. Publication and repository visibility require owner authorization.
 - **Done when** — The release is independently installable and maintainable with supported workflows demonstrated and open-source release approval recorded.
+
+
+## Worker and desktop follow-ups
+
+- **Worker controls** — Implemented in the home-visit preview. Group Wake-on-LAN, restart worker, restart queuetie,
+  and keep-awake controls under each worker. Wake uses a configured sending
+  host on the worker's LAN. Restart drains the current assignment and uses
+  the worker or app supervisor to come back online. Keep awake holds a power
+  assertion only while rendering and releases it on completion, failure,
+  cancellation, or exit. Verify permissions, interrupted jobs, existing
+  workers, and actual sleep and wake on supported machines.
+- **Desktop lifecycle** — Implemented in the desktop preview. Close the macOS window to the menu bar and the
+  Windows window to the notification area. Keep explicit Quit and Show
+  Dashboard actions. Make login startup opt-in and start it without opening
+  the browser. Verify close, quit, reopen, login startup, and active work
+  for both native launchers.
+- **VPN and deferred delivery** — Implemented in the home-visit preview. Require a verified, self-contained packed
+  project before dispatch. Store frames in a worker-selected durable local
+  folder for later upload or transfer. Show rendered and delivered progress
+  independently. Preserve the staged frames across reconnects and restarts.
+  The manager validates the attempt and frame contents before publishing.
+  Test a disconnected run, repeat transfer, and a late attempt after
+  reassignment.

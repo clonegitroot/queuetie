@@ -168,9 +168,13 @@ class QUEUETIE_OT_submit(bpy.types.Operator):
             self.report({"ERROR"}, "Choose PNG or OpenEXR output before submitting")
             return {"CANCELLED"}
         version = ".".join(map(str, bpy.app.version))
+        raw_output = scene.render.filepath
+        output = bpy.path.abspath(raw_output) if raw_output else ""
+        if output and not os.path.isabs(output):
+            output = os.path.join(path.parent, output)
         arguments = dict(
             name=path.stem, start=scene.frame_start, end=scene.frame_end,
-            output=bpy.path.abspath(scene.render.filepath) if scene.render.filepath else "",
+            output=output,
             mode="test" if self.test_frames else "full",
             renderer="blender", renderer_version=version, blender_version=version, step=scene.frame_step,
             output_format=output_format, source_system=platform_name(),

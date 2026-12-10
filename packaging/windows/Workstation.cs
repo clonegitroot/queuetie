@@ -7,6 +7,7 @@ using System.Net;
 using System.Text;
 using System.Threading.Tasks;
 using System.Windows.Forms;
+using Microsoft.Win32;
 
 internal sealed class Workstation : Form
 {
@@ -23,6 +24,13 @@ internal sealed class Workstation : Form
     readonly Button open, toggle, choose, log, chooseQueue;
     readonly Timer timer = new Timer { Interval = 1200 };
     readonly object logLock = new object();
+    const string StartupKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
+    const string StartupName = "queuetie";
+    readonly NotifyIcon tray;
+    readonly ContextMenuStrip trayMenu;
+    readonly ToolStripMenuItem trayDashboard, trayStartup;
+    string StartupCommand { get { return "\"" + Application.ExecutablePath + "\" --background"; } }
+    readonly bool background;
     Process manager;
     string blender;
     bool online, busy, refreshing, closeAfterStop, ownedReady;
@@ -50,7 +58,7 @@ internal sealed class Workstation : Form
     {
         Application.EnableVisualStyles();
         Application.SetCompatibleTextRenderingDefault(false);
-        using (var app = new Workstation())
+        using (var app = new Workstation(args.Length == 1 && args[0] == "--background"))
         {
             if (args.Length == 2 && args[0] == "--preview")
             {
@@ -73,7 +81,11 @@ internal sealed class Workstation : Form
                         while (!app.online && app.manager != null && timer.Elapsed < TimeSpan.FromSeconds(60))
                             await Task.Delay(250);
                         if (app.manager != null && app.online && app.ownedReady) {
-                            if (await app.Stop()) result = 0;
+                            app.Close();
+                            var keptRunning = !app.Visible && !app.manager.HasExited && app.tray.Visible;
+                            app.ShowLauncher();
+                            var reopened = app.Visible;
+                            if (await app.Stop() && keptRunning && reopened) result = 0;
                         } else if (app.manager != null) {
                             await app.Stop();
                         }
@@ -91,8 +103,9 @@ internal sealed class Workstation : Form
         }
     }
 
-    Workstation()
+    Workstation(bool startInBackground)
     {
+        background = startInBackground;
         Text = "queuetie";
         Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
         Font = new Font("Segoe UI", 10);
@@ -164,13 +177,76 @@ internal sealed class Workstation : Form
         root.Controls.Add(new Label { Text = "Manage jobs, workers, and shared folders from the dashboard.", ForeColor = Muted, Dock = DockStyle.Fill });
         blender = FindBlender();
         timer.Tick += async delegate { await RefreshStatus(); };
-        Shown += async delegate { timer.Start(); await RefreshStatus(); };
-        FormClosing += async delegate(object sender, FormClosingEventArgs e) {
-            if (closeAfterStop || manager == null) return;
+        trayMenu = new ContextMenuStrip();
+        trayMenu.Items.Add("Show Queuetie", null, delegate { ShowLauncher(); });
+        trayDashboard = (ToolStripMenuItem)trayMenu.Items.Add("Open Dashboard", null, delegate { OpenTarget(dashboard); });
+        trayStartup = (ToolStripMenuItem)trayMenu.Items.Add("Start at login", null, delegate { ChangeStartup(); });
+        trayMenu.Items.Add(new ToolStripSeparator());
+        trayMenu.Items.Add("Quit Queuetie", null, async delegate {
+            if (busy) return;
+            if (await Stop()) { closeAfterStop = true; Close(); }
+            else ShowLauncher();
+        });
+        trayMenu.Opening += delegate { RefreshStartup(); };
+        tray = new NotifyIcon { Icon = Icon ?? SystemIcons.Application, Text = "queuetie", ContextMenuStrip = trayMenu };
+        tray.DoubleClick += delegate { ShowLauncher(); };
+        if (background) { ShowInTaskbar = false; Opacity = 0; }
+        Shown += async delegate {
+            tray.Visible = true;
+            if (background) Hide();
+            timer.Start();
+            await RefreshStatus();
+            if (background && !IsDisposed && !closeAfterStop && !online && manager == null) Start(false);
+        };
+        FormClosing += delegate(object sender, FormClosingEventArgs e) {
+            if (closeAfterStop || e.CloseReason != CloseReason.UserClosing) return;
             e.Cancel = true;
-            if (!busy && await Stop()) { closeAfterStop = true; Close(); }
+            Hide();
         };
         UpdateControls();
+    }
+
+    void ShowLauncher()
+    {
+        ShowInTaskbar = true;
+        Opacity = 1;
+        Show();
+        if (WindowState == FormWindowState.Minimized) WindowState = FormWindowState.Normal;
+        Activate();
+    }
+
+    void RefreshStartup()
+    {
+        try {
+            using (var key = Registry.CurrentUser.OpenSubKey(StartupKey)) {
+                trayStartup.Checked = key != null && String.Equals(key.GetValue(StartupName) as string, StartupCommand,
+                                                                    StringComparison.OrdinalIgnoreCase);
+            }
+            trayStartup.Enabled = true;
+        }
+        catch (Exception ex) { issue = ex.Message; trayStartup.Enabled = false; UpdateControls(); }
+    }
+
+    void ChangeStartup()
+    {
+        try {
+            using (var key = Registry.CurrentUser.CreateSubKey(StartupKey)) {
+                if (trayStartup.Checked) key.DeleteValue(StartupName, false);
+                else key.SetValue(StartupName, StartupCommand);
+            }
+            RefreshStartup();
+        }
+        catch (Exception ex) { issue = ex.Message; ShowLauncher(); UpdateControls(); }
+    }
+
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing) {
+            if (tray != null) { tray.Visible = false; tray.Dispose(); }
+            if (trayMenu != null) trayMenu.Dispose();
+            timer.Dispose();
+        }
+        base.Dispose(disposing);
     }
 
     static FlowLayoutPanel Row()
@@ -217,9 +293,15 @@ internal sealed class Workstation : Form
         UpdateControls();
     }
 
-    void Start()
+    void Start(bool allowPicker = true)
     {
-        if (blender == null) { PickBlender(); if (blender == null) return; }
+        if (blender == null) {
+            if (allowPicker) PickBlender();
+            if (blender == null) {
+                if (!allowPicker) { issue = "Open Queuetie to choose Blender."; UpdateControls(); }
+                return;
+            }
+        }
         try
         {
             Directory.CreateDirectory(support);
@@ -339,6 +421,7 @@ internal sealed class Workstation : Form
         status.ForeColor = online && issue == null ? Accent : Muted;
         blenderPath.Text = blender ?? "Choose blender.exe to get started.";
         open.Enabled = online;
+        trayDashboard.Enabled = online;
         toggle.Text = manager == null ? "Start queuetie" : ownedReady ? "Stop queuetie" : "Cancel startup";
         toggle.Enabled = !busy && (manager != null || !online);
         choose.Enabled = manager == null;

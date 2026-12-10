@@ -4,11 +4,13 @@ import json
 import os
 from pathlib import Path
 import re
-import shutil
 import signal
 import sqlite3
 import subprocess
 import sys
+import tempfile
+import hashlib
+import ssl
 import time
 from urllib.request import Request, urlopen
 
@@ -105,6 +107,30 @@ def apply_pending(root, queue, current):
 
 
 
+def check_storage(path):
+    with tempfile.NamedTemporaryFile(dir=path, prefix=".queuetie-startup-") as probe:
+        probe.write(b"queuetie")
+        probe.flush()
+
+
+def publish_certificate(pem, trust):
+    target = trust / "queuetie-studio-ca.crt"
+    try:
+        if target.read_text(encoding="ascii") == pem:
+            return
+    except FileNotFoundError:
+        pass
+    with tempfile.NamedTemporaryFile(mode="w", dir=trust, delete=False, encoding="ascii") as staged:
+        path = Path(staged.name)
+        try:
+            staged.write(pem)
+            staged.close()
+            path.chmod(0o644)
+            path.replace(target)
+        finally:
+            path.unlink(missing_ok=True)
+
+
 def main():
     host = os.environ.get("QUEUETIE_STUDIO_HOST", "")
     if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9.-]{0,252}", host):
@@ -114,8 +140,14 @@ def main():
         raise SystemExit("Set QUEUETIE_STUDIO_PASSWORD to a unique password of 16 to 72 bytes.")
     queue = Path(os.environ["QUEUETIE_DATA"])
     storage = queue / ".studio"
-    storage.mkdir(mode=0o700, parents=True, exist_ok=True)
-    with (storage / "launcher.lock").open("a+b") as lock:
+    try:
+        check_storage(queue)
+        storage.mkdir(mode=0o700, exist_ok=True)
+        check_storage(storage)
+        lock_file = (storage / "launcher.lock").open("a+b")
+    except OSError as exc:
+        raise SystemExit(f"Queue storage is unavailable. Mount a writable persistent volume at /queue: {exc}") from exc
+    with lock_file as lock:
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
@@ -149,15 +181,30 @@ def supervise(queue, storage, password):
         manager, current = apply_pending(updates, queue, current)
         certificate = storage / "caddy/pki/authorities/local/root.crt"
         trust = Path("/trust")
+        fingerprint = None
+        export_failed = False
+        next_export = 0
         while proxy.poll() is None:
             if manager.poll() is not None:
                 if not pending.exists():
                     break
                 manager, current = apply_pending(updates, queue, current)
-            if certificate.is_file() and trust.is_dir():
-                target = trust / "queuetie-studio-ca.crt"
-                if not target.is_file() or target.read_bytes() != certificate.read_bytes():
-                    shutil.copyfile(certificate, target)
+            if time.monotonic() >= next_export:
+                next_export = time.monotonic() + 5
+                try:
+                    if certificate.is_file():
+                        pem = certificate.read_text(encoding="ascii")
+                        fingerprint_now = hashlib.sha256(ssl.PEM_cert_to_DER_cert(pem)).hexdigest()
+                        if fingerprint_now != fingerprint:
+                            print("Studio public CA SHA-256 fingerprint: " + fingerprint_now, flush=True)
+                            fingerprint = fingerprint_now
+                        publish_certificate(pem, trust)
+                        export_failed = False
+                except (OSError, ValueError) as exc:
+                    if not export_failed:
+                        print("Could not export the public studio CA. Mount a writable Docker volume at /trust "
+                              f"or repair its configured ownership. The manager remains online. {exc}", flush=True)
+                    export_failed = True
             time.sleep(1)
         return proxy.returncode or manager.returncode or 1
     except KeyboardInterrupt:

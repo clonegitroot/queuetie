@@ -1,5 +1,7 @@
 """Private LAN worker transport and worker command."""
 import argparse
+from contextlib import contextmanager
+import subprocess
 from dataclasses import dataclass, field
 import hashlib
 import hmac
@@ -34,6 +36,7 @@ default_device = renderer.default_device
 executable_version = renderer.executable_version
 render_args, batch_args, valid_frame = renderer.render_args, renderer.batch_args, renderer.valid_frame
 LEASE_SECONDS = 20
+DEFERRED_LEASE_SECONDS = 30 * 60
 UPLOAD_RETRY_SECONDS = 12
 WORKER_PROTOCOL = 2
 VERSION_PATTERN = re.compile(r"[0-9]+(?:\.[0-9]+){1,2}(?:[-+][A-Za-z0-9.-]+)?")
@@ -147,12 +150,16 @@ def parse_worker_metadata(raw, address):
         "platform": platform, "protocol": protocol, "shared_assets": shared,
         "verified_assets": verified and protocol == WORKER_PROTOCOL,
         "ignore_missing_assets": ignore_missing and protocol == WORKER_PROTOCOL,
+        "packed_only": data.get("packed_only") is True and protocol == WORKER_PROTOCOL,
+        "controls": data.get("controls") is True,
+        "can_keep_awake": data.get("can_keep_awake") is True and platform in ("macos", "windows"),
     }
 
 
 def supports_execution(worker, version, output_format, batched, shared_assets=False, verified=False,
-                       ignore_missing=False):
-    return (output_format in worker["formats"] and (not batched or worker["batched"])
+                       ignore_missing=False, managed=False):
+    return ((not worker.get("packed_only", False) or (managed and worker.get("deferred_available", False)))
+            and output_format in worker["formats"] and (not batched or worker["batched"])
             and (not shared_assets or worker["shared_assets"])
             and (not verified or worker.get("verified_assets", False))
             and (not ignore_missing or worker.get("ignore_missing_assets", False))
@@ -229,6 +236,9 @@ class Assignment:
     ready: dict = field(default_factory=dict)
     destinations: dict = field(default_factory=dict)
     version: str = ""
+    deferred: bool = False
+    lease_seconds: int = LEASE_SECONDS
+    staged_frames: int = 0
 
     def receipt(self, frame, seconds=None):
         return dict(format=self.output_format, target=self.destinations.get(str(frame)), remote=True,
@@ -247,6 +257,10 @@ class Broker:
         self.paused_workers = set()
         self.worker_platforms = {}
         self.worker_contracts = {}
+        self.control_workers = {}
+        self.packed_workers = {}
+        self.worker_power = {}
+        self.restart_workers = set()
         self.update_lease = update_lease
 
     def record_lease(self, task, worker, action, frame=None):
@@ -271,16 +285,33 @@ class Broker:
             seen.add(name.casefold())
         return result
 
-    def snapshot(self):
+    def snapshot(self, paired=()):
         with self.lock:
             now = time.monotonic()
-            busy = {task.worker: task.frame for task, _ in self.assignments.values()
+            busy = {task.worker: task for task, _ in self.assignments.values()
                     if task.worker and not task.done and not task.failed and task.expires > now}
+            workers = self.workers.copy()
+            for identity in paired:
+                suffix = hashlib.sha256(identity.encode()).hexdigest()[:6]
+                if identity not in workers:
+                    workers[identity] = (f"Paired worker · {suffix}", "", "", [], None)
             names = self.display_names()
             return [
-                {"id": identity, "name": names[identity], "hostname": label,
+                {"id": identity, "name": names.get(identity, self.worker_aliases.get(identity) or label), "hostname": label,
                  "alias": self.worker_aliases.get(identity, ""), "device": device or "SCENE", "version": version, "formats": formats,
-                 "online": identity in busy or now - seen < 20, "frame": busy.get(identity),
+                 "online": seen is not None and now - seen < LEASE_SECONDS,
+                 "frame": busy[identity].frame if identity in busy else None,
+                 "rendering": identity in busy,
+                 "task_size": len(busy[identity].batch) if identity in busy else 0,
+                 "packed_only": identity in self.packed_workers,
+                 "deferred_available": self.packed_workers.get(identity, False),
+                 "remote_restart": identity in self.control_workers,
+                 "can_keep_awake": self.control_workers.get(identity, False),
+                 "keep_awake": self.worker_power.get(identity, {}).get("keep_awake", False),
+                 "wake_configured": bool(self.worker_power.get(identity, {}).get("mac")),
+                 "restart_pending": identity in self.restart_workers,
+                 "task_staged": busy[identity].staged_frames if identity in busy else 0,
+                 "task_uploaded": len(busy[identity].ready) if identity in busy else 0,
                  "pool": self.worker_settings.get(identity, ("", False))[0],
                  "draining": self.worker_settings.get(identity, ("", False))[1],
                  "paused": identity in self.paused_workers,
@@ -289,7 +320,7 @@ class Broker:
                  "shared_assets": self.worker_contracts.get(identity, (1, renderer.SUPPORTS_SHARED_ASSETS, False))[1],
                  "verified_assets": self.worker_contracts.get(identity, (1, True, False, False))[2],
                  "ignore_missing_assets": self.worker_contracts.get(identity, (1, True, False, False))[3]}
-                for identity, (label, device, version, formats, seen) in self.workers.items()
+                for identity, (label, device, version, formats, seen) in workers.items()
             ]
 
     def render(self, scene, output, frame, mode, active, required_version="", output_format="PNG", target="", assets=None,
@@ -338,12 +369,14 @@ class Broker:
 
 
 class WorkerHandler(BaseHTTPRequestHandler):
-    def reply(self, status, data=None):
+    def reply(self, status, data=None, headers=None):
         body = json.dumps(data).encode() if data is not None else b""
         self.send_response(status)
         self.send_header("Content-Type", "application/json")
         if self.path.startswith("/nearby/"):
             self.send_header("Cache-Control", "no-store")
+        for name, value in (headers or {}).items():
+            self.send_header(name, value)
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         if body:
@@ -405,6 +438,25 @@ class WorkerHandler(BaseHTTPRequestHandler):
                 broker.paused_workers.intersection_update(broker.workers)
                 broker.worker_platforms = {key: value for key, value in broker.worker_platforms.items() if key in broker.workers}
                 broker.worker_contracts = {key: value for key, value in broker.worker_contracts.items() if key in broker.workers}
+                broker.packed_workers = {key: value for key, value in broker.packed_workers.items() if key in broker.workers}
+                broker.control_workers = {key: value for key, value in broker.control_workers.items() if key in broker.workers}
+                controlled = (metadata["controls"] and self.server.authorize
+                              and isinstance(self.connection, ssl.SSLSocket))
+                if metadata["packed_only"]:
+                    broker.packed_workers[identity] = bool(controlled)
+                else:
+                    broker.packed_workers.pop(identity, None)
+                metadata["deferred_available"] = bool(controlled)
+                if controlled:
+                    broker.control_workers[identity] = metadata["can_keep_awake"]
+                    if identity in broker.restart_workers and not any(
+                        task.worker == identity and self.current(task.token) for task, _ in broker.assignments.values()
+                    ):
+                        self.reply(204, headers={"X-Queuetie-Control": "restart"})
+                        broker.restart_workers.discard(identity)
+                        return
+                else:
+                    broker.control_workers.pop(identity, None)
                 if kind == "presence":
                     broker.paused_workers.add(identity)
                     self.reply(204)
@@ -420,10 +472,12 @@ class WorkerHandler(BaseHTTPRequestHandler):
                                 or task.expires <= now
                                 or not supports_execution(metadata, required, task.output_format,
                                                           bool(task.batch), bool(task.assets),
-                                                          "manifest" in assets, assets.get("ignore_missing_assets", False))):
+                                                          "manifest" in assets, assets.get("ignore_missing_assets", False),
+                                                          assets.get("manifest", {}).get("mode") == "managed")):
                             continue
                         if not broker.record_lease(task, identity, "claim"):
                             continue
+                        task.deferred = metadata["packed_only"]
                         task.worker = identity
                         task.worker_name = broker.display_names()[identity]
                         task.worker_device = metadata["device"]
@@ -432,21 +486,38 @@ class WorkerHandler(BaseHTTPRequestHandler):
                                        scene=task.scene.parent.name, format=task.output_format)
                         if metadata["protocol"] == WORKER_PROTOCOL:
                             payload["protocol"] = WORKER_PROTOCOL
+                        if task.deferred:
+                            payload["deferred"] = True
                         if task.batch:
                             payload["frames"] = task.batch
                         if task.assets:
                             payload["assets"] = task.assets
-                        self.reply(200, payload)
+                        headers = {}
+                        if controlled and broker.worker_power.get(identity, {}).get("keep_awake"):
+                            headers["X-Queuetie-Keep-Awake"] = "1"
+                        if headers:
+                            self.reply(200, payload, headers)
+                        else:
+                            self.reply(200, payload)
                         return
                 self.reply(204)
                 return
             task = self.current(token)
+            if task and kind == "defer":
+                if not task.deferred:
+                    self.reply(403)
+                    return
+                task.lease_seconds = DEFERRED_LEASE_SECONDS
+                kind = "heartbeat"
             if task and kind == "heartbeat":
                 if not broker.record_lease(task, identity, "renew"):
                     task.failed = True
                     self.reply(410)
                     return
-                task.expires = now + LEASE_SECONDS
+                task.expires = now + task.lease_seconds
+                count = self.headers.get("X-Queuetie-Staged", "")
+                if task.deferred and len(count) <= 6 and count.isascii() and count.isdecimal():
+                    task.staged_frames = min(int(count), len(task.batch) or 1)
                 label, device, version, formats, _ = broker.workers[identity]
                 broker.workers[identity] = (label, device, version, formats, now)
                 self.reply(204)
@@ -690,30 +761,114 @@ def worker_endpoint(pin):
     return open_https
 
 
+def wake_worker(mac):
+    address = bytes.fromhex(mac)
+    if len(address) != 6 or not any(address) or address[0] & 1:
+        raise ValueError("Enter a unicast Ethernet MAC address.")
+    payload = b"\xff" * 6 + address * 16
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sender:
+        sender.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
+        sender.sendto(payload, ("255.255.255.255", 9))
+
+
+@contextmanager
+def worker_render_process(command, keep_awake):
+    with start_render_process(command) as process:
+        assertion = None
+        release_windows = None
+        try:
+            if keep_awake and sys.platform == "darwin":
+                try:
+                    assertion = subprocess.Popen(["/usr/bin/caffeinate", "-i", "-w", str(process.pid)],
+                                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                except OSError:
+                    print("Could not request the macOS keep-awake assertion.", flush=True)
+            elif keep_awake and sys.platform == "win32":
+                from ctypes import windll
+                set_state = windll.kernel32.SetThreadExecutionState
+                if set_state(0x80000001):
+                    release_windows = set_state
+                else:
+                    print("Could not request the Windows keep-awake assertion.", flush=True)
+            yield process
+        finally:
+            if assertion is not None and assertion.poll() is None:
+                assertion.terminate()
+                assertion.wait()
+            if release_windows is not None:
+                release_windows(0x80000000)
+
+
+class StagedFrames:
+    def __init__(self, root, job):
+        tag = hashlib.sha256(job.encode()).hexdigest()[:12]
+        self.folder = Path(tempfile.mkdtemp(prefix=f"queuetie-{tag}-", dir=root))
+        self.frames = {}
+        self.job = job
+        self.save()
+
+    def save(self):
+        manifest = self.folder / "render.json"
+        temporary = manifest.with_suffix(".tmp")
+        temporary.write_text(json.dumps({"job": self.job, "frames": self.frames}, indent=2), encoding="utf-8")
+        temporary.replace(manifest)
+
+    def store(self, image, frame):
+        name = f"frame_{frame:04d}{image.suffix}"
+        target = self.folder / name
+        temporary = target.with_suffix(".part")
+        with image.open("rb") as source, temporary.open("wb") as file:
+            shutil.copyfileobj(source, file)
+            file.flush()
+            os.fsync(file.fileno())
+        temporary.replace(target)
+        self.frames[name] = "staged"
+        self.save()
+        return target
+
+    def delivered(self, image):
+        self.frames[image.name] = "uploaded"
+        self.save()
+
+
 def worker_loop(url, secret, blender, device, version="", identity=None, shutdown=None, on_contact=None,
-                can_claim=None, certificate_pin="", finish_requested=None):
+                can_claim=None, certificate_pin="", finish_requested=None, spool_folder=None):
+    identity = identity or uuid4().hex
+    shutdown = shutdown or threading.Event()
+    while not shutdown.is_set() and not (finish_requested and finish_requested.is_set()):
+        if not worker_session(url, secret, blender, device, version, identity, shutdown, on_contact,
+                              can_claim, certificate_pin, finish_requested, spool_folder):
+            return
+        print("Restarting the queuetie worker session.", flush=True)
+
+
+def worker_session(url, secret, blender, device, version="", identity=None, shutdown=None, on_contact=None,
+                can_claim=None, certificate_pin="", finish_requested=None, spool_folder=None):
     identity = identity or uuid4().hex
     shutdown = shutdown or threading.Event()
     device = resolve_device(blender, device)
     if shutdown.is_set():
         return
     contact_manager = worker_endpoint(certificate_pin)
-    metadata = json.dumps({
+    metadata = {
         "name": os.environ.get("COMPUTERNAME") or socket.gethostname(),
         "device": device, "version": version, "formats": list(FORMATS), "batch": INDEPENDENT_FRAMES,
         "renderer": renderer.MODULE_ID, "platform": platform_name(),
         "protocol": WORKER_PROTOCOL, "adapter_api": renderer.API_VERSION,
+        "controls": True, "can_keep_awake": platform_name() in ("macos", "windows"),
         "shared_assets": renderer.SUPPORTS_SHARED_ASSETS,
         "verified_assets": getattr(renderer, "SUPPORTS_VERIFIED_ASSETS", False),
         "ignore_missing_assets": getattr(renderer, "SUPPORTS_IGNORING_MISSING_ASSETS", False),
-    })
-    def connect(path, data=None, length=None, seconds=None, timeout=15, offset=0):
+    }
+    def connect(path, data=None, length=None, seconds=None, timeout=15, offset=0, staged_count=None):
         headers = {"Authorization": f"Bearer {secret}", "X-Queuetie-Worker": identity,
-                   "X-Queuetie-Metadata": metadata}
+                   "X-Queuetie-Metadata": json.dumps(metadata)}
         if length is not None:
             headers["Content-Length"] = str(length)
         if seconds is not None:
             headers["X-Queuetie-Seconds"] = str(seconds)
+        if staged_count is not None:
+            headers["X-Queuetie-Staged"] = str(staged_count)
         if offset:
             headers["Range"] = f"bytes={offset}-"
         return contact_manager(Request(url + path, data=data, headers=headers), timeout=timeout)
@@ -724,9 +879,14 @@ def worker_loop(url, secret, blender, device, version="", identity=None, shutdow
         cached = None
         cache = folder / "asset-cache"
         while not shutdown.is_set() and not (finish_requested and finish_requested.is_set()):
-            paused = can_claim is not None and not can_claim()
+            spool = spool_folder() if spool_folder else os.environ.get("QUEUETIE_WORKER_SPOOL", "")
+            metadata["packed_only"] = bool(spool)
+            paused = (can_claim is not None and not can_claim()) or (spool and not Path(spool).is_dir())
             try:
                 with connect("/presence" if paused else "/claim") as response:
+                    if urlsplit(url).scheme == "https" and response.headers.get("X-Queuetie-Control") == "restart":
+                        return True
+                    keep_awake = response.headers.get("X-Queuetie-Keep-Awake") == "1"
                     task = json.load(response) if response.status == 200 else None
                     if task is not None:
                         validate_assignment(task)
@@ -744,18 +904,21 @@ def worker_loop(url, secret, blender, device, version="", identity=None, shutdow
                 shutdown.wait(3 if paused else 1)
                 continue
             token = task["token"]
-            ended, revoked = threading.Event(), threading.Event()
+            ended, revoked, closed = threading.Event(), threading.Event(), threading.Event()
             last_seen = time.monotonic()
+            lease_seconds = LEASE_SECONDS
+            staged = None
+            staged_count = 0
 
             def heartbeat():
                 nonlocal last_seen
                 while not ended.wait(3):
-                    remaining = last_seen + LEASE_SECONDS - time.monotonic()
+                    remaining = last_seen + lease_seconds - time.monotonic()
                     if remaining <= 0:
                         revoked.set()
                         return
                     try:
-                        with connect("/heartbeat/" + token, timeout=min(remaining, 3)):
+                        with connect("/heartbeat/" + token, timeout=min(remaining, 3), staged_count=staged_count):
                             last_seen = time.monotonic()
                             if on_contact:
                                 on_contact()
@@ -763,10 +926,11 @@ def worker_loop(url, secret, blender, device, version="", identity=None, shutdow
                         with exc:
                             rejected = exc.code in (403, 410)
                         if rejected:
+                            closed.set()
                             revoked.set()
                             return
                     except (OSError, HTTPException):
-                        if time.monotonic() - last_seen >= 20:
+                        if time.monotonic() - last_seen >= lease_seconds:
                             revoked.set()
                             return
 
@@ -776,7 +940,7 @@ def worker_loop(url, secret, blender, device, version="", identity=None, shutdow
                 size = image_path.stat().st_size
                 while not revoked.is_set() and not shutdown.is_set():
                     remaining = (15 if retry_until is None else
-                                 min(5, retry_until - time.monotonic(), last_seen + LEASE_SECONDS - time.monotonic()))
+                                 min(5, retry_until - time.monotonic(), last_seen + lease_seconds - time.monotonic()))
                     if remaining <= 0:
                         break
                     with image_path.open("rb") as image_file:
@@ -793,7 +957,7 @@ def worker_loop(url, secret, blender, device, version="", identity=None, shutdow
                         except (OSError, HTTPException):
                             pass
                     if retry_until is None:
-                        retry_until = time.monotonic() + UPLOAD_RETRY_SECONDS
+                        retry_until = time.monotonic() + (lease_seconds if staged else UPLOAD_RETRY_SECONDS)
                     if revoked.wait(.5):
                         break
                 raise LeaseLost("The upload could not finish within the worker's reconnect window.")
@@ -843,6 +1007,34 @@ def worker_loop(url, secret, blender, device, version="", identity=None, shutdow
                     except (URLError, TimeoutError, ConnectionError, HTTPException) as exc:
                         raise LeaseLost("The manager could not send the scene.") from exc
                     cached = task["scene"]
+                if spool:
+                    if not task.get("deferred") or not manifest or manifest["mode"] != "managed":
+                        raise LeaseLost("Deferred delivery requires a managed snapshot and a compatible HTTPS manager.")
+                    try:
+                        with connect("/defer/" + token, timeout=5):
+                            lease_seconds = DEFERRED_LEASE_SECONDS
+                            last_seen = time.monotonic()
+                    except (OSError, HTTPException) as exc:
+                        raise LeaseLost("Could not start the deferred delivery lease.") from exc
+                    staged = StagedFrames(Path(spool), task["scene"])
+                    print(f"Saving frames in {staged.folder}", flush=True)
+
+                def preserve_or_upload(path, image, frame, seconds):
+                    nonlocal staged_count
+                    if staged:
+                        target = staged.store(image, frame)
+                        uploads.append((path, target, seconds))
+                        staged_count += 1
+                    else:
+                        upload(path, image, seconds)
+
+                def upload_staged():
+                    for path, target, seconds in uploads:
+                        upload(path, target, seconds)
+                        staged.delivered(target)
+
+                uploads = []
+                render_stop = closed if staged else revoked
                 if task.get("frames"):
                     frames = task["frames"]
                     print(f"Rendering task {frames[0]}–{frames[-1]} ({len(frames)} frames)", flush=True)
@@ -850,12 +1042,12 @@ def worker_loop(url, secret, blender, device, version="", identity=None, shutdow
                         work = Path(directory)
                         command = batch_args(blender, scene, work, task["frames"], output_format, device,
                                              test=task["mode"] == "test", preview=False, **asset_options)
-                        with start_render_process(command) as process:
+                        with worker_render_process(command, keep_awake) as process:
                             try:
                                 for frame in task["frames"]:
                                     progress = read_progress(work, frame)
                                     while progress is None:
-                                        if revoked.wait(.15) or shutdown.is_set():
+                                        if render_stop.wait(.15) or shutdown.is_set():
                                             raise LeaseLost("The assignment ended before rendering finished.")
                                         progress = read_progress(work, frame)
                                         if progress is None and process.poll() is not None:
@@ -863,26 +1055,28 @@ def worker_loop(url, secret, blender, device, version="", identity=None, shutdow
                                             if progress is None:
                                                 raise ValueError(f"{renderer.DISPLAY_NAME} stopped before frame {frame}")
                                     image_path = work / f"frame_{frame:04d}{extension}"
-                                    upload(f"/frame/{token}/{frame}", image_path, progress.seconds)
+                                    preserve_or_upload(f"/frame/{token}/{frame}", image_path, frame, progress.seconds)
                             except BaseException:
                                 stop_render_process(process)
                                 raise
+                    upload_staged()
                     continue
                 started = time.monotonic()
                 print(f"Rendering frame {task['frame']}", flush=True)
                 command = render_args(blender, scene, folder, task["frame"], task["mode"], device,
                                       output_format=output_format, **asset_options)
-                with start_render_process(command) as process:
+                with worker_render_process(command, keep_awake) as process:
                     try:
                         while process.poll() is None:
-                            if revoked.wait(.25) or shutdown.is_set():
+                            if render_stop.wait(.25) or shutdown.is_set():
                                 raise LeaseLost("The assignment ended before rendering finished.")
                     except BaseException:
                         stop_render_process(process)
                         raise
                     if process.wait():
                         raise ValueError(f"{renderer.DISPLAY_NAME} stopped")
-                upload("/frame/" + token, output, time.monotonic() - started)
+                preserve_or_upload("/frame/" + token, output, task["frame"], time.monotonic() - started)
+                upload_staged()
             except LeaseLost as exc:
                 print(f"Frame {task['frame']}: {exc}", flush=True)
             except (OSError, ValueError) as exc:

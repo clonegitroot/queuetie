@@ -58,6 +58,16 @@ Use **All jobs** for the Kanban board. Completed renders enter **Review** until 
 
 When a job has a configured destination, queuetie publishes one full-resolution file at that destination. The dashboard produces previews on demand from the canonical PNG or OpenEXR. The cache is capped at 32 MiB and 192 images. Preview eviction preserves rendered originals. Earlier versions’ existing files are retained. Jobs without a destination keep frames in the queue folder. Existing jobs and their output files are preserved as they are.
 
+For a headless studio, use **Workers → Studio server** to control local
+rendering. A new server starts as a dedicated queue manager. Disabling
+participation lets an already admitted local frame or batch finish. Remote
+workers can keep rendering and delivering files, and new work waits when
+no eligible worker is available. If you connect through **Work in a team
+queue**, Blender continues submitting to your local queuetie address and
+the workstation forwards submissions to the studio. The
+[QNAP installation guide](../deploy/qnap/README.md) covers image import,
+certificate verification, and mounting existing project shares.
+
 ## Pair workers
 
 Click **Pair worker** in the manager dashboard, paste its link into the worker launcher on any supported OS, and keep the worker window open. On the next launch, press Enter to reconnect. Use the same Blender version across machines. The dashboard lists each helper’s version, device request, and current frame.
@@ -106,7 +116,7 @@ history. Files delivered to an external output folder stay in place.
 
 ## Shared Blender assets
 
-In the dashboard, open **Settings → Rendering & files → Shared asset folders → Add shared folder**. Each mapping describes the same physical folder as seen by Blender on each platform. Mount the share before starting the manager or worker. Use **Browse folders** to choose the folder on this computer and **Check this folder** to confirm queuetie can open it. Enter the equivalent path for each other operating system. Checks on this computer cover its own mount. Workers check their mapped paths when they render.
+In the dashboard, open **Settings → Rendering & files → Shared asset folders → Add shared folder**. Each mapping describes the same physical folder as seen by Blender on each platform. Mount the share before starting the manager or worker. Use **Browse folders** to choose the folder on this computer and **Check this folder** to check read and write access independently. Enter the equivalent path for each other operating system. Checks on this computer cover its own mount. Workers check their mapped paths when they render.
 
 ```json
 [
@@ -149,6 +159,56 @@ Try the preview on a disposable queue or a separate stopped copy of an existing 
 Open **Settings → Rendering & files → Advanced rendering → Temporary render files** to set a retention window and estimate how much space can be cleaned. Cleanup covers inactive jobs’ temporary render directories. It preserves scene snapshots, logs, previews, and published output. Existing files from older releases are kept.
 
 Open **Workers → Render performance** to see completed-frame timings by worker, version, and backend. A job with enough samples shows a suggested batch size. A promoted job can reuse samples from its exact test snapshot. Use the suggestion or keep a manual value.
+
+## Wake, restart, and power settings
+
+Open **Workers → Manage worker**. Configure the offline worker's wired
+Ethernet MAC address and choose **Wake up**. The manager sends a Wake-on-LAN
+broadcast from its local network. The worker must support Wake-on-LAN and
+be configured to wake from the intended sleep state. A routed VPN normally
+does not forward that local broadcast.
+
+Individually paired HTTPS workers can be asked to **Restart worker**. The
+worker finishes its current task and starts a fresh worker session. The
+machine stays signed in. **Keep awake while rendering** uses the macOS or
+Windows sleep assertion during rendering. It applies to the next task and
+releases when the rendering process exits. The manager dashboard's
+**Restart queuetie** finishes its active job before restarting the manager.
+
+## Deferred delivery over a VPN
+
+On the computer that will render, set an existing writable folder under
+**Workers → This computer → Deferred delivery (VPN)**. Leave the field blank
+to turn it off. A command-line or portable worker can use the same mode
+with `QUEUETIE_WORKER_SPOOL` set to an absolute local folder. Connect using
+an individual HTTPS pairing link from the matching manager build.
+
+In Blender, choose **Managed snapshot** under **External assets** and submit
+a **Full Render**. Queuetie packages and verifies the supported dependencies.
+The deferred worker accepts managed snapshots because it needs the packed
+inputs before it can continue without the share or the VPN connection.
+
+The worker saves completed frames and a `render.json` manifest in a unique
+subfolder and then uploads the task's frames. The manager allows up to
+30 minutes without contact once the packed inputs are ready. When the VPN
+comes back during that window, the running worker retries upload. Staged
+frames stay in the local folder, including after a worker or manager restarts.
+If the original assignment expires or is cancelled, use the local copies for
+manual transfer after checking the project and frame range. The manager
+rejects stale automatic uploads. Already uploaded copies stay in the folder
+until the operator removes them.
+
+## Keep the desktop manager running
+
+Close the launcher window to leave the queue running in the macOS menu bar or
+the Windows taskbar notification area. Use the queuetie icon to reopen the
+launcher, open the dashboard, or quit. **Quit Queuetie** stops a manager started
+by this launcher. A manager started separately stays under its own launcher.
+
+**Start at login** is optional. On macOS, look under **Setup and diagnostics**.
+On Windows, right-click the notification icon. Sign-in startup leaves the
+browser closed until you choose **Open Dashboard**. If macOS requests
+approval, use **Open Login Items Settings** to complete setup.
 
 ## Studio recovery and render adapters
 

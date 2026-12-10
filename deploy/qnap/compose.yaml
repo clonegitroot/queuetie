@@ -1,6 +1,6 @@
 services:
   queuetie:
-    image: queuetie-studio:0.2.18
+    image: queuetie-studio:0.2.19
     platform: linux/amd64
     pull_policy: never
     network_mode: host
@@ -11,10 +11,13 @@ services:
     environment:
       QUEUETIE_STUDIO_HOST: "REPLACE_WITH_NAS_IPV4_OR_HOSTNAME"
       QUEUETIE_STUDIO_PASSWORD: "REPLACE_WITH_A_UNIQUE_PASSWORD_AT_LEAST_16_CHARACTERS"
+      # Optional first-start override. Later changes are made in the dashboard.
+      # QUEUETIE_STUDIO_RENDERING: "0"
     volumes:
       - queuetie-queue:/queue
-      # In QTS File Station, create this folder or replace it with a private folder.
-      - /share/Container/queuetie-trust:/trust
-      - /share/Container/queuetie-renders:/queue/outputs
+      - queuetie-trust:/trust
+      # Add one line per existing project share you want the manager to access.
+      # - /share/YOUR_PROJECT_SHARE:/projects
 volumes:
   queuetie-queue:
+  queuetie-trust:

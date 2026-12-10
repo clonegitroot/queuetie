@@ -1,0 +1,30 @@
+name: Build QNAP image candidate
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  qnap-image:
+    runs-on: ubuntu-latest
+    services:
+      docker24:
+        image: docker:24.0.9-dind
+        env:
+          DOCKER_TLS_CERTDIR: ""
+        ports:
+          - 127.0.0.1:23750:2375
+        options: --privileged --health-cmd "docker info" --health-interval 5s --health-retries 12
+    env:
+      DOCKER_HOST: tcp://127.0.0.1:23750
+      DOCKER_API_VERSION: "1.43"
+    steps:
+      - uses: actions/checkout@v4
+      - run: packaging/build-qnap-image.sh "$RUNNER_TEMP/qnap"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: queuetie-qnap-image-candidate
+          path: ${{ runner.temp }}/qnap/
+          if-no-files-found: error
+          compression-level: 0

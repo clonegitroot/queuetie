@@ -182,11 +182,34 @@ check fails.
 
 ## Verify the QNAP image and studio updater
 
-Build the image in an isolated checkout and inspect that it declares
-`linux/amd64`. Import it into a disposable container host and create the
-application with a fresh volume. Verify the dashboard rejects unsigned-in
-requests, accepts the password over validated HTTPS, and reports secure
-worker pairing. Verify delivery through the mapped output folder.
+Run `packaging/build-qnap-image.sh` against Docker Engine 24 from an isolated
+checkout. Keep the candidate archive checksum with the test record. On
+Container Station 3, import the archive using **Images → Import** with
+**Import and create container** unchecked. Validate and start the matching
+Compose configuration with disposable named volumes.
+
+- Confirm the dashboard responds over trusted HTTPS and rejects unsigned-in
+  requests. Download the CA and compare its SHA-256 fingerprint with QTS
+  logs. Confirm unrelated files are unavailable through the public endpoint.
+- Check **Workers → Studio server** and the wizard. Test Auto, an explicit
+  local assignment, and the wait state with the worker offline. Disable
+  rendering during a local task and compare the completed frame's bytes
+  and timestamp after restart.
+- Mount a disposable share without a central renders folder. Check read
+  and write access separately and pair a workstation over HTTPS. Submit a
+  **Full Render**, frames 1–3, 640 × 360, PNG, with a Blender-defined output.
+  Decode each PNG and confirm the worker rendered every frame. Disconnect
+  the worker and confirm another job waits with zero local attempts.
+- Recreate the application and then replace the image against the same
+  stopped volumes. Confirm the CA, rendering preference, outstanding
+  work and published frames are preserved. Rehearse a read-only trust
+  mount and verify the manager remains available with a clear diagnosis.
+
+The scheduler regression runs as part of the farm suite. Reproduce the
+real Blender mapped-delivery check on macOS, Windows, or Linux by setting
+`QUEUETIE_TEST_BLENDER` to the Blender executable and running
+`python3 tests/test_farm.py FarmTest.test_studio_worker_publishes_to_the_mapped_project_share -v`.
+This local check uses two processes and a disposable folder.
 
 Rehearse a compatible fixture update while a real render is running. Hold a
 second job through the restart, verify it completes under the new manager,
@@ -194,6 +217,36 @@ and compare the bytes and timestamp of an earlier delivered frame. Repeat
 with a candidate that fails startup. Confirm the supervisor restores the
 previous manager and the stopped-queue database. Exercise Container Station
 import and worker pairing on QTS before claiming hardware validation.
+
+## Verify worker power controls and deferred delivery
+
+Run `python3 tests/test_farm.py FarmTest.test_secure_worker_restart_and_deferred_upload_reconnect -v`.
+The disposable HTTPS rehearsal configures a fixture MAC, intercepts the
+wake request so no hardware wakes, refuses a shared-path job, interrupts
+upload, and checks that staged PNG bytes reach the original assignment after
+reconnection. It also checks restart after the current task and manager
+restart with the same worker identity and saved wake preference.
+
+On the intended LAN, test the actual worker's supported sleep state and
+the manager's broadcast interface. On macOS and Windows, confirm an active
+render prevents idle sleep and ordinary sleep resumes after the task. For
+VPN acceptance, disconnect after a Managed snapshot has downloaded, inspect
+the worker's local PNGs, and restore the link within the lease. Verify that
+a cancelled or superseded assignment cannot publish the retained frames.
+
+## Verify the desktop launcher lifecycle
+
+Build from an isolated checkout and use a disposable queue. Start the manager
+and confirm that startup leaves the browser closed. Close the launcher
+window and confirm the same manager is still serving requests. Reopen from
+the macOS menu bar or Windows notification area, then explicitly quit and
+check that the manager's loopback port closes. Repeat while the launcher is
+connected to a separately started manager and confirm that process survives.
+
+With a disposable user profile, check that **Start at login** defaults to off,
+sign-in startup respects the setting, and the browser remains closed.
+Remove the optional login item after the check. The Windows native
+`--startup-check` also exercises Close, tray visibility, reopen and stop.
 
 ## Verify saved queue switching
 

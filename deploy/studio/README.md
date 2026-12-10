@@ -52,6 +52,9 @@ queue volume. queuetie also locks the queue folder on startup.
    `kubectl port-forward pod/queuetie-manager-0 8765:8765`. Open the dashboard
    on 127.0.0.1. The manifest places outputs under `/queue/outputs/<job-id>/` and
    keeps the filename prefix from the client. The job card shows the server path.
+   A fresh cluster queue defaults to manager only. Change participation through
+   **Workers → Studio server**, or seed it with `QUEUETIE_STUDIO_RENDERING=1`
+   before the first start. Existing queues retain their participation.
 4. Run a small render, delete the manager pod normally, and reconnect the
    tunnel after the replacement starts. Confirm that completed frames are
    preserved and the remaining work is reassigned. Repeat with a managed node

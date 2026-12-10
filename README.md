@@ -24,9 +24,13 @@ The **0.2.18 release** includes a manager and worker launcher. See [Render integ
 
 [Release notes and all downloads](https://github.com/clonegitroot/queuetie/releases/tag/v0.2.18) · [Standalone Blender extension](https://github.com/clonegitroot/queuetie/releases/download/v0.2.18/queuetie-0.2.18.zip)
 
+### Home studio preview
+
+[Download the 0.2.19 prerelease](https://github.com/clonegitroot/queuetie/releases/tag/v0.2.19-preview.1) for the manager-only QNAP configuration, Wake-on-LAN, worker restart and keep-awake controls, and local staging of packed Blender projects for VPN delivery. Use matching workstation and Blender extension builds. The exact image still needs an import test on physical QTS.
+
 ### QNAP studio preview
 
-Use Container Station to host the queue on an x86-64 QNAP such as the TS-1685. The preview includes a private HTTPS dashboard, persistent queue storage, and a separate folder for delivered renders. Download the [QNAP image](https://github.com/clonegitroot/queuetie/releases/download/v0.2.18/queuetie-studio-qnap-amd64-legacy.tar.gz) and [Compose file](https://github.com/clonegitroot/queuetie/releases/download/v0.2.18/compose.yaml), then follow the [QNAP guide](https://github.com/clonegitroot/queuetie/blob/release/0.2.18/deploy/qnap/README.md).
+Use Container Station on an x86-64 QNAP such as the TS-1685. Studio runs the queue over authenticated HTTPS. Connected workstations can render directly into mapped project shares while the NAS manages delivery. Get the matching image and Compose file from [GitHub Releases](https://github.com/clonegitroot/queuetie/releases) and follow the [QNAP guide](deploy/qnap/README.md).
 
 The studio manager can install compatible releases from **Settings → App updates → Check for updates**. Desktop dashboards display release notes and link to the platform installers.
 

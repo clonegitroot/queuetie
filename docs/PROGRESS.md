@@ -1,5 +1,135 @@
 # Progress
 
+## 2026-12-10 — Home-visit worker controls and deferred delivery
+
+**Status** Local preview packaged for hardware acceptance.
+
+- **Worker controls** — Administrators can configure the worker's Ethernet
+  MAC and send a LAN Wake-on-LAN packet. Individually paired HTTPS workers
+  restart their worker session after the active task. macOS and Windows
+  workers can opt into a sleep assertion during rendering. The manager
+  restarts its listeners and scheduler after draining the active job.
+- **Deferred delivery** — A workstation can stage managed-snapshot frames
+  in an operator-selected local folder. The worker verifies packed inputs
+  and receives a bounded 30-minute loss-of-contact lease. A live assignment
+  retries upload. Local PNGs survive restart or stale assignment rejection
+  for manual recovery. The manager retains its existing authority over
+  verified frame publication. No queue schema migration is required.
+- **Verification** — Pinned TLS regression covered restart after the active
+  task, unpacked-job rejection, a broken upload reconnected with intact
+  bytes, and replay rejection after manager restart. Wake was intercepted
+  by a fixture. The exact AMD64 image was exported and re-imported with
+  Docker 24. A Linux VM Compose rehearsal used Blender 5.2.3 and a packed
+  scene, then compared three staged 640 × 360 PNGs against the delivered
+  share copies. All three decoded. The matching macOS package passed a
+  signed startup check. A native macOS power test observed the worker's
+  idle-sleep assertion and its release after the render subprocess exited.
+  The Python suite passed 94 tests with one opt-in real-Blender test
+  skipped, and the stale staged-upload replay check passed separately.
+  The Windows launcher and portable suite built, with native Windows
+  runtime verification pending.
+- **Release boundary** — The archive uses the preview tag
+  `queuetie-studio:home-visit` and is a full image replacement. The
+  refreshed preview has not been published or installed on the NAS.
+  Physical Container Station import, actual Wake-on-LAN, and native
+  Windows power and tray behavior still need the home hardware. Keep
+  the stopped queue backup and the existing project mounts during an
+  upgrade.
+
+## 2026-12-10 — Desktop launcher lifecycle
+
+The macOS launcher stays in the menu bar when its window closes. Its menu
+can reopen the launcher, show the dashboard or quit. The Windows launcher
+stays in the taskbar notification area and offers the same actions. The
+macOS login item and Windows per-user startup entry are opt-in. The browser
+opens on demand. The Windows installer removes a startup entry pointing
+to the installed copy when uninstalling. Existing queue settings and
+folders retain their format and location.
+
+On macOS arm64, the locally signed universal preview passed its isolated
+startup check. A separate native fixture verified that closing the window
+kept the manager online and that explicitly quitting stopped it. The
+**Start at login** toggle was visible and off in the fixture. The WinForms launcher compiled against Mono 6.12. Its Windows native startup
+check now covers hiding to the tray, reopening and stopping.
+
+The Windows VM was password-protected. Native Windows tray behavior and
+an actual logout/login cycle on both platforms remain open. No login item
+was enabled on the host. Wake-on-LAN, scoped restart and keep-awake actions,
+and packed-project deferred delivery remain in the
+[roadmap](ROADMAP.md#worker-and-desktop-follow-ups).
+
+## 2026-12-10 — Worker and queue dashboard
+
+The dashboard separates manager connectivity from remote workstation status
+and queue refresh errors. It summarizes ready, rendering and offline workers.
+Strictly paired workers remain visible after a manager restart while they
+reconnect. Saved aliases and pools persist. Unnamed workers use a temporary
+label until their next contact. The broker's scheduling snapshot still uses
+live worker presence. No queue migration is required.
+
+Collapsed jobs retain the frame count and progress bar. Job details groups
+Overview and Render settings under one disclosure. Queue connection uses a
+compact selector in the header.
+
+Verified in the desktop browser with a disposable paused job and paired
+workstation. The worker tests cover a paired worker appearing offline after
+restart, returning online on reconnect, disappearing on revocation, and
+rendering alongside other workers. The studio participation test covers
+preserved frame bytes after restart. Physical LAN and NAS verification remain
+open. The earlier QNAP image candidate predates these changes.
+
+See [the roadmap](ROADMAP.md#worker-and-desktop-follow-ups) for the open remote
+controls, desktop lifecycle and deferred delivery work.
+
+## 2026-12-10 — QNAP studio installation
+
+**Status** Open pending acceptance on physical QTS. The installation handoff
+confirms the corrected classic archive from 0.2.18 imported on a TS-1685.
+The new candidate is a different image and still needs that same GUI import
+and mixed-machine installation test.
+
+- **Deployment** — Named queue and public trust volumes, scoped project mounts,
+  and a public CA download with a SHA-256 fingerprint verified from QTS logs.
+  A trust export failure is recoverable while the administrator dashboard
+  and manager stay available. The release workflow generates an AMD64 classic
+  Docker archive and checksums from Docker 24. The local candidate was saved
+  by Docker 24.0.9 and re-imported after removing its tag. The image ID
+  matched, both copied artifact checksums passed, and the archive validator
+  rejected the earlier OCI-layout export. The candidate archive SHA-256 is
+  `69a968bc6e0a8fedd54a417855e3baba980e4996fa631ca973f8f44f0b7372f3`.
+- **Participation and delivery** — A fresh headless studio defaults to manager
+  only. Administrators can change it in the wizard and in Workers. Disabling
+  allows an admitted local frame or batch to finish and blocks further local
+  work. The queue retains received frames and supports remote delivery to
+  the Blender-defined path under the saved project share mapping.
+- **Linux container rehearsal** — Docker 29 with Compose and Linux AMD64
+  Blender 5.2.3 ran in a disposable Linux VM on macOS arm64. Verified a
+  public-only CA download, HTTPS authentication, retained trust and
+  participation across recreation, certificate-pinned HTTPS invitation
+  redemption, read/write access, and three decoded 640 × 360 PNGs published
+  by a separate workstation runtime. With that worker stopped, the next
+  job stayed queued without attempts. A separate 0.2.18 image replacement
+  preserved the original CA and queue name and migrated the old paused
+  setting. An unwritable trust mount logged a diagnosis while the manager,
+  dashboard and CA download remained available.
+- **macOS checks** — Verified both rendering participation controls in the
+  browser. The macOS arm64 suite ran 94 tests with 93 passing and the
+  optional real-Blender test skipped. That test passed in a separate run
+  with Blender 5.2.3. The scheduler check preserves the bytes
+  and modification time of the local frame as the rest of the job moves
+  to a remote worker after restart. The matching universal macOS candidate
+  ZIP passed signature verification and a startup check against its own
+  disposable queue. That build uses ad-hoc signing.
+- **Migration** — No SQLite schema change. Back up the entire stopped queue
+  volume and keep any older output mounts for saved jobs. Old HTTP team
+  connections need a fresh HTTPS invite after image replacement. The
+  queue's independent worker credentials are retained.
+- **Remaining** — Import the exact candidate through Container Station, then
+  verify the physical NAS with a native workstation and an SMB project
+  share before publishing a supported release. Scene-level GPU eligibility
+  before dispatch remains open. Blender is retained for destination
+  inspection and preview generation even when local rendering is disabled.
+
 ## 2026-12-09 — QTS legacy image archive
 
 The TS-1685 rejected the original v0.2.18 export even after decompression and
@@ -9,7 +139,7 @@ Its image configuration, tag, Linux amd64 architecture, and all 12 layer
 digests match the original. A clean Docker 24 import restored the same image
 ID. The Compose file and queue data require no
 migration. The replacement is intended for Container Station’s **Images →
-Import** screen. Physical QTS import still needs confirmation.
+Import** screen. The installation handoff confirms import on the TS-1685.
 
 ## 2026-12-09 — v0.2.18 published
 

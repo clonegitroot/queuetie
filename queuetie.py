@@ -32,9 +32,10 @@ from urllib.parse import parse_qs, quote, urlsplit
 from uuid import uuid4
 from zipfile import ZIP_DEFLATED, ZipFile
 
-from lan import (DISCOVERY_PORT, LEASE_SECONDS, Broker, RenderHTTPServer, answer_discovery, open_endpoint, pairing_details, pairing_payload,
-                 serve_workers, supports_execution, worker_loop, worker_pairing_details)
+from lan import (DISCOVERY_PORT, Broker, RenderHTTPServer, answer_discovery, pairing_payload,
+                 serve_workers, supports_execution, wake_worker, worker_endpoint, worker_loop, worker_pairing_details)
 import verified_assets
+from asset_paths import match as match_asset_path
 from asset_paths import (PLATFORMS, absolute, dependency_key, manager_asset_status, mapped_path,
                          platform_name, validate_mappings)
 import queue_state
@@ -396,6 +397,11 @@ def publish_receipt(job_id, frame, attempt, receipt, blender, active, shutdown, 
             if frame_complete(folder, frame):
                 return True
             target = Path(receipt["target"]) if receipt["target"] else None
+            output_share = folder / "output-share.json"
+            if target and output_share.is_file():
+                root = Path(json.loads(output_share.read_text(encoding="utf-8")))
+                if not root.is_dir() or not target.resolve().is_relative_to(root):
+                    raise RetryableRenderError(f"Mount the configured output share on the manager: {root}")
             if target and not target.parent.is_dir():
                 prior = db.execute("""
                     SELECT json_extract(receipt, '$.target') AS target FROM frame_grants
@@ -413,7 +419,7 @@ def publish_receipt(job_id, frame, attempt, receipt, blender, active, shutdown, 
         output.unlink(missing_ok=True)
     except OSError as exc:
         # The verified frame remains in the queue until its publication commits.
-        raise RetryableRenderError(f"Frame {frame} could not be delivered: {exc}") from exc
+        raise RetryableRenderError(f"Frame {frame} could not be delivered. Check the manager’s output share mount and write permissions. {exc}") from exc
     return True
 
 
@@ -468,9 +474,9 @@ def process_frames(job, take_frame, blender, device, stopped, shutdown, broker=N
             continue
         remote = bool(broker and compatible_workers(broker, job["blender_version"], output_format, target,
                                                      assets=assets))
-        attempt, work = issue_frame_grants(folder, [frame], remote)
         started = monotonic()
         if remote:
+            attempt, work = issue_frame_grants(folder, [frame], remote=True)
             paths = inspect_destinations(blender, scene, [frame], output_format, destination, work, active, shutdown)
             if not active():
                 return
@@ -485,14 +491,17 @@ def process_frames(job, take_frame, blender, device, stopped, shutdown, broker=N
                     shutil.rmtree(work, ignore_errors=True)
                 continue
             if assignment.reported_error:
-                raise ValueError(f"The worker reported a renderer error on frame {frame}. See the worker log.")
+                raise ValueError(f"{assignment.worker_name} reported a renderer error on frame {frame} "
+                                 f"(device {assignment.worker_device}). See that worker’s render log.")
         if target not in ("", "local") or not job["_allow_local"]:
             raise RetryableRenderError("The assigned worker disconnected. Waiting to retry the missing frames.")
-        if remote:
+        with LOCAL_RENDER, (folder / "render.log").open("ab", buffering=0) as log:
+            if not job["_studio_rendering"]():
+                job["_local_disabled"].set()
+                return
             attempt, work = issue_frame_grants(folder, [frame], remote=False)
-        path_record = work / "destination.txt"
-        args = renderer.destination_args(destination, output_format, frame, path_record) if destination else []
-        with (folder / "render.log").open("ab", buffering=0) as log, LOCAL_RENDER:
+            path_record = work / "destination.txt"
+            args = renderer.destination_args(destination, output_format, frame, path_record) if destination else []
             log.write(f"queuetie · frame {frame} · local Cycles device request: {device or 'scene default'}\n".encode())
             command = render_args(blender, scene, work, frame, job["mode"], device, args, output_format, **asset_options)
             if not run_blender(command, log, active, shutdown, frame):
@@ -520,6 +529,9 @@ def process_local_task(job, frames, blender, device, stopped, shutdown):
                 and not (next_index and reassignment_pending(job_id)))
 
     if not active() or reassignment_pending(job_id):
+        return
+    if not job["_studio_rendering"]():
+        job["_local_disabled"].set()
         return
     attempt, work = issue_frame_grants(folder, batch, remote=False, planned_frames=frames)
     command = batch_args(blender, scene, work, batch, output_format, device, destination, job["mode"] == "test",
@@ -582,7 +594,8 @@ def process_remote_task(job, frames, blender, device, stopped, shutdown, broker,
         shutil.rmtree(work, ignore_errors=True)
         return
     if assignment.reported_error:
-        raise ValueError("The worker reported a batch renderer error. See the worker log.")
+        raise ValueError(f"{assignment.worker_name} reported a batch renderer error "
+                         f"(device {assignment.worker_device}). See that worker’s render log.")
     if not target and job["_allow_local"]:
         with LOCAL_RENDER:
             process_local_task(job, frames, blender, device, stopped, shutdown)
@@ -638,6 +651,8 @@ def process_tasks(job, blender, device, stopped, shutdown, broker, workers, loca
             except Empty:
                 return
             render(frames)
+            if render is local_task and job["_local_disabled"].is_set():
+                return
 
     if job["batch_size"] == -1:
         if not plan_current(job):
@@ -681,11 +696,12 @@ def matching_workers(workers, version, output_format, target, batched, assets):
     return [worker for worker in workers if worker["online"] and not worker["draining"] and not worker.get("paused")
             and (not target or target in (worker["id"], f"pool:{worker['pool']}"))
             and supports_execution(worker, version, output_format, batched,
-                                   bool(assets), requires_verified_assets(assets), ignore_missing)]
+                                   bool(assets), requires_verified_assets(assets), ignore_missing,
+                                   (assets or {}).get("manifest", {}).get("mode") == "managed")]
 
 
 class Workstation:
-    def __init__(self, path, blender, device, version):
+    def __init__(self, path, blender, device, version, *, studio_default=None):
         self.path = path
         self.blender, self.device, self.version = blender, device, version
         self.lock = threading.Lock()
@@ -701,6 +717,9 @@ class Workstation:
         try:
             if path.is_file():
                 self.settings.update(json.loads(path.read_text(encoding="utf-8")))
+            if studio_default is not None and type(self.settings.get("studio_rendering")) is not bool:
+                paused = self.settings["paused"]
+                self.save(self.settings | {"studio_rendering": studio_default and not paused})
             if self.settings["link"] and not self.settings["active"]:
                 identifier = uuid4().hex
                 self.settings["connections"][identifier] = self.connection(self.settings["link"], self.settings["queue"])
@@ -710,6 +729,9 @@ class Workstation:
             elif self.settings["link"]:
                 self.start()
         except (OSError, ValueError, TypeError) as exc:
+            if studio_default is not None:
+                self.settings["studio_rendering"] = False
+                print("Studio rendering is disabled because workstation settings could not be restored.", flush=True)
             self.error = "Unable to restore the saved queue connection: " + str(exc)
 
     @staticmethod
@@ -731,19 +753,35 @@ class Workstation:
             try:
                 worker_loop(address, secret, self.blender, self.device, self.version,
                             identity=self.settings["identity"], shutdown=shutdown, on_contact=contact,
-                            can_claim=lambda: not self.settings["paused"], certificate_pin=pin,
-                            finish_requested=finish_requested)
+                            can_claim=lambda: self.studio_rendering() and not self.settings["paused"], certificate_pin=pin,
+                            finish_requested=finish_requested, spool_folder=self.spool_folder)
             except (SystemExit, OSError, ValueError) as exc:
                 self.error = str(exc)
 
         self.thread = threading.Thread(target=run, daemon=True)
         self.thread.start()
 
+    def spool_folder(self):
+        with self.lock:
+            return self.settings.get("spool_folder", os.environ.get("QUEUETIE_WORKER_SPOOL", ""))
+
+    def set_spool_folder(self, raw):
+        if raw:
+            folder = Path(raw).expanduser()
+            if not folder.is_absolute():
+                raise ValueError("Enter an absolute folder path on this workstation.")
+            with tempfile.NamedTemporaryFile(dir=folder, prefix=".queuetie-check-"):
+                pass
+            raw = str(folder)
+        with self.lock:
+            self.save(self.settings | {"spool_folder": raw})
+
     def status(self):
         with self.lock:
             helping = bool(self.settings["link"])
             connections = self.settings["connections"]
             return {"helping": helping, "paused": self.settings["paused"],
+                    "spool_folder": self.settings.get("spool_folder", os.environ.get("QUEUETIE_WORKER_SPOOL", "")),
                     "shared_queue": bool(self.settings["queue"]),
                     "online": helping and bool(self.thread and self.thread.is_alive())
                     and self.last_contact > 0 and monotonic() - self.last_contact < 20,
@@ -856,9 +894,20 @@ class Workstation:
             else:
                 self.save(settings | {"paused": action == "pause"})
 
+    def studio_rendering(self):
+        with self.lock:
+            return self.settings.get("studio_rendering", True)
+
+    def set_studio_rendering(self, enabled):
+        with self.lock:
+            settings = self.settings | {"studio_rendering": enabled}
+            if enabled and not self.settings.get("studio_rendering", True):
+                settings["paused"] = False
+            self.save(settings)
+
     def available(self):
         with self.lock:
-            return not (self.redeeming_invite or self.settings["link"] or self.settings["paused"]
+            return self.settings.get("studio_rendering", True) and not (self.redeeming_invite or self.settings["link"] or self.settings["paused"]
                         or self.settings["next"] is not None
                         or (self.thread and self.thread.is_alive()))
 
@@ -873,7 +922,8 @@ class Workstation:
 
 
 def render_loop(blender, cycles_device, pairing, version, shutdown, workstation):
-    cycles_device = resolve_device(blender, cycles_device)
+    local_device = None
+    local_device_resolved = False
     next_cleanup = 0
     while not shutdown.is_set():
         if monotonic() >= next_cleanup:
@@ -910,13 +960,20 @@ def render_loop(blender, cycles_device, pairing, version, shutdown, workstation)
                         pass
                 reason = ""
                 if target == "local" and not allow_local:
-                    reason = "Waiting for this workstation to resume local rendering."
+                    reason = ("This studio server is manager only. Assign the job to Auto or a remote worker."
+                              if not workstation.studio_rendering()
+                              else "Waiting for this workstation to resume local rendering.")
                 elif needs_remote and (
                     not matching_workers(available_workers, candidate["blender_version"] or version,
                                          format_name, target, INDEPENDENT_FRAMES and candidate["batch_size"] != 1,
                                          assets)
                 ):
-                    if requires_verified_assets(assets):
+                    if (not (assets or {}).get("manifest", {}).get("mode") == "managed"
+                            and any(w["online"] and w.get("packed_only") and
+                                    (not target or target in (w["id"], f"pool:{w['pool']}"))
+                                    for w in available_workers)):
+                        reason = "This worker requires a packed project. Submit a Managed snapshot from Blender."
+                    elif requires_verified_assets(assets):
                         reason = "Waiting for a compatible worker that supports verified assets."
                     elif (assets or {}).get("ignore_missing_assets"):
                         reason = "Waiting for an updated Blender worker that can ignore missing linked assets."
@@ -943,10 +1000,15 @@ def render_loop(blender, cycles_device, pairing, version, shutdown, workstation)
             broker = pairing.broker if pairing.listener else None
             stopped = threading.Event()
             job["_resize_pending"] = threading.Event()
+            job["_local_disabled"] = threading.Event()
+            job["_studio_rendering"] = workstation.studio_rendering
             resume_received_frames(job, blender, stopped, shutdown)
             output_format = "PNG" if job["mode"] == "test" else job["output_format"]
             target = job["worker_target"]
             local = job["_allow_local"] and target in ("", "local")
+            if local and not local_device_resolved:
+                local_device = resolve_device(blender, cycles_device)
+                local_device_resolved = True
             batched = INDEPENDENT_FRAMES and job["batch_size"] != 1
             assets = asset_settings(ROOT / job["id"])
             workers = (compatible_workers(broker, job["blender_version"], output_format,
@@ -957,16 +1019,16 @@ def render_loop(blender, cycles_device, pairing, version, shutdown, workstation)
             if missing and not local and not workers:
                 outcome, error = "wait", "Waiting for a compatible render worker."
             elif missing and batched:
-                process_tasks(job, blender, cycles_device, stopped, shutdown, broker, workers, local, missing)
+                process_tasks(job, blender, local_device, stopped, shutdown, broker, workers, local, missing)
             elif missing:
                 frames = Queue()
                 for frame in missing:
                     frames.put(frame)
                 helpers = min(16, len(workers), max(0, frames.qsize() - int(local)))
                 with ThreadPoolExecutor(max_workers=helpers + int(local)) as pool:
-                    futures = [pool.submit(process_frames, job, frames.get_nowait, blender, cycles_device,
+                    futures = [pool.submit(process_frames, job, frames.get_nowait, blender, local_device,
                                            stopped, shutdown)] if local else []
-                    futures.extend(pool.submit(process_frames, job, frames.get_nowait, blender, cycles_device,
+                    futures.extend(pool.submit(process_frames, job, frames.get_nowait, blender, local_device,
                                                stopped, shutdown, broker) for _ in range(helpers))
                     done, _ = wait(futures, return_when=FIRST_EXCEPTION)
                     for future in done:
@@ -984,7 +1046,7 @@ def render_loop(blender, cycles_device, pairing, version, shutdown, workstation)
             if not queue_state.transition(db, "apply_assignment", job["id"]):
                 if outcome == "complete" and unrendered_frames(job, job_frames(job), db):
                     current_size = db.execute("SELECT batch_size FROM jobs WHERE id = ?", (job["id"],)).fetchone()[0]
-                    if job["_resize_pending"].is_set() or current_size != job["batch_size"]:
+                    if job["_local_disabled"].is_set() or job["_resize_pending"].is_set() or current_size != job["batch_size"]:
                         outcome, error = "wait", ""
                     else:
                         outcome, error = "fail", "A frame could not be published. Retry to render the missing frames."
@@ -1353,8 +1415,16 @@ class Pairing:
             receipt = task.receipt(frame)
         with database() as db:
             db.execute("BEGIN IMMEDIATE")
-            return queue_storage.update_frame_lease(db, task.token, worker, action, time(), LEASE_SECONDS,
+            return queue_storage.update_frame_lease(db, task.token, worker, action, time(), task.lease_seconds,
                                                     frame, receipt)
+
+    def listed_workers(self):
+        if not self.strict:
+            return self.broker.snapshot()
+        with database() as db:
+            paired = [row[0] for row in db.execute(
+                "SELECT DISTINCT worker_id FROM worker_tokens WHERE worker_id != '' AND revoked = 0")]
+        return self.broker.snapshot(paired)
 
     def authorize_worker(self, token, identity):
         digest = hashlib.sha256(token.encode()).hexdigest()
@@ -1611,7 +1681,7 @@ TEAM_LOGIN = b"""<!doctype html><meta charset=utf-8><title>Join queuetie</title>
 <meta name=viewport content="width=device-width,initial-scale=1">
 <h1>Join queuetie</h1><p id="status">Open an invitation from your team host.</p>
 <script>
-const token = location.hash.slice(1);
+const token = location.hash.slice(1).split("&sha256=")[0];
 if (token) {
   history.replaceState(null, '', '/');
   fetch('/team/join', {method:'POST', headers:{'X-Queuetie-Invite':token}})
@@ -1623,15 +1693,19 @@ TEAM_COOKIE = "queuetie_team={}; Path=/; HttpOnly; SameSite=Strict; Max-Age=3153
 
 
 class TeamAccess:
-    def __init__(self, advertised_host):
+    def __init__(self, advertised_host, *, require_tls=False):
         self.lock = threading.Lock()
         self.listener = None
         self.invites = {}
         self.advertised_host = advertised_host
+        self.require_tls = require_tls
 
     def enable(self, manager, db):
         if self.listener is not None:
             return
+        pairing = manager.pairing
+        if self.require_tls and not pairing.tls:
+            raise ValueError("Enable HTTPS in Network & pairing and restart the studio before inviting teammates.")
         saved = db.execute("SELECT port FROM team_settings WHERE id = 1").fetchone()
         listener = RenderHTTPServer((lan_address(), saved["port"] if saved else 0), Handler)
         try:
@@ -1640,10 +1714,12 @@ class TeamAccess:
         except sqlite3.Error:
             listener.server_close()
             raise
+        if self.require_tls:
+            listener.socket = pairing.tls.wrap_socket(listener.socket, server_side=True)
         listener.team = self
         listener.is_team_listener = True
         listener.gateway_key = ""
-        for attr in ("pairing", "output_root", "blender_version", "renderer_executable", "studio_update_lock"):
+        for attr in ("pairing", "output_root", "blender_version", "renderer_executable", "studio_update_lock", "studio", "workstation"):
             setattr(listener, attr, getattr(manager, attr))
         self.listener = listener
         threading.Thread(target=listener.serve_forever, daemon=True).start()
@@ -1661,7 +1737,10 @@ class TeamAccess:
             token = secrets.token_urlsafe(32)
             self.invites[token] = (name, role, now + 600, worker_link)
             host, port = self.listener.server_address
-            return f"http://{self.advertised_host or host}:{port}/#{token}"
+            scheme = "https" if self.require_tls else "http"
+            pin = manager.pairing.certificate_pin if self.require_tls else ""
+            suffix = f"&sha256={pin}" if pin else ""
+            return f"{scheme}://{self.advertised_host or host}:{port}/#{token}{suffix}"
 
     def join(self, token):
         with self.lock:
@@ -1739,6 +1818,9 @@ def stage_studio_update(server, root, version):
 
 
 class Handler(BaseHTTPRequestHandler):
+    def team_session_cookie(self, token):
+        return TEAM_COOKIE.format(token) + ("; Secure" if self.server.team.require_tls else "")
+
     def respond(self, status, data, kind="application/json", *, attachment=None):
         if kind == "application/json":
             data = json.dumps(data).encode()
@@ -1753,7 +1835,7 @@ class Handler(BaseHTTPRequestHandler):
             if self.command == "GET" and urlsplit(self.path).path == "/" and kind.startswith("text/html"):
                 cookie = self.team_cookie()
                 if self.server.team.user(cookie):
-                    self.send_header("Set-Cookie", TEAM_COOKIE.format(cookie))
+                    self.send_header("Set-Cookie", self.team_session_cookie(cookie))
         self.end_headers()
         self.wfile.write(data)
 
@@ -1825,7 +1907,7 @@ class Handler(BaseHTTPRequestHandler):
         if self.team_client() or self.server.gateway_key:
             return False
         reads = {"/jobs", "/workers", "/asset-mappings", "/render-settings", "/attempts", "/activity", "/profiles", "/job-progress"}
-        writes = {"/delete-job", "/jobs", "/asset-jobs", "/queue-action", "/requeue", "/stop", "/worker-settings", "/revoke-worker",
+        writes = {"/delete-job", "/jobs", "/asset-jobs", "/queue-action", "/requeue", "/stop", "/worker-settings", "/revoke-worker", "/worker-command",
                   "/render-settings", "/scratch", "/asset-mappings"}
         allowed = (url.path in reads or url.path.startswith(("/files/", "/thumbs/"))) if self.command == "GET" else url.path in writes
         queue = self.server.workstation.queue() if allowed else None
@@ -1855,7 +1937,7 @@ class Handler(BaseHTTPRequestHandler):
         try:
             request = Request(target, data=body, headers=headers, method=self.command)
             try:
-                upstream = open_endpoint(request, timeout=3 if url.path == "/workers" else 30)
+                upstream = worker_endpoint(queue.get("pin", ""))(request, timeout=3 if url.path == "/workers" else 30)
             except HTTPError as exc:
                 upstream = exc
         except (OSError, ValueError):
@@ -1970,12 +2052,18 @@ class Handler(BaseHTTPRequestHandler):
                 profiles = profile_summary(db)
             self.respond(200, profiles)
             return
-        if path == "/workstation" and not self.team_client() and not self.server.gateway_key:
+        if path == "/workstation" and not self.server.studio and not self.team_client() and not self.server.gateway_key:
             self.respond(200, self.server.workstation.status())
+            return
+        if path == "/studio-rendering":
+            if not self.server.studio or self.team_client() or self.user()[1] != "admin":
+                self.respond(403, {"error": "Only the studio administrator can access this setting."})
+                return
+            self.respond(200, {"enabled": self.server.workstation.studio_rendering()})
             return
         if path == "/workers":
             pairing = self.server.pairing
-            workers = pairing.broker.snapshot()
+            workers = pairing.listed_workers()
             nearby = None
             if pairing.discovery_active and self.user()[1] == "admin":
                 with pairing.lock:
@@ -1984,12 +2072,17 @@ class Handler(BaseHTTPRequestHandler):
                 queue_name = db.execute("SELECT queue_name FROM render_settings WHERE id = 1").fetchone()[0]
             self.respond(200, {"lan_enabled": pairing.listener is not None,
                                "queue_name": queue_name,
+                               "can_restart_manager": self.user()[1] == "admin" and not self.team_client(),
+                               "secure_team_connections": self.server.team.require_tls,
                                "secure_worker_pairing": bool(pairing.strict and pairing.tls and not pairing.setup_error),
                                "lan_online": any(worker["online"] for worker in workers),
                                "workers": workers, "manager_version": self.server.blender_version,
                                "renderer_name": renderer.DISPLAY_NAME, "renderer_id": renderer.MODULE_ID,
                                "strict_pairing": pairing.strict, "role": self.user()[1],
                                "nearby_workers": nearby,
+                               "studio_rendering": ({"enabled": self.server.workstation.studio_rendering(),
+                                                     "paused": self.server.workstation.status()["paused"]}
+                                                    if self.server.studio else None),
                                "manager_name": os.environ.get("COMPUTERNAME") or socket.gethostname(),
                                "can_open_folder": bool(desktop_opener()) and not self.server.gateway_key and not self.team_client(),
                                "can_invite_team": not self.server.gateway_key and not self.team_client()})
@@ -2064,7 +2157,7 @@ class Handler(BaseHTTPRequestHandler):
                 self.respond(200, {"session": session, "worker_link": worker_link})
                 return
             self.send_response(204)
-            self.send_header("Set-Cookie", TEAM_COOKIE.format(session))
+            self.send_header("Set-Cookie", self.team_session_cookie(session))
             self.end_headers()
             return
         user = self.user()
@@ -2079,6 +2172,48 @@ class Handler(BaseHTTPRequestHandler):
                 return
         if url.path == "/network-settings":
             self.network_settings()
+            return
+        if url.path == "/asset-folder-access":
+            if (self.team_client() or user[1] != "admin"
+                    or self.headers.get("X-Queuetie-Action") != "asset-folder-access"):
+                self.respond(403, {"error": "Only the manager administrator can check folder access."})
+                return
+            raw = parse_qs(url.query).get("folder", [""])[0]
+            if not absolute(raw, platform_name()):
+                self.respond(400, {"error": "Enter an absolute path on the manager."})
+                return
+            folder = Path(raw)
+            readable = writable = False
+            try:
+                with os.scandir(folder) as entries:
+                    next(entries, None)
+                    readable = True
+            except OSError:
+                pass
+            try:
+                with tempfile.NamedTemporaryFile(dir=folder, prefix=".queuetie-check-") as probe:
+                    probe.write(b"queuetie")
+                    probe.flush()
+                writable = True
+            except OSError:
+                pass
+            self.respond(200, {"readable": readable, "writable": writable})
+            return
+        if url.path == "/studio-rendering":
+            if (not self.server.studio or self.team_client() or user[1] != "admin"
+                    or self.headers.get("X-Queuetie-Action") != "studio-rendering"):
+                self.respond(403, {"error": "Only the studio administrator can change this setting."})
+                return
+            enabled = parse_qs(url.query).get("enabled")
+            if enabled not in (["0"], ["1"]):
+                self.respond(400, {"error": "Choose whether this studio server can render."})
+                return
+            try:
+                self.server.workstation.set_studio_rendering(enabled == ["1"])
+            except OSError:
+                self.respond(500, {"error": "Could not save rendering participation to the queue volume."})
+                return
+            self.respond(200, {"enabled": enabled == ["1"]})
             return
         if url.path == "/studio-update":
             root = studio_update_path()
@@ -2127,7 +2262,7 @@ class Handler(BaseHTTPRequestHandler):
             return
         if self.forward_team_queue(url):
             return
-        if (url.path == "/workstation" and not self.team_client() and not self.server.gateway_key
+        if (url.path == "/workstation" and not self.server.studio and not self.team_client() and not self.server.gateway_key
                 and self.headers.get("X-Queuetie-Action") == "workstation"):
             workstation = self.server.workstation
             params = parse_qs(url.query)
@@ -2135,7 +2270,7 @@ class Handler(BaseHTTPRequestHandler):
             identifier = params.get("id", [""])[0]
             name = params.get("name", [""])[0].strip()
             try:
-                if action not in ("join", "join-team", "switch", "forget", "leave", "pause", "resume"):
+                if action not in ("join", "join-team", "switch", "forget", "leave", "pause", "resume", "spool"):
                     raise ValueError("Unknown workstation action.")
                 link = ""
                 if action in ("join", "join-team"):
@@ -2146,22 +2281,28 @@ class Handler(BaseHTTPRequestHandler):
                         raise ValueError("Paste a valid worker pairing link.")
                     self.connection.settimeout(4)
                     link = self.rfile.read(length).decode().strip()
-                if action == "join-team":
-                    base, token = pairing_details(link)
+                if action == "spool":
+                    size = int(self.headers.get("Content-Length", "0"))
+                    if not 0 <= size <= 4096:
+                        raise ValueError("Enter a folder path of up to 4096 bytes.")
+                    self.connection.settimeout(4)
+                    workstation.set_spool_folder(self.rfile.read(size).decode().strip())
+                elif action == "join-team":
+                    base, token, team_pin = worker_pairing_details(link)
                     if base == f"http://127.0.0.1:{self.server.server_port}":
                         raise ValueError("Use an invitation from another workstation.")
                     with workstation.reserve_team_join():
                         try:
                             request = Request(base + "/team/join", data=b"", headers={
                                 "X-Queuetie-Invite": token, "X-Queuetie-Workstation": "1"})
-                            with open_endpoint(request, timeout=5) as response:
+                            with worker_endpoint(team_pin)(request, timeout=5) as response:
                                 joined = json.load(response)
                         except (OSError, ValueError) as exc:
                             raise ValueError("Unable to join. Confirm the host is online and use a fresh workstation invite.") from exc
                         link = joined.get("worker_link", "")
                         if not link:
                             raise ValueError("Ask the host for an invite with workstation rendering enabled.")
-                        queue = {"base": base, "session": joined["session"]}
+                        queue = {"base": base, "session": joined["session"], "pin": team_pin}
                         workstation.change("join", link, queue, name=name, reserved=True)
                 else:
                     # Serialize connecting with the scheduler's transition to Rendering.
@@ -2353,13 +2494,85 @@ class Handler(BaseHTTPRequestHandler):
                 return
             self.respond(200, {"days": int(days)})
             return
+        if url.path == "/manager-restart":
+            if user[1] != "admin" or self.team_client() or self.headers.get("X-Queuetie-Action") != "manager-restart":
+                self.respond(403, {"error": "Only the manager administrator can restart queuetie."})
+                return
+            if not self.server.studio_update_lock.acquire(blocking=False):
+                self.respond(409, {"error": "A restart or update is already pending."})
+                return
+            pairing = self.server.pairing
+            with database() as db:
+                db.execute("BEGIN IMMEDIATE")
+                pairing.draining = True
+
+            def restart():
+                while pairing.active_job is not None:
+                    sleep(.25)
+                self.server.restart_requested = True
+                self.server.shutdown()
+
+            try:
+                self.respond(202, {"state": "draining"})
+            finally:
+                threading.Thread(target=restart, daemon=True).start()
+            return
+        if url.path == "/worker-command":
+            if user[1] != "admin" or self.headers.get("X-Queuetie-Action") != "worker-command":
+                self.respond(403, {"error": "Only an administrator can manage worker power."})
+                return
+            pairing = self.server.pairing
+            params = parse_qs(url.query, keep_blank_values=True)
+            identity = params.get("id", [""])[0]
+            action = params.get("action", [""])[0]
+            value = params.get("value", [""])[0]
+            worker = next((entry for entry in pairing.listed_workers() if entry["id"] == identity), None)
+            if not worker:
+                self.respond(404, {"error": "Choose a known render worker."})
+                return
+            broker = pairing.broker
+            try:
+                with broker.lock:
+                    settings = broker.worker_power.get(identity, {})
+                    if action == "wake":
+                        if not settings.get("mac"):
+                            raise ValueError("Set the worker’s Wake-on-LAN MAC address first.")
+                        wake_worker(settings["mac"])
+                    elif action == "restart":
+                        if not worker["online"] or not worker["remote_restart"]:
+                            raise ValueError("Restart requires an online, individually paired HTTPS worker.")
+                        broker.restart_workers.add(identity)
+                    else:
+                        if action == "configure-wake":
+                            mac = value.lower().replace(":", "").replace("-", "")
+                            if mac and (not re.fullmatch(r"[a-f0-9]{12}", mac) or int(mac, 16) == 0
+                                        or int(mac[:2], 16) & 1):
+                                raise ValueError("Enter the worker’s Ethernet MAC address.")
+                            settings = settings | {"mac": mac}
+                        elif action == "keep-awake" and value in ("0", "1"):
+                            if value == "1" and not worker["can_keep_awake"]:
+                                raise ValueError("Keep awake requires a compatible macOS or Windows HTTPS worker.")
+                            settings = settings | {"keep_awake": value == "1"}
+                        else:
+                            raise ValueError("Unknown worker action.")
+                        updated = broker.worker_power | {identity: settings}
+                        write_publication_file(ROOT / "worker-power.json", json.dumps(updated))
+                        broker.worker_power = updated
+            except ValueError as exc:
+                self.respond(400, {"error": str(exc)})
+                return
+            except OSError as exc:
+                self.respond(503, {"error": f"The worker action could not be completed: {exc}"})
+                return
+            self.respond(202, {"ok": True})
+            return
         if url.path == "/worker-settings" and self.valid_host() and self.headers.get("X-Queuetie-Action") == "worker":
             params = parse_qs(url.query, keep_blank_values=True)
             identity = params.get("id", [""])[0]
             pool = params.get("pool", [""])[0].strip()
             draining = params.get("drain", [""])[0]
             broker = self.server.pairing.broker
-            if (identity not in {worker["id"] for worker in broker.snapshot()} or
+            if (identity not in {worker["id"] for worker in self.server.pairing.listed_workers()} or
                     len(pool) > 40 or not all(char.isalnum() or char in " _-" for char in pool) or
                     draining not in ("0", "1")):
                 self.respond(400, {"error": "Choose a known worker and enter a valid pool"})
@@ -2476,7 +2689,29 @@ class Handler(BaseHTTPRequestHandler):
                 raise ValueError("Invalid renderer version")
             if mode not in ("test", "full"):
                 raise ValueError("Unknown render mode")
-            if destination and not self.server.output_root:
+            output_root = self.server.output_root
+            project_output_root = None
+            if destination and getattr(renderer, "SUPPORTS_SHARED_ASSETS", False) and self.server.studio and os.environ.get("QUEUETIE_STUDIO_PROJECT_OUTPUTS") == "1":
+                system = platform_name()
+                source = source_system or system
+                if source not in PLATFORMS or not absolute(destination, source):
+                    raise ValueError("Blender must resolve the output to an absolute path before submitting.")
+                with database() as db:
+                    mappings = configured_mappings(db)
+                matches = match_asset_path(destination, source, mappings)
+                translated = mapped_path(destination, source, system, mappings)
+                if not matches or not translated:
+                    raise ValueError("Map the Blender output folder in Settings → Rendering & files → Shared asset folders.")
+                root = Path(matches[1][system])
+                target = Path(translated)
+                directory_output = destination.endswith(("/", chr(92)))
+                directory = target if directory_output else target.parent
+                if not root.is_dir() or not directory.resolve().is_relative_to(root.resolve()):
+                    raise ValueError("The mapped output must be inside an accessible project share on the manager.")
+                destination = str(target) + (os.sep if directory_output else "")
+                output_root = ""
+                project_output_root = root.resolve()
+            elif destination and not output_root:
                 if source_system and source_system != platform_name():
                     if source_system not in PLATFORMS or not absolute(destination, source_system):
                         raise ValueError("Invalid Blender output path")
@@ -2531,7 +2766,9 @@ class Handler(BaseHTTPRequestHandler):
                         package_native(raw, project)
                 else:
                     self.receive_submission(project, length)
-            destination = studio_destination(self.server.output_root, identifier, destination)
+            destination = studio_destination(output_root, identifier, destination)
+            if project_output_root is not None:
+                (folder / "output-share.json").write_text(json.dumps(str(project_output_root)), encoding="utf-8")
             if destination:
                 (folder / "output.json").write_text(json.dumps(destination), encoding="utf-8")
             with database() as db:
@@ -2586,7 +2823,10 @@ class Handler(BaseHTTPRequestHandler):
                             return
             elif action in ("assign", "assign_after"):
                 target = params.get("value", ["auto"])[0]
-                workers = self.server.pairing.broker.snapshot()
+                if target == "local" and not self.server.workstation.studio_rendering():
+                    self.respond(409, {"error": "This studio server is manager only. Choose Auto or a remote worker."})
+                    return
+                workers = self.server.pairing.listed_workers()
                 known = {worker["id"] for worker in workers} | {f"pool:{worker['pool']}" for worker in workers if worker["pool"]}
                 if target not in known | {"auto", "local"}:
                     self.respond(400, {"error": "Choose a worker listed in the dashboard"})
@@ -2657,8 +2897,12 @@ class Handler(BaseHTTPRequestHandler):
                 if (folder / ".snapshot").is_file():
                     shutil.copytree(original_folder / "asset-files", folder / "asset-files", copy_function=os.link)
                 if (original_folder / "output.json").exists():
-                    if self.server.output_root:
-                        previous = json.loads((original_folder / "output.json").read_text(encoding="utf-8"))
+                    output_share = original_folder / "output-share.json"
+                    if output_share.is_file():
+                        shutil.copyfile(output_share, folder / output_share.name)
+                    previous = json.loads((original_folder / "output.json").read_text(encoding="utf-8"))
+                    if (not output_share.is_file() and self.server.output_root
+                            and Path(previous).is_relative_to(Path(self.server.output_root).resolve() / identifier)):
                         output = studio_destination(self.server.output_root, replacement, previous)
                         (folder / "output.json").write_text(json.dumps(output), encoding="utf-8")
                     else:
@@ -2766,13 +3010,16 @@ def main(on_ready=None):
         with manager_lock(ROOT):
             if (ROOT / COPY_MARKER).exists():
                 raise RuntimeError("The queue copy was interrupted. Restore to a new folder from a complete backup.")
-            serve_manager(options, blender, cycles_device, on_ready)
+            while serve_manager(options, blender, cycles_device, on_ready):
+                on_ready = None
+                os.environ.pop("QUEUETIE_START_DRAINED", None)
     except RuntimeError as exc:
         parser.exit(1, f"{exc}\n")
 
 
 def serve_manager(options, blender, cycles_device, on_ready):
     server = RenderHTTPServer(("127.0.0.1", options.port), Handler)
+    server.restart_requested = False
     secret = os.environ.get("QUEUETIE_WORKER_KEY", "") if options.worker_bind else ""
     if secret and len(secret) < 24:
         raise RuntimeError("Set QUEUETIE_WORKER_KEY to a secret of at least 24 characters")
@@ -2786,12 +3033,20 @@ def serve_manager(options, blender, cycles_device, on_ready):
     server.pairing = pairing
     pairing.draining = os.environ.get("QUEUETIE_START_DRAINED") == "1"
     server.studio_update_lock = threading.Lock()
-    server.team = TeamAccess(server.network.active["team_host"])
+    server.team = TeamAccess(server.network.active["team_host"],
+                             require_tls=bool(studio_host and os.environ.get("QUEUETIE_STUDIO_SECURE_TEAMS") == "1"))
     server.output_root = os.environ.get("QUEUETIE_OUTPUT_ROOT", "")
     server.gateway_key = os.environ.get("QUEUETIE_GATEWAY_KEY", "")
     if server.gateway_key and len(server.gateway_key) < 24:
         raise RuntimeError("QUEUETIE_GATEWAY_KEY must be at least 24 characters")
     server.blender_version = executable_version(blender)
+    server.studio = bool(studio_host or studio_update_path() or os.environ.get("QUEUETIE_HEADLESS_STUDIO") == "1")
+    studio_default = None
+    if server.studio:
+        setting = os.environ.get("QUEUETIE_STUDIO_RENDERING", "")
+        if setting not in ("", "0", "1"):
+            raise RuntimeError("Set QUEUETIE_STUDIO_RENDERING to 0 or 1 for initial setup.")
+        studio_default = setting == "1" if setting else (ROOT / "queue.sqlite").exists()
     server.renderer_executable = blender
     with database() as db:
         queue_storage.migrate(db, renderer.MODULE_ID,
@@ -2810,6 +3065,12 @@ def serve_manager(options, blender, cycles_device, on_ready):
         queue_storage.interrupt_attempts(db)
         queue_state.transition(db, "recover")
         worker_settings = list(db.execute("SELECT id, alias, pool, draining FROM worker_settings"))
+    try:
+        pairing.broker.worker_power = json.loads((ROOT / "worker-power.json").read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        pass
+    except (OSError, ValueError):
+        print("Worker power preferences could not be read.", flush=True)
     pairing.broker.worker_aliases = {row["id"]: row["alias"] for row in worker_settings}
     pairing.broker.worker_settings = {row["id"]: (row["pool"], bool(row["draining"])) for row in worker_settings}
     for preview in (ROOT / "preview-cache").glob("preview-*"):
@@ -2821,7 +3082,8 @@ def serve_manager(options, blender, cycles_device, on_ready):
         except (OSError, ValueError) as exc:
             print(f"LAN worker setup: {exc}", flush=True)
     shutdown = threading.Event()
-    server.workstation = Workstation(ROOT / "workstation.json", blender, cycles_device, server.blender_version)
+    server.workstation = Workstation(ROOT / "workstation.json", blender, cycles_device,
+                                    server.blender_version, studio_default=studio_default)
     if not server.gateway_key:
         try:
             server.team.restore(server)
@@ -2856,6 +3118,11 @@ def serve_manager(options, blender, cycles_device, on_ready):
             pairing.listener.server_close()
         if previous_signal is not None:
             signal.signal(signal.SIGTERM, previous_signal)
+    if server.restart_requested:
+        options.port = server.server_port
+        if pairing.listener:
+            options.worker_port = pairing.listener.server_port
+    return server.restart_requested
 
 
 if __name__ == "__main__":

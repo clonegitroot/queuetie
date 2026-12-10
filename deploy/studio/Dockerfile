@@ -6,6 +6,6 @@ WORKDIR /app
 COPY queuetie.py queue_state.py queue_storage.py lan.py updates.py thumbnails.py asset_paths.py verified_assets.py dashboard.html /app/
 COPY addon/__init__.py addon/blender_manifest.toml /app/addon/
 COPY render_modules/ /app/render_modules/
-ENV QUEUETIE_DATA=/queue
+ENV QUEUETIE_DATA=/queue QUEUETIE_HEADLESS_STUDIO=1
 ENTRYPOINT ["python3", "-u", "/app/queuetie.py"]
 CMD ["--blender", "/opt/blender/blender", "--worker-bind", "0.0.0.0", "--cycles-device", "CPU"]

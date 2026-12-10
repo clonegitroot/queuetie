@@ -285,6 +285,105 @@ class FarmTest(unittest.TestCase):
         with urlopen(request, timeout=5) as response:
             return json.load(response)
 
+    def test_studio_participation_drains_current_frame_and_survives_restart(self):
+        self.stop_process(self.manager)
+        self.environment["QUEUETIE_DATA"] = str(self.root / "studio-queue")
+        self.environment["QUEUETIE_HEADLESS_STUDIO"] = "1"
+        key = "test-studio-gateway-secret-32-characters"
+        self.environment["QUEUETIE_GATEWAY_KEY"] = key
+        self.gateway_headers = {"X-Queuetie-Gateway": key, "X-Queuetie-User": "tester",
+                                "X-Queuetie-Role": "admin"}
+        self.manager = self.start_manager()
+        self.assertEqual(self.request("/studio-rendering"), {"enabled": False})
+        for headers in ({}, self.gateway_headers | {"X-Queuetie-Role": "artist"}):
+            req = Request(self.base + "/studio-rendering?enabled=1", data=b"",
+                          headers=headers | {"X-Queuetie-Action": "studio-rendering"})
+            with self.assertRaises(HTTPError) as rejected:
+                urlopen(req, timeout=5)
+            self.assertEqual(rejected.exception.code, 403)
+            rejected.exception.close()
+
+        job = self.submit("Studio mode", end=3)
+        self.until(lambda: "Waiting for a compatible render worker" in self.job(job)["error"])
+        with self.assertRaises(HTTPError) as rejected:
+            self.request("/queue-action", "queue", id=job, action="assign", value="local")
+        self.assertEqual(rejected.exception.code, 409)
+        rejected.exception.close()
+        self.request("/studio-rendering", "studio-rendering", enabled=1)
+        folder = Path(self.environment["QUEUETIE_DATA"]) / job
+        render_log = folder / "render.log"
+        self.until(lambda: render_log.exists() and "frame 1" in render_log.read_text())
+        self.request("/studio-rendering", "studio-rendering", enabled=0)
+        self.until(lambda: self.job(job)["state"] == "Queued" and len(self.job(job)["frames"]) == 1)
+        published = folder / "frame_0001.png"
+        original = (published.read_bytes(), published.stat().st_mtime_ns)
+        self.stop_process(self.manager)
+        self.manager = self.start_manager(extra_env={"QUEUETIE_STUDIO_RENDERING": "1"})
+        self.assertEqual(self.request("/studio-rendering"), {"enabled": False})
+        self.process("lan.py", self.worker_url, "--blender", self.blender,
+                     extra_env={"QUEUETIE_WORKER_KEY": self.key})
+        self.until(lambda: self.job(job)["state"] == "Complete")
+        self.assertEqual(len(self.job(job)["frames"]), 3)
+        log = render_log.read_text()
+        self.assertEqual(log.count("local Cycles device request"), 1)
+        self.assertEqual(log.count("rendered by LAN worker"), 2)
+        self.assertEqual((published.read_bytes(), published.stat().st_mtime_ns), original)
+
+    @unittest.skipUnless(os.environ.get("QUEUETIE_TEST_BLENDER"), "Set QUEUETIE_TEST_BLENDER to run real Blender.")
+    def test_studio_worker_publishes_to_the_mapped_project_share(self):
+        self.stop_process(self.manager)
+        studio_queue = self.root / "real-studio"
+        self.environment.update(QUEUETIE_DATA=str(studio_queue), QUEUETIE_HEADLESS_STUDIO="1",
+                                QUEUETIE_STUDIO_PROJECT_OUTPUTS="1")
+        self.blender = os.environ["QUEUETIE_TEST_BLENDER"]
+        self.manager = self.start_manager()
+        share = self.root / "Project storage"
+        share.mkdir()
+        source_system = "macos" if platform_name() == "windows" else "windows"
+        source_root = "/Volumes/Fixture" if source_system == "macos" else "X:/Fixture"
+        mapping = {source_system: source_root, platform_name(): str(share)}
+        req = Request(self.base + "/asset-mappings", data=json.dumps([mapping]).encode(),
+                      headers={"X-Queuetie-Action": "assets", "Content-Type": "application/json"})
+        with urlopen(req, timeout=5) as response:
+            self.assertEqual(response.status, 200)
+        self.assertEqual(self.request("/asset-folder-access", "asset-folder-access", folder=share),
+                         {"readable": True, "writable": True})
+
+        project = self.root / "fixture.blend"
+        setup = (
+            "import bpy; s=bpy.context.scene; s.render.engine='CYCLES'; s.cycles.device='CPU'; "
+            "s.cycles.samples=1; s.render.resolution_percentage=100; s.render.resolution_x=640; "
+            "s.render.resolution_y=360; s.render.filepath='//Shot/Render/frame-####'; "
+            f"bpy.ops.wm.save_as_mainfile(filepath={str(project)!r})"
+        )
+        subprocess.run([self.blender, "-b", "--factory-startup", "--python-exit-code", "1",
+                        "--python-expr", setup], check=True, capture_output=True, timeout=45)
+
+        def submit(name):
+            query = urlencode(dict(name=name, start=1, end=3, mode="full", batch_size=1,
+                                   source_system=source_system, output=source_root + "/Shot/Render/frame-####"))
+            req = Request(self.base + "/jobs?" + query, data=project.read_bytes(),
+                          headers={"Content-Type": "application/octet-stream"})
+            with urlopen(req, timeout=5) as response:
+                return json.load(response)["id"]
+
+        job = submit("Mapped delivery")
+        self.until(lambda: "Waiting for a compatible render worker" in self.job(job)["error"])
+        self.assertEqual(self.request("/attempts", id=job), [])
+        self.process("lan.py", self.worker_url, "--blender", self.blender,
+                     extra_env={"QUEUETIE_WORKER_KEY": self.key})
+        self.until(lambda: self.job(job)["state"] == "Complete", timeout=90)
+        attempts = self.request("/attempts", id=job)
+        self.assertEqual(len(attempts), 3)
+        self.assertTrue(all(attempt["executor"] != "Manager" for attempt in attempts))
+        frames = sorted((share / "Shot" / "Render").glob("*.png"))
+        self.assertEqual([frame.name for frame in frames], [f"frame-{n:04d}.png" for n in range(1, 4)])
+        verify = ("import bpy; " +
+                  f"assert all(tuple(bpy.data.images.load(file).size) == (640, 360) "
+                  f"for file in {[str(frame) for frame in frames]!r})")
+        subprocess.run([self.blender, "-b", "--factory-startup", "--python-exit-code", "1",
+                        "--python-expr", verify], check=True, capture_output=True, timeout=45)
+
     def test_setup_download_and_queue_name_survive_restart(self):
         self.assertEqual(self.request("/workers")["queue_name"], "")
         with urlopen(self.base + "/blender-extension.zip", timeout=5) as response:
@@ -485,6 +584,102 @@ class FarmTest(unittest.TestCase):
         self.manager = self.start_manager(bootstrap=bootstrap)
         self.assertEqual(self.request("/network-settings")["trust_code"], pin)
         claim(worker_endpoint(pin), self.worker_url, "right-worker")
+
+    def test_secure_worker_restart_and_deferred_upload_reconnect(self):
+        from lan import worker_endpoint, worker_pairing_details
+
+        spool = self.root / "staged"
+        spool.mkdir()
+        block_upload = self.root / "block-upload"
+        block_upload.touch()
+        bootstrap = f"""
+import socket
+from pathlib import Path
+import queuetie
+from lan import WorkerHandler
+
+post = WorkerHandler.do_POST
+def interrupted(handler):
+    if handler.path.startswith("/frame/") and Path({str(block_upload)!r}).exists():
+        handler.connection.shutdown(socket.SHUT_RDWR)
+        return
+    return post(handler)
+WorkerHandler.do_POST = interrupted
+queuetie.DISCOVERY_PORT = 0
+def wake(mac):
+    Path({str(self.root / "wake-packet")!r}).write_text(mac)
+queuetie.wake_worker = wake
+queuetie.main()
+"""
+        self.stop_process(self.manager)
+        self.environment["QUEUETIE_STUDIO_HOST"] = "127.0.0.1"
+        self.environment["QUEUETIE_STUDIO_RENDERING"] = "0"
+        self.manager = self.start_manager(bootstrap=bootstrap)
+        endpoint, token, pin = worker_pairing_details(self.request("/pair-worker", "pair")["link"])
+        self.process("lan.py", endpoint, "--blender", self.blender, "--host-trust-code", pin,
+                     extra_env={"QUEUETIE_WORKER_KEY": token, "QUEUETIE_WORKER_SPOOL": str(spool)})
+        worker = self.until(lambda: next((worker for worker in self.request("/workers")["workers"]
+                                        if worker["deferred_available"]), None))
+        worker_id = worker["id"]
+        self.request("/worker-command", "worker-command", id=worker_id, action="configure-wake",
+                     value="02:00:00:00:00:01")
+        self.request("/worker-command", "worker-command", id=worker_id, action="wake")
+        self.assertEqual((self.root / "wake-packet").read_text(), "020000000001")
+
+        shared = self.submit("Unpacked job", end=1)
+        self.until(lambda: "packed project" in self.job(shared)["error"])
+        self.assertEqual(self.request("/attempts", id=shared), [])
+        project, bundle = self.root / "source.blend", self.root / "packed.zip"
+        project.write_bytes(b"synthetic Blender scene")
+        system = platform_name()
+        build_bundle(bundle, project, [], "managed", lambda path: dependency_key(path, system))
+        params = urlencode(dict(name="Packed job", start=1, end=1, source_file=project,
+                                source_system=system, mode="full"))
+        request = Request(self.base + "/asset-jobs?" + params, data=bundle.read_bytes(),
+                          headers={"Content-Type": "application/octet-stream"})
+        with urlopen(request, timeout=5) as response:
+            identifier = json.load(response)["id"]
+        frame = self.until(lambda: next(spool.glob("*/frame_0001.png"), None))
+        original = frame.read_bytes()
+        manifest = frame.with_name("render.json")
+        self.assertEqual(json.loads(manifest.read_text())["frames"], {"frame_0001.png": "staged"})
+        self.assertEqual(self.job(identifier)["frames"], [])
+        self.request("/worker-command", "worker-command", id=worker_id, action="restart")
+        self.assertTrue(self.request("/workers")["workers"][0]["restart_pending"])
+        block_upload.unlink()
+        self.until(lambda: self.job(identifier)["state"] == "Complete")
+        self.until(lambda: json.loads(manifest.read_text())["frames"]["frame_0001.png"] == "uploaded")
+        self.assertEqual((self.root / "queue" / identifier / "frame_0001.png").read_bytes(), original)
+        self.until(lambda: "Restarting the queuetie worker session" in (self.root / "test.log").read_text())
+
+        self.request("/manager-restart", "manager-restart")
+        # A second readiness line comes from the same manager process and port.
+        self.assertEqual(self.manager.stdout.readline().strip().split()[-1], self.base)
+        self.until(lambda: any(worker["id"] == worker_id and worker["wake_configured"] and worker["online"]
+                              for worker in self.request("/workers")["workers"]))
+        self.assertEqual(self.job(identifier)["state"], "Complete")
+
+        block_upload.touch()
+        retry = Request(self.base + "/asset-jobs?" + params, data=bundle.read_bytes(),
+                        headers={"Content-Type": "application/octet-stream"})
+        with urlopen(retry, timeout=5) as response:
+            interrupted = json.load(response)["id"]
+        retained = self.until(lambda: next((image for image in spool.glob("*/frame_0001.png")
+                                           if image != frame), None))
+        with closing(sqlite3.connect(self.root / "queue" / "queue.sqlite")) as db:
+            attempt = db.execute("SELECT id FROM attempts WHERE job_id = ?", (interrupted,)).fetchone()[0]
+        self.stop_process(self.manager)
+        self.manager = self.start_manager(bootstrap=bootstrap)
+        block_upload.unlink()
+        saved = Request(self.worker_url + "/frame/" + attempt, data=retained.read_bytes(), headers={
+            "Authorization": "Bearer " + token, "X-Queuetie-Worker": worker_id})
+        with self.assertRaises(HTTPError) as rejected:
+            worker_endpoint(pin)(saved, timeout=5)
+        self.assertEqual(rejected.exception.code, 410)
+        rejected.exception.close()
+        self.assertEqual(retained.read_bytes(), original)
+        self.assertEqual(self.job(interrupted)["frames"], [])
+        self.assertEqual((self.root / "queue" / identifier / "frame_0001.png").read_bytes(), original)
 
     def test_asset_check_reports_only_configured_manager_roots(self):
         from asset_paths import platform_name
@@ -1487,10 +1682,17 @@ class FarmTest(unittest.TestCase):
         claim(paired, "test-worker", 204)
         claim(paired, "other-worker", 403)
 
+        self.request("/worker-settings", "worker", id="test-worker", name="Render fixture", pool="Studio", drain=0)
         self.stop_process(self.manager)
         self.manager = self.start_manager()
+        offline, = self.request("/workers")["workers"]
+        self.assertEqual((offline["id"], offline["name"], offline["pool"]), ("test-worker", "Render fixture", "Studio"))
+        self.assertFalse(offline["online"])
+        self.assertFalse(offline["rendering"])
         claim(paired, "test-worker", 204)
+        self.assertTrue(self.request("/workers")["workers"][0]["online"])
         self.assertEqual(self.request("/revoke-worker", "worker", id="test-worker")["revoked"], 1)
+        self.assertEqual(self.request("/workers")["workers"], [])
         claim(paired, "test-worker", 403)
         replacement = invite()
         claim(replacement, "test-worker", 204)
@@ -1520,6 +1722,8 @@ class FarmTest(unittest.TestCase):
             ("/jobs", "submit", {"name": "Denied", "start": 1, "end": 1}),
             ("/update-drain", "update-drain", {"action": "resume"}),
             ("/pair-worker", "pair", {}),
+            ("/manager-restart", "manager-restart", {}),
+            ("/worker-command", "worker-command", {"id": worker, "action": "restart"}),
         ):
             with self.subTest(route=route), self.assertRaises(HTTPError) as denied:
                 self.request(route, command, **values)
