@@ -14,6 +14,11 @@
 ### Wire and data contracts
 
 - Management uses HTTP and JSON under unversioned paths such as `/jobs`, `/workers`, and `/queue-action`. Job uploads are streamed. The loopback listener grants local administrator access, or accepts trusted gateway identity headers when configured. The optional LAN team listener keeps unredeemed invites in memory and stores its port and hashed member credentials in SQLite. Members can reuse their existing dashboard endpoint after a host restart. Local administrators can revoke individual team memberships.
+- A team invite without a worker link is redeemed in the browser. The team
+  endpoint returns 409 without redeeming it if a workstation requests a worker
+  connection. The browser redemption response and worker-enabled invitations
+  retain their wire format. Older hosts may still consume the invite when a
+  workstation tries to join.
 - Worker routes live on a separate listener. Workers claim via `GET /claim`, download snapshots, renew leases, and post individual frames or failure reports. A bearer credential authorizes the worker, while the assignment token and assigned identity authorize the execution. The worker protocol has compatibility defaults for older PNG-only clients. Adapter API v2 is a separate interface.
 - Workers that advertise protocol 2 negotiate through the existing capability header. The manager uses the same capability checks during scheduling and claim. Legacy claim routes and assignment fields remain available.
 - Job rows use `Queued`, `Rendering`, `Paused`, `Failed`, `Complete`, `Finished`, `Aborted`, and `Canceled` when an active job is replaced. State-changing writes check their allowed source states in the same SQL statement. Startup interrupts running attempts and requeues rendering jobs, applying deferred reassignment if present.

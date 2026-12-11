@@ -1862,6 +1862,18 @@ queuetie.main()
             with urlopen(request, timeout=5) as response:
                 return json.load(response)
 
+        read_only = self.request("/team/invite", "team", name="Viewer", role="viewer")["link"]
+        with self.assertRaises(HTTPError) as requires_worker:
+            configure("join-team", read_only.encode())
+        with requires_worker.exception as response:
+            self.assertEqual(response.code, 409)
+            self.assertIn("directly in a browser", json.load(response)["error"])
+        base, token = read_only.split("/#", 1)
+        browser_join = Request(base + "/team/join", data=b"", headers={"X-Queuetie-Invite": token})
+        with urlopen(browser_join, timeout=5) as response:
+            self.assertEqual(response.status, 204)
+            self.assertIn("Set-Cookie", response.headers)
+
         link = self.request("/team/invite", "team", name="Artist", role="artist", render="yes")["link"]
         self.assertTrue(configure("join-team", link.encode())["shared_queue"])
         workers = self.until(lambda: [entry for entry in self.request("/workers")["workers"] if entry["online"]])

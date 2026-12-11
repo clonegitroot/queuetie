@@ -1,5 +1,49 @@
 # Progress
 
+## 2026-12-11 — Graphical backup and restore on Windows and Linux
+
+- **Windows** — The native launcher uses the stopped-queue copy service
+  through Blender's bundled Python. A verified restore selects a new queue
+  folder for the next start. Exact-commit installer checks copied and
+  restored a disposable queue, compared SQLite and frame bytes, and started
+  the restored queue on Windows.
+- **Linux** — The Debian package installs **queuetie Queue Backup** and the
+  portable suite includes the same tool. Zenity handles the dialogs. The
+  Ubuntu job opened and canceled the real dialog in Xvfb, rehearsed backup
+  and restore with scripted dialog selections, verified bytes and hardlinks,
+  rejected an existing destination, and started the restored queue. The
+  launcher reads the restored path next time it starts.
+- **Migration and rollback** — No queue migration. Explicit
+  `QUEUETIE_DATA` still takes precedence. Both workflows require independent
+  destinations and preserve the original and backup. A copy refuses to run
+  while the manager or its desktop update supervisor owns the queue.
+
+CI evidence is on the [validation branch](https://github.com/clonegitroot/queuetie/actions/runs/48682948855).
+The stable release gate remains open for the full audience walkthrough and
+physical QTS and Wake-on-LAN acceptance.
+
+## 2026-12-11 — Team queue walkthrough and invite recovery
+
+A disposable browser session showed the viewer's read-only queue. A second
+workstation joined a studio as a producer, saved high priority, switched
+to the local queue and returned to the studio with the priority intact.
+The rehearsal exposed an invite consumption issue. The updated host
+leaves browser-only invites available if a desktop workstation asks to
+redeem them. The updated client explains where to open the invite. Older
+hosts retain their existing invite behavior. The role and saved-switching
+farm regressions passed, including browser redemption of the same invite.
+
+## 2026-12-11 — 0.3.3 prerelease published
+
+[GitHub v0.3.3](https://github.com/clonegitroot/queuetie/releases/tag/v0.3.3)
+targets commit `9c6ac72de42dd87a2835a2701f7eadedc116048b`. All five
+GitHub validation jobs passed. The signed macOS startup check and real
+Blender worker delivery passed on the release source. All eight public
+packages matched the uploaded SHA-256 manifest. The stable update feed
+still serves v0.3.1. The English and German Heystudio project pages link
+to the prerelease alongside the stable downloads. The full-overhaul
+acceptance remains open.
+
 ## 2026-12-11 — Graphical queue backup and restore on macOS
 
 The launcher exposes backup and restore under **Setup and diagnostics**

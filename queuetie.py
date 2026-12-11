@@ -1692,6 +1692,11 @@ if (token) {
 TEAM_COOKIE = "queuetie_team={}; Path=/; HttpOnly; SameSite=Strict; Max-Age=31536000"
 
 
+WORKSTATION_INVITE_REQUIRED = (
+    "Open this invite directly in a browser. To connect it here, ask the host to allow workstation rendering."
+)
+
+
 class TeamAccess:
     def __init__(self, advertised_host, *, require_tls=False):
         self.lock = threading.Lock()
@@ -1742,17 +1747,22 @@ class TeamAccess:
             suffix = f"&sha256={pin}" if pin else ""
             return f"{scheme}://{self.advertised_host or host}:{port}/#{token}{suffix}"
 
-    def join(self, token):
+    def join(self, token, *, workstation=False):
         with self.lock:
-            invite = self.invites.pop(token, None)
-            now = monotonic()
-            if invite is None or invite[2] <= now:
+            invite = self.invites.get(token)
+            if invite is None:
                 return None
+            if invite[2] <= monotonic():
+                self.invites.pop(token)
+                return None
+            if workstation and not invite[3]:
+                raise ValueError(WORKSTATION_INVITE_REQUIRED)
             session = secrets.token_urlsafe(32)
             digest = hashlib.sha256(session.encode()).hexdigest()
             with database() as db:
                 db.execute("INSERT INTO team_members VALUES (?, ?, ?, ?, ?)",
                            (uuid4().hex, digest, *invite[:2], time()))
+            self.invites.pop(token)
             return session, invite[3]
 
     def user(self, cookie):
@@ -2149,8 +2159,12 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         url = urlsplit(self.path)
         if self.valid_host() and self.team_client() and url.path == "/team/join":
+            workstation = self.headers.get("X-Queuetie-Workstation") == "1"
             try:
-                joined = self.server.team.join(self.headers.get("X-Queuetie-Invite", ""))
+                joined = self.server.team.join(self.headers.get("X-Queuetie-Invite", ""), workstation=workstation)
+            except ValueError as exc:
+                self.respond(409, {"error": str(exc)})
+                return
             except sqlite3.Error:
                 self.respond(503, {"error": "Team access is temporarily unavailable"})
                 return
@@ -2158,7 +2172,7 @@ class Handler(BaseHTTPRequestHandler):
                 self.respond(403, {"error": "Invite invalid or expired"})
                 return
             session, worker_link = joined
-            if self.headers.get("X-Queuetie-Workstation") == "1":
+            if workstation:
                 self.respond(200, {"session": session, "worker_link": worker_link})
                 return
             self.send_response(204)
@@ -2302,6 +2316,11 @@ class Handler(BaseHTTPRequestHandler):
                                 "X-Queuetie-Invite": token, "X-Queuetie-Workstation": "1"})
                             with worker_endpoint(team_pin)(request, timeout=5) as response:
                                 joined = json.load(response)
+                        except HTTPError as exc:
+                            with exc:
+                                if exc.code == 409:
+                                    raise ValueError(WORKSTATION_INVITE_REQUIRED) from exc
+                            raise ValueError("Unable to join. Confirm the host is online and use a fresh workstation invite.") from exc
                         except (OSError, ValueError) as exc:
                             raise ValueError("Unable to join. Confirm the host is online and use a fresh workstation invite.") from exc
                         link = joined.get("worker_link", "")
