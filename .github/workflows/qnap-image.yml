@@ -1,5 +1,7 @@
 name: Build QNAP image candidate
 on:
+  push:
+    branches: [validation/qnap-0.3.4]
   workflow_dispatch:
 
 permissions:
@@ -21,6 +23,8 @@ jobs:
       DOCKER_API_VERSION: "1.43"
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: daf945b7c402ba5c0c8d933cb7d3d65a4ead1acf
       - run: packaging/build-qnap-image.sh "$RUNNER_TEMP/qnap"
       - uses: actions/upload-artifact@v4
         with:
