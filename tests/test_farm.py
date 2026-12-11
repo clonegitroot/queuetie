@@ -333,8 +333,10 @@ class FarmTest(unittest.TestCase):
     def test_studio_worker_publishes_to_the_mapped_project_share(self):
         self.stop_process(self.manager)
         studio_queue = self.root / "real-studio"
+        self.environment.pop("QUEUETIE_STUDIO_PROJECT_OUTPUTS", None)
         self.environment.update(QUEUETIE_DATA=str(studio_queue), QUEUETIE_HEADLESS_STUDIO="1",
-                                QUEUETIE_STUDIO_PROJECT_OUTPUTS="1")
+                                QUEUETIE_STUDIO_UPDATES=str(self.root / "studio-runtime"),
+                                QUEUETIE_OUTPUT_ROOT="/queue/outputs")
         self.blender = os.environ["QUEUETIE_TEST_BLENDER"]
         self.manager = self.start_manager()
         share = self.root / "Project storage"
@@ -600,9 +602,11 @@ from lan import WorkerHandler
 
 post = WorkerHandler.do_POST
 def interrupted(handler):
-    if handler.path.startswith("/frame/") and Path({str(block_upload)!r}).exists():
-        handler.connection.shutdown(socket.SHUT_RDWR)
-        return
+    if handler.path.startswith("/frame/"):
+        Path({str(self.root / "upload-attempt")!r}).touch()
+        if Path({str(block_upload)!r}).exists():
+            handler.connection.shutdown(socket.SHUT_RDWR)
+            return
     return post(handler)
 WorkerHandler.do_POST = interrupted
 queuetie.DISCOVERY_PORT = 0
@@ -615,9 +619,32 @@ queuetie.main()
         self.environment["QUEUETIE_STUDIO_HOST"] = "127.0.0.1"
         self.environment["QUEUETIE_STUDIO_RENDERING"] = "0"
         self.manager = self.start_manager(bootstrap=bootstrap)
-        endpoint, token, pin = worker_pairing_details(self.request("/pair-worker", "pair")["link"])
-        self.process("lan.py", endpoint, "--blender", self.blender, "--host-trust-code", pin,
-                     extra_env={"QUEUETIE_WORKER_KEY": token, "QUEUETIE_WORKER_SPOOL": str(spool)})
+        link = self.request("/pair-worker", "pair")["link"]
+        _, token, pin = worker_pairing_details(link)
+        station = self.process("queuetie.py", "--blender", self.blender, "--port", "0", extra_env={
+            "QUEUETIE_STUDIO_HOST": "", "QUEUETIE_STUDIO_RENDERING": "",
+            "QUEUETIE_DATA": str(self.root / "worker-queue")})
+        workstation = station.stdout.readline().strip().split()[-1]
+
+        def configure(action, body="", **params):
+            url = workstation + "/workstation?" + urlencode(dict(action=action, **params))
+            request = Request(url, data=body.encode(), headers={"X-Queuetie-Action": "workstation"})
+            with urlopen(request, timeout=5) as response:
+                return json.load(response)
+
+        with self.assertRaises(HTTPError) as off:
+            configure("pause-uploads")
+        self.assertEqual(off.exception.code, 409)
+        off.exception.close()
+        self.assertTrue(configure("spool", str(spool))["spool_enabled"])
+        self.assertFalse(configure("spool", str(spool), enabled="0")["spool_enabled"])
+        self.assertEqual(configure("spool", str(spool), enabled="1")["spool_folder"], str(spool))
+        self.assertTrue(configure("pause-uploads")["uploads_paused"])
+        with self.assertRaises(HTTPError) as held:
+            configure("spool", str(spool), enabled="0")
+        self.assertEqual(held.exception.code, 409)
+        held.exception.close()
+        configure("join", link)
         worker = self.until(lambda: next((worker for worker in self.request("/workers")["workers"]
                                         if worker["deferred_available"]), None))
         worker_id = worker["id"]
@@ -644,13 +671,19 @@ queuetie.main()
         manifest = frame.with_name("render.json")
         self.assertEqual(json.loads(manifest.read_text())["frames"], {"frame_0001.png": "staged"})
         self.assertEqual(self.job(identifier)["frames"], [])
+        self.until(lambda: self.request("/workers")["workers"][0]["task_staged"] == 1)
+        self.assertFalse((self.root / "upload-attempt").exists())
+        self.assertFalse(configure("resume-uploads")["uploads_paused"])
+        self.until((self.root / "upload-attempt").is_file)
         self.request("/worker-command", "worker-command", id=worker_id, action="restart")
         self.assertTrue(self.request("/workers")["workers"][0]["restart_pending"])
         block_upload.unlink()
         self.until(lambda: self.job(identifier)["state"] == "Complete")
         self.until(lambda: json.loads(manifest.read_text())["frames"]["frame_0001.png"] == "uploaded")
         self.assertEqual((self.root / "queue" / identifier / "frame_0001.png").read_bytes(), original)
-        self.until(lambda: "Restarting the queuetie worker session" in (self.root / "test.log").read_text())
+        self.until(lambda: any(worker["id"] == worker_id and worker["online"]
+                              and not worker["restart_pending"]
+                              for worker in self.request("/workers")["workers"]))
 
         self.request("/manager-restart", "manager-restart")
         # A second readiness line comes from the same manager process and port.

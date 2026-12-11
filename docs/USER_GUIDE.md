@@ -4,7 +4,7 @@ queuetie is a local-first render manager for creatives. Run it on a workstation 
 
 ## Install the full suite
 
-Download [queuetie 0.3.4](https://github.com/clonegitroot/queuetie/releases/tag/v0.3.4). For an upgrade, stop the manager and back up your queue first.
+Download [queuetie 0.3.5](https://github.com/clonegitroot/queuetie/releases/tag/v0.3.5). For an upgrade, stop the manager and back up your queue first.
 
 Install Blender 4.5 or later. Each suite includes the desktop entry point,
 a LAN worker, and the same Blender extension. The packaged launchers use
@@ -12,11 +12,11 @@ Blender’s Python runtime.
 
 | Platform | Install | Open queuetie |
 | --- | --- | --- |
-| macOS | [DMG](https://github.com/clonegitroot/queuetie/releases/download/v0.3.4/queuetie-macos.dmg) | Drag **queuetie.app** into Applications |
-| Windows | [Setup EXE](https://github.com/clonegitroot/queuetie/releases/download/v0.3.4/queuetie-windows-setup.exe) | Choose **queuetie** from Start |
-| Linux | [Debian/Ubuntu package](https://github.com/clonegitroot/queuetie/releases/download/v0.3.4/queuetie-linux.deb) or [portable archive](https://github.com/clonegitroot/queuetie/releases/download/v0.3.4/queuetie-linux.tar.gz) | Choose **queuetie** from the app menu or run **./Start-Manager.sh** from the archive |
+| macOS | [DMG](https://github.com/clonegitroot/queuetie/releases/download/v0.3.5/queuetie-macos.dmg) | Drag **queuetie.app** into Applications |
+| Windows | [Setup EXE](https://github.com/clonegitroot/queuetie/releases/download/v0.3.5/queuetie-windows-setup.exe) | Choose **queuetie** from Start |
+| Linux | [Debian/Ubuntu package](https://github.com/clonegitroot/queuetie/releases/download/v0.3.5/queuetie-linux.deb) or [portable archive](https://github.com/clonegitroot/queuetie/releases/download/v0.3.5/queuetie-linux.tar.gz) | Choose **queuetie** from the app menu or run **./Start-Manager.sh** from the archive |
 
-In Blender, choose **Preferences → Get Extensions → Install from Disk** and select **Install in Blender.zip** from your suite. Enable Blender’s **Allow Online Access**. A [standalone copy of the extension](https://github.com/clonegitroot/queuetie/releases/download/v0.3.4/queuetie-0.3.4.zip) is also available.
+In Blender, choose **Preferences → Get Extensions → Install from Disk** and select **Install in Blender.zip** from your suite. Enable Blender’s **Allow Online Access**. A [standalone copy of the extension](https://github.com/clonegitroot/queuetie/releases/download/v0.3.5/queuetie-0.3.5.zip) is also available.
 
 The Mac app is ad hoc signed. The Windows installer is unsigned. If Blender is installed in a custom location, select its executable in the desktop app. The portable launchers also accept `QUEUETIE_BLENDER`.
 
@@ -192,12 +192,19 @@ network addresses or computer names.
 
 ## Deferred delivery over a VPN
 
-On the computer that will render, set an existing writable folder under
-**Workers → This computer → Deferred delivery (VPN)**. Use **Browse folders**
-to choose it, then **Save folder**. Leave the field blank
-to turn it off. A command-line or portable worker can use the same mode
-with `QUEUETIE_WORKER_SPOOL` set to an absolute local folder. Connect using
-an individual HTTPS pairing link from the matching manager build.
+On the computer that will render for another queue, open **Settings →
+This computer → Deferred delivery (VPN)**. Enable deferred delivery,
+choose an existing writable local render folder, and save. Turning the
+setting off keeps the selected folder for later. A portable or
+command-line worker can use `QUEUETIE_WORKER_SPOOL` with an absolute
+local folder. Use an individual HTTPS pairing link from the manager.
+
+With deferred delivery enabled, choose **Pause uploads** to keep collecting frames locally during the
+current assignment. An upload already underway can finish. When the
+assignment is finished and uploads are paused, the worker waits before
+taking more work. Choose **Resume uploads** to send the locally staged
+frames while the assignment is still valid. Resume uploads before turning deferred delivery off. The local render folder
+holds a copy. Final delivery uses the job's saved output destination.
 
 In Blender, choose **Managed snapshot** under **External assets** and submit
 a **Full Render**. Queuetie packages and verifies the supported dependencies.

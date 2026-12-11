@@ -1,5 +1,51 @@
 # Progress
 
+## 2026-12-11 — QNAP output routing and VPN upload controls
+
+New Blender submissions on older QNAP images using the standard
+`/queue/outputs` root default to mapped project output when the image
+does not specify a policy. Explicit centralized delivery remains
+available. Previously queued jobs and published files keep their paths.
+
+The workstation's VPN setting has a separate enable switch and saved
+folder. Upload pause and resume are independent of render pause. An
+in-flight upload can finish. While paused, the worker can finish and
+stage the current assignment and continues heartbeat renewal while
+connected. It waits before requesting another assignment. If the lease
+expires, staged files remain for manual recovery and a stale upload
+cannot replace the manager's result. Existing configured folders remain
+enabled by default. No queue migration is needed.
+Verification on macOS used real Blender and a disposable manager with the
+older QNAP environment. A normal render delivered three readable frames
+to the mapped Blender destination. The TLS workstation regression
+verified upload controls are limited to VPN mode, observed a
+heartbeat while a staged frame remained local, resumed the same bytes,
+and rejected stale publication after a manager restart.
+
+
+## 2026-12-11 — 0.3.4 stable release published
+
+[GitHub v0.3.4](https://github.com/clonegitroot/queuetie/releases/tag/v0.3.4)
+targets commit `daf945b7c402ba5c0c8d933cb7d3d65a4ead1acf`.
+All five [release CI jobs](https://github.com/clonegitroot/queuetie/actions/runs/48756609422)
+passed. The signed macOS launcher started on a disposable queue and the
+real Blender worker delivered frames to a mapped test share. The prior
+stable supervisor rolled back a deliberately broken candidate and then
+installed the exact 0.3.4 runtime. A second disposable 0.3.2 launcher
+installed 0.3.4 from the public update feed and retained queue metadata.
+
+The [QNAP build](https://github.com/clonegitroot/queuetie/actions/runs/48756717113)
+exported and re-imported the classic AMD64 archive using Docker Engine 24.
+The downloaded public packages, image and Compose file matched their
+published SHA-256 manifests. The image digest is
+`1785dbe413153f9e584f2cb966fd1efed26a7bddbce68cdb65942cdefcf37d33`.
+Physical server deployment was deferred at the owner's request. Physical
+Wake-on-LAN was outside the release verification. GitHub's main README
+links to the new downloads. After the hosting SSH session was reopened,
+the site database and theme were backed up privately. The English and
+German Vibes pages were updated and verified, including the stable
+desktop, QNAP image and Compose downloads.
+
 ## 2026-12-11 — Graphical backup and restore on Windows and Linux
 
 - **Windows** — The native launcher uses the stopped-queue copy service
@@ -18,9 +64,11 @@
   destinations and preserve the original and backup. A copy refuses to run
   while the manager or its desktop update supervisor owns the queue.
 
-CI evidence is on the [validation branch](https://github.com/clonegitroot/queuetie/actions/runs/48682948855).
-The stable release gate remains open for the full audience walkthrough and
-physical QTS and Wake-on-LAN acceptance.
+The [complete validation run](https://github.com/clonegitroot/queuetie/actions/runs/48683566569)
+passed on the source that also includes the invite fix. The stable channel
+still serves 0.3.2. Physical QTS and Wake-on-LAN acceptance and the full
+audience walkthrough remain open. The QNAP responds to an SSH connection,
+but the current environment has no trusted host key for that endpoint.
 
 ## 2026-12-11 — Team queue walkthrough and invite recovery
 

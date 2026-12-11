@@ -832,18 +832,18 @@ class StagedFrames:
 
 
 def worker_loop(url, secret, blender, device, version="", identity=None, shutdown=None, on_contact=None,
-                can_claim=None, certificate_pin="", finish_requested=None, spool_folder=None):
+                can_claim=None, certificate_pin="", finish_requested=None, spool_folder=None, uploads_paused=None):
     identity = identity or uuid4().hex
     shutdown = shutdown or threading.Event()
     while not shutdown.is_set() and not (finish_requested and finish_requested.is_set()):
         if not worker_session(url, secret, blender, device, version, identity, shutdown, on_contact,
-                              can_claim, certificate_pin, finish_requested, spool_folder):
+                              can_claim, certificate_pin, finish_requested, spool_folder, uploads_paused):
             return
         print("Restarting the queuetie worker session.", flush=True)
 
 
 def worker_session(url, secret, blender, device, version="", identity=None, shutdown=None, on_contact=None,
-                can_claim=None, certificate_pin="", finish_requested=None, spool_folder=None):
+                can_claim=None, certificate_pin="", finish_requested=None, spool_folder=None, uploads_paused=None):
     identity = identity or uuid4().hex
     shutdown = shutdown or threading.Event()
     device = resolve_device(blender, device)
@@ -939,6 +939,12 @@ def worker_session(url, secret, blender, device, version="", identity=None, shut
                 retry_until = None
                 size = image_path.stat().st_size
                 while not revoked.is_set() and not shutdown.is_set():
+                    if staged and uploads_paused and uploads_paused():
+                        # Heartbeats continue on their own thread. The manual
+                        # hold does not spend the network retry window.
+                        retry_until = None
+                        revoked.wait(.25)
+                        continue
                     remaining = (15 if retry_until is None else
                                  min(5, retry_until - time.monotonic(), last_seen + lease_seconds - time.monotonic()))
                     if remaining <= 0:

@@ -754,7 +754,8 @@ class Workstation:
                 worker_loop(address, secret, self.blender, self.device, self.version,
                             identity=self.settings["identity"], shutdown=shutdown, on_contact=contact,
                             can_claim=lambda: self.studio_rendering() and not self.settings["paused"], certificate_pin=pin,
-                            finish_requested=finish_requested, spool_folder=self.spool_folder)
+                            finish_requested=finish_requested, spool_folder=self.spool_folder,
+                            uploads_paused=self.uploads_paused)
             except (SystemExit, OSError, ValueError) as exc:
                 self.error = str(exc)
 
@@ -763,25 +764,46 @@ class Workstation:
 
     def spool_folder(self):
         with self.lock:
-            return self.settings.get("spool_folder", os.environ.get("QUEUETIE_WORKER_SPOOL", ""))
+            folder = self.settings.get("spool_folder", os.environ.get("QUEUETIE_WORKER_SPOOL", ""))
+            return folder if self.settings.get("spool_enabled", bool(folder)) else ""
 
-    def set_spool_folder(self, raw):
+    def uploads_paused(self):
+        with self.lock:
+            return self.settings.get("uploads_paused", False)
+
+    def set_uploads_paused(self, paused):
+        with self.lock:
+            folder = self.settings.get("spool_folder", os.environ.get("QUEUETIE_WORKER_SPOOL", ""))
+            if paused and not self.settings.get("spool_enabled", bool(folder)):
+                raise ValueError("Enable VPN deferred delivery before pausing uploads.")
+            self.save(self.settings | {"uploads_paused": paused})
+
+    def set_spool_folder(self, raw, enabled=None):
+        enabled = bool(raw) if enabled is None else enabled
+        if enabled and not raw:
+            raise ValueError("Choose a local folder before enabling deferred delivery.")
         if raw:
             folder = Path(raw).expanduser()
             if not folder.is_absolute():
                 raise ValueError("Enter an absolute folder path on this workstation.")
-            with tempfile.NamedTemporaryFile(dir=folder, prefix=".queuetie-check-"):
-                pass
+            if enabled:
+                with tempfile.NamedTemporaryFile(dir=folder, prefix=".queuetie-check-"):
+                    pass
             raw = str(folder)
         with self.lock:
-            self.save(self.settings | {"spool_folder": raw})
+            if not enabled and self.settings.get("uploads_paused"):
+                raise ValueError("Resume uploads before turning off deferred delivery.")
+            self.save(self.settings | {"spool_folder": raw, "spool_enabled": enabled})
 
     def status(self):
         with self.lock:
             helping = bool(self.settings["link"])
             connections = self.settings["connections"]
+            folder = self.settings.get("spool_folder", os.environ.get("QUEUETIE_WORKER_SPOOL", ""))
             return {"helping": helping, "paused": self.settings["paused"],
-                    "spool_folder": self.settings.get("spool_folder", os.environ.get("QUEUETIE_WORKER_SPOOL", "")),
+                    "spool_folder": folder,
+                    "spool_enabled": self.settings.get("spool_enabled", bool(folder)),
+                    "uploads_paused": self.settings.get("uploads_paused", False),
                     "shared_queue": bool(self.settings["queue"]),
                     "online": helping and bool(self.thread and self.thread.is_alive())
                     and self.last_contact > 0 and monotonic() - self.last_contact < 20,
@@ -1724,7 +1746,7 @@ class TeamAccess:
         listener.team = self
         listener.is_team_listener = True
         listener.gateway_key = ""
-        for attr in ("pairing", "output_root", "blender_version", "renderer_executable", "studio_update_lock", "studio", "workstation"):
+        for attr in ("pairing", "output_root", "blender_version", "renderer_executable", "studio_update_lock", "studio", "studio_project_outputs", "workstation"):
             setattr(listener, attr, getattr(manager, attr))
         self.listener = listener
         threading.Thread(target=listener.serve_forever, daemon=True).start()
@@ -2289,7 +2311,7 @@ class Handler(BaseHTTPRequestHandler):
             identifier = params.get("id", [""])[0]
             name = params.get("name", [""])[0].strip()
             try:
-                if action not in ("join", "join-team", "switch", "forget", "leave", "pause", "resume", "spool"):
+                if action not in ("join", "join-team", "switch", "forget", "leave", "pause", "resume", "spool", "pause-uploads", "resume-uploads"):
                     raise ValueError("Unknown workstation action.")
                 link = ""
                 if action in ("join", "join-team"):
@@ -2305,7 +2327,13 @@ class Handler(BaseHTTPRequestHandler):
                     if not 0 <= size <= 4096:
                         raise ValueError("Enter a folder path of up to 4096 bytes.")
                     self.connection.settimeout(4)
-                    workstation.set_spool_folder(self.rfile.read(size).decode().strip())
+                    enabled = params.get("enabled", [None])[0]
+                    if enabled not in (None, "0", "1"):
+                        raise ValueError("Choose whether deferred delivery is enabled.")
+                    workstation.set_spool_folder(self.rfile.read(size).decode().strip(),
+                                                 None if enabled is None else enabled == "1")
+                elif action in ("pause-uploads", "resume-uploads"):
+                    workstation.set_uploads_paused(action == "pause-uploads")
                 elif action == "join-team":
                     base, token, team_pin = worker_pairing_details(link)
                     if base == f"http://127.0.0.1:{self.server.server_port}":
@@ -2715,7 +2743,7 @@ class Handler(BaseHTTPRequestHandler):
                 raise ValueError("Unknown render mode")
             output_root = self.server.output_root
             project_output_root = None
-            if destination and getattr(renderer, "SUPPORTS_SHARED_ASSETS", False) and self.server.studio and os.environ.get("QUEUETIE_STUDIO_PROJECT_OUTPUTS") == "1":
+            if destination and getattr(renderer, "SUPPORTS_SHARED_ASSETS", False) and self.server.studio and self.server.studio_project_outputs:
                 system = platform_name()
                 source = source_system or system
                 if source not in PLATFORMS or not absolute(destination, source):
@@ -3068,6 +3096,10 @@ def serve_manager(options, blender, cycles_device, on_ready):
     server.team = TeamAccess(server.network.active["team_host"],
                              require_tls=bool(studio_host and os.environ.get("QUEUETIE_STUDIO_SECURE_TEAMS") == "1"))
     server.output_root = os.environ.get("QUEUETIE_OUTPUT_ROOT", "")
+    project_outputs = os.environ.get("QUEUETIE_STUDIO_PROJECT_OUTPUTS")
+    server.studio_project_outputs = (project_outputs == "1" or
+                                     project_outputs is None and studio_update_path() is not None
+                                     and server.output_root == "/queue/outputs")
     server.gateway_key = os.environ.get("QUEUETIE_GATEWAY_KEY", "")
     if server.gateway_key and len(server.gateway_key) < 24:
         raise RuntimeError("QUEUETIE_GATEWAY_KEY must be at least 24 characters")

@@ -377,16 +377,7 @@ dialog img { max-width: 100%; max-height: 76vh; display: block; margin: 10px aut
         <h2 id="workstation-title">This computer</h2>
         <p id="workstation-state" role="status"></p>
         <div class="actions"><button type="button" id="workstation-pause">Pause local rendering</button></div>
-        <details>
-          <summary>Deferred delivery (VPN)</summary>
-          <p>Save rendered frames on this workstation before uploading. The queue must use HTTPS and the job must be a Managed snapshot.</p>
-          <form id="workstation-spool">
-            <label>Local render folder <input id="spool-folder" autocomplete="off" placeholder="Leave blank to turn off"></label>
-            <button type="button" id="browse-spool-folder">Browse folders</button>
-            <button type="submit">Save folder</button>
-            <small id="spool-status" role="status"></small>
-          </form>
-        </details>
+        <div class="actions"><button type="button" id="open-vpn-settings">Deferred delivery settings</button></div>
         <details id="workstation-saved" hidden>
           <summary>Manage saved queues</summary>
           <ul id="saved-queues"></ul>
@@ -484,6 +475,24 @@ dialog img { max-width: 100%; max-height: 76vh; display: block; margin: 10px aut
         <p id="studio-render-status" role="status"></p>
         <p id="studio-render-error" role="alert"></p>
       </section>
+  </div>
+  <div class="settings-grid" id="workstation-delivery-settings" hidden>
+    <h2 class="settings-scope">This computer</h2>
+    <section class="settings-card settings-section">
+      <h3 id="vpn-settings-heading" tabindex="-1">Deferred delivery (VPN)</h3>
+      <p>Keep a local copy while this computer renders managed snapshots for another queue. After reconnecting, queuetie uploads frames for delivery to the Blender output folder.</p>
+      <form id="workstation-spool">
+        <label><input id="spool-enabled" type="checkbox"> Enable deferred delivery</label>
+        <label>Local render folder <input id="spool-folder" autocomplete="off"></label>
+        <button type="button" id="browse-spool-folder">Browse folders</button>
+        <button type="submit">Save</button>
+        <small id="spool-status" role="status"></small>
+      </form>
+      <div class="actions">
+        <button type="button" id="toggle-uploads" disabled>Pause uploads</button>
+        <small id="upload-state" role="status"></small>
+      </div>
+    </section>
   </div>
   <div class="settings-grid">
     <h2 class="settings-scope">This browser</h2>
@@ -1005,21 +1014,43 @@ let workstationActionInFlight = false;
 let workstationStateRevision = 0;
 
 const spoolFolder = document.querySelector('#spool-folder');
+const spoolEnabled = document.querySelector('#spool-enabled');
+const spoolForm = document.querySelector('#workstation-spool');
+document.querySelector('#open-vpn-settings').onclick = () => {
+  selectPanel('settings');
+  document.querySelector('#vpn-settings-heading').focus();
+};
 const spoolStatus = document.querySelector('#spool-status');
+const uploadToggle = document.querySelector('#toggle-uploads');
+const uploadState = document.querySelector('#upload-state');
+uploadToggle.onclick = () => changeWorkstation(uploadToggle.dataset.action, '', {}, false, uploadState);
 document.querySelector('#browse-spool-folder').onclick = () => {
   browseLocalFolder(spoolFolder, spoolStatus, 'Choose a local render folder', 'Folder selected. Save to use it.');
 };
-document.querySelector('#workstation-spool').onsubmit = async event => {
+spoolForm.onsubmit = async event => {
   event.preventDefault();
   spoolStatus.textContent = '';
-  if (await changeWorkstation('spool', spoolFolder.value.trim())) spoolStatus.textContent = 'Saved.';
+  const saved = await changeWorkstation('spool', spoolFolder.value.trim(),
+    {enabled:spoolEnabled.checked ? '1' : '0'}, false, spoolStatus);
+  if (saved) spoolStatus.textContent = 'Saved.';
 };
 
 function showWorkstation(state) {
-  if (document.activeElement !== spoolFolder && spoolFolder.dataset.saved !== (state.spool_folder || '')) {
-    spoolFolder.value = state.spool_folder || '';
-    spoolFolder.dataset.saved = spoolFolder.value;
+  const folder = state.spool_folder || '';
+  const enabled = state.spool_enabled ?? Boolean(folder);
+  const spoolSnapshot = JSON.stringify([folder, enabled]);
+  if (spoolForm.dataset.saved !== spoolSnapshot) {
+    spoolEnabled.checked = enabled;
+    spoolFolder.value = folder;
+    spoolForm.dataset.saved = spoolSnapshot;
   }
+  uploadToggle.disabled = workstationActionInFlight || !enabled;
+  uploadToggle.textContent = state.uploads_paused ? 'Resume uploads' : 'Pause uploads';
+  uploadToggle.dataset.action = state.uploads_paused ? 'resume-uploads' : 'pause-uploads';
+  const deliveryStatus = state.uploads_paused
+    ? 'New uploads are paused. Current renders are still saved locally.'
+    : enabled ? 'Frames upload automatically when connected.' : '';
+  if (uploadState.textContent !== deliveryStatus) uploadState.textContent = deliveryStatus;
   const local = {id:'', name:'This computer', mode:'local'};
   const choices = [local, ...(state.connections || [])];
   const selected = choices.find(queue => queue.id === state.active) || local;
@@ -1075,7 +1106,7 @@ function showWorkstation(state) {
     : 'Rendering for ' + selected.name + '. New jobs stay on this computer.';
 }
 
-async function changeWorkstation(action, body, values = {}, fromHeader = false) {
+async function changeWorkstation(action, body, values = {}, fromHeader = false, feedback = workstationError) {
   if (workstationActionInFlight) return false;
   workstationActionInFlight = true;
   workstationStateRevision++;
@@ -1095,7 +1126,7 @@ async function changeWorkstation(action, body, values = {}, fromHeader = false) 
     showWorkstation(state);
     return true;
   } catch (error) {
-    (fromHeader ? queueSwitchStatus : workstationError).textContent = error.message;
+    (fromHeader ? queueSwitchStatus : feedback).textContent = error.message;
     queueSelect.value = activeWorkstationQueue ?? '';
     queueSelect.disabled = false;
     workstationConnect.querySelector('[type=submit]').disabled = false;
@@ -2721,6 +2752,7 @@ async function poll() {
     const station = await request('/workstation').catch(() => null);
     if (!workstationActionInFlight && stationRevision === workstationStateRevision) {
       workstationSettings.hidden = !station;
+      document.querySelector('#workstation-delivery-settings').hidden = !station;
       if (station) showWorkstation(station);
     }
     const studioRevision = studioRenderingRevision;

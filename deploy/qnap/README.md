@@ -106,9 +106,12 @@ headless studio defaults to manager only. `QUEUETIE_STUDIO_RENDERING=0`
 or `1` seeds the preference when the queue has no saved studio preference.
 Later changes use the dashboard. Previously submitted jobs keep their
 saved output locations. Leave any legacy output mount in place as long as
-jobs or historical files depend on it. New projects can use the mapped
-destination. If using the old centralized delivery policy is required,
-set `QUEUETIE_STUDIO_PROJECT_OUTPUTS=0` and keep its bind mount.
+jobs or historical files depend on it. New jobs with a Blender output path use the mapped destination. A
+runtime update also uses this policy for older QNAP images that supplied
+`/queue/outputs` without setting an output policy. For explicit
+centralized delivery, set `QUEUETIE_STUDIO_PROJECT_OUTPUTS=0` and keep its
+bind mount. If queuetie cannot map a configured Blender destination, it
+reports the mapping error. Existing jobs keep their saved destinations.
 
 When replacing an image that issued plain HTTP team invitations, create
 fresh HTTPS team invitations and rejoin from the workstation. Worker

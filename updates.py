@@ -10,7 +10,7 @@ import sys
 from urllib.error import HTTPError, URLError
 from urllib.request import HTTPSHandler, HTTPRedirectHandler, Request, build_opener
 
-VERSION = "0.3.4"
+VERSION = "0.3.5"
 REPOSITORY = "clonegitroot/queuetie"
 RELEASES = f"https://github.com/{REPOSITORY}/releases"
 API = f"repos/{REPOSITORY}/releases/latest"
