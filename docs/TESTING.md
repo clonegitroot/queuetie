@@ -9,6 +9,13 @@ python3 -m compileall -q queuetie.py queuety.py queue_state.py queue_storage.py 
 python3 -m unittest discover -s tests -v
 ```
 
+Run `node --test tests/dashboard-workers.test.cjs` to exercise the shipped
+worker renderer with a versioned online worker, a known offline worker and
+an injected rendering failure. The wake check spies on the command and
+does not send a network packet. For graphical acceptance, use a disposable
+queue with paired workers, disconnect one, and confirm the host and both
+workers remain listed. Verify the wake action and permission boundaries.
+
 For static validation, check the dashboard's inline JavaScript with `node --check` after extracting the script block, run `bash -n` on packaging shell scripts, and run `plutil -lint` on the macOS bundle plist. The macOS release build compiles and type-checks Swift. Windows CI compiles the C# desktop app and exercises launcher/installer entry points. Python and JavaScript have no configured project lint or semantic type-check command. See the [CI workflow](../.github/workflows/validate.yml).
 
 Check the After Effects script with `node --check < packaging/after-effects/Queuetie.jsx`. Run the Blender ownership fixture with `Blender -b --factory-startup --disable-autoexec --python-exit-code 1 --python tests/fixtures/blender-asset-preflight.py`. It creates a scratch scene, finds a missing image through a material, and verifies its object selection and submit settings. For a graphical check, open a scratch scene with a missing linked asset and confirm **Find in Scene** selects the object and reveals it in the Outliner.
@@ -163,6 +170,15 @@ For passcode pairing, select a trusted manager from the launcher and match the r
 
 ## Rehearse a stopped-queue restore
 
+For the macOS launcher controls, use a disposable queue containing a known
+job. Verify both copy actions are unavailable while the manager runs. Stop
+it, open **Setup and diagnostics**, and back up the queue to a new folder.
+Restore to another new folder, confirm the launcher selects it, then start
+the manager and compare the job, history and published files. Cancel a
+folder dialog and try an existing destination to check that the source and
+original destination stay intact.
+
+
 1. Generate a disposable queue on the source manager and complete a test render. Record job IDs, state, settings, output paths and a checksum of the delivered frames. Keep the example's external outputs under a disposable folder. Stop the manager and disconnect its workers.
 2. Copy the entire queue directory into a private backup, including `queue.sqlite`, SQLite sidecars if present, job folders and pairing state. For a queue with managed snapshots, use a copy or archive tool that preserves hardlinks within the queue. Back up files delivered outside the queue separately. External frame references and project mappings retain their original paths when the queue directory moves.
 3. Make a separate copy of the backup and select that copy as `QUEUETIE_DATA` for the target manager. Keep the backup untouched. Use an isolated listener. Keep original external paths accessible for read-only inspection. Use isolated destinations for new work during the rehearsal.
@@ -191,7 +207,7 @@ Compose configuration with disposable named volumes.
 - Confirm the dashboard responds over trusted HTTPS and rejects unsigned-in
   requests. Download the CA and compare its SHA-256 fingerprint with QTS
   logs. Confirm unrelated files are unavailable through the public endpoint.
-- Check **Workers → Studio server** and the wizard. Test Auto, an explicit
+- Check **Settings → Queue host** and the wizard. Test Auto, an explicit
   local assignment, and the wait state with the worker offline. Disable
   rendering during a local task and compare the completed frame's bytes
   and timestamp after restart.

@@ -1,5 +1,72 @@
 # Progress
 
+## 2026-12-11 — Graphical queue backup and restore on macOS
+
+The launcher exposes backup and restore under **Setup and diagnostics**
+when the manager is stopped. Both actions call the stopped-queue copy
+service. Restore verifies a new copy before selecting it. The original
+queue and backup stay available. External delivery folders are backed up
+separately. There is no queue schema migration.
+
+On macOS arm64, an isolated universal bundle built and passed strict
+signature verification. Its packaged runtime copied an original queue
+and restored it from backup. The database bytes matched before startup.
+The signed launcher started and stopped both disposable queues. A
+separate launcher fixture with isolated preferences exercised the native
+folder dialogs, verified that copy controls were disabled while the
+manager was online, and started the restored queue from its new folder.
+
+Windows and Linux graphical backup, release package validation on those
+platforms, and full audience and hardware acceptance remain open.
+
+## 2026-12-11 — Product and dashboard overhaul
+
+**Status** First dashboard slice implemented and verified locally. The
+audience walkthroughs and cross-platform rollout remain open.
+
+- **Worker visibility** — Fixed a shadowed status variable that prevented
+  a versioned worker from rendering. The dashboard logs and surfaces
+  rendering errors, retries the same failed snapshot, and keeps refreshing
+  jobs after a worker-list rendering error. Queue host and offline paired
+  workers appear alongside online workers.
+- **Scope and workflow** — Queue shows actionable jobs and ready remote
+  capacity. Blocked jobs share the same attention classification in the
+  filter and board. Priority is on the job row. Settings groups connected
+  queue controls, browser preferences, and updates. Workers exposes wake
+  on the offline row, keeps technical fields in details, and offers a
+  copyable diagnostic report containing status and counts without credentials
+  or host and worker identifiers.
+- **Solo onboarding** — One-machine setup goes from choosing a setup type to
+  installing the extension and sending a test render. Queue naming and
+  shared folders remain available on applicable setup paths. The wizard
+  opens the finished test in the queue, and promotion stays in a view
+  that also shows the full render after completion.
+- **Interface** — Reduced heading scale and reused the theme, button, status
+  and focus styles. Editable worker fields and confirmations use native
+  HTML dialogs with explicit action labels and error feedback.
+- **Verification** — Three Node regressions passed, plus inline JavaScript
+  syntax and Python compilation. The Python suite ran 96 cases with one
+  opt-in Blender check skipped. That check passed separately with the local
+  Blender app, including worker delivery to a mapped project share. The
+  macOS in-app browser showed a disposable empty queue and a populated
+  manager-only studio. It exercised the attention filter and board, verified a
+  priority change persisted, saved a synthetic wake address that exposed
+  **Wake up**, copied diagnostics, and canceled a restart confirmation.
+  A synthetic Blender run exercised the shortened solo wizard, three test
+  frames, review handoff, promotion and three completed full-render frames.
+  Representative layouts were checked at 820 and 1024 CSS pixels. Stopping
+  the disposable studio showed both the disconnected host and unavailable
+  worker status.
+- **Migration and rollback** — Dashboard-only runtime changes. Existing
+  data schemas, worker identities, permissions and command routes are
+  preserved. Restore the earlier dashboard file to roll back the UI.
+- **Remaining work** — Rehearse the full [audience scenarios](PRODUCT-UX.md)
+  with new users, continue terminal-free setup and restore, and test the
+  existing desktop and deployment paths on Windows, Linux, and physical
+  QNAP. Exercise physical sleep and wake, real After Effects, and live
+  remote switching. The tabular audit distinguishes browser evidence from
+  source review.
+
 ## 2026-12-11 — Desktop online updater and deferred-delivery picker
 
 A native or portable 0.3 desktop launcher starts a supervised manager

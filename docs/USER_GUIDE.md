@@ -4,6 +4,8 @@ queuetie is a local-first render manager for creatives. Run it on a workstation 
 
 ## Install the full suite
 
+The [0.3.3 prerelease](https://github.com/clonegitroot/queuetie/releases/tag/v0.3.3) previews the refreshed dashboard and macOS queue backup and restore. The stable channel remains the default.
+
 Download [queuetie 0.2.18](https://github.com/clonegitroot/queuetie/releases/tag/v0.2.18). For an upgrade, stop the manager and back up your queue first.
 
 Install Blender 4.5 or later. Each suite includes the desktop entry point,
@@ -40,6 +42,8 @@ A fresh local Blender queue opens the setup wizard. Choose **One machine** to wo
 
 Download **Install in Blender.zip** from the wizard. In Blender, open **Preferences → Get Extensions**, choose **Install from Disk** from the top-right menu, and enable **Allow Online Access**. Choose the render destination in Blender's **Output Properties**. Use **Shared asset folders** in the multi-machine walkthrough to map linked project folders across operating systems. Set the queue storage folder separately from the launcher with the manager stopped.
 
+For one computer, choose **One machine** to connect Blender and send a test render. Review the test in Queue, then choose **Queue full render**.
+
 For multiple computers, prepare secure pairing on the manager and restart it once active work finishes. Copy one link per computer. On the other machine, open the full app and go to **Workers → This computer → Add a render queue**, paste the link, and select **Lend this computer only**. The wizard shows when the computer is available and lets you give it a display name. For a studio, the wizard first asks which device will host the queue. Choose Mac or Windows, Linux (including a headless homelab), Windows with WSL 2, or QNAP running QTS. The QNAP route covers shared folders and the prerequisites for running the manager in Container Station. Once your studio manager is running, the wizard can create team invites from its local dashboard. Use an authenticated HTTPS gateway for centrally managed access. See the [studio guide](../deploy/studio/README.md). Open **Get AI help with this setup** to preview and copy a prompt for the selected host. The prompt asks the AI to confirm your hardware and software versions, then guide you one step at a time without asking for pairing secrets.
 
 Start with a simple saved scene so you can verify the workflow before submitting a production shot.
@@ -50,7 +54,7 @@ Start with a simple saved scene so you can verify the workflow before submitting
 
 **Pause** halts unfinished work and preserves published frames. **Resume** and **Retry remaining frames** pick up from those frames. **Mark finished** accepts the frames you have, and **Abort** ends the job. Queued jobs of equal priority start in submission order by default. In the **Queued** board column or **List**, drag the handle above or below a queued job of the same priority. You can also focus the handle and press **↑** or **↓**. Moving a job preserves its priority and affects what starts next.
 
-Use **Settings → Rendering & files → Advanced rendering → Frames per task** to set the default for new jobs. **Smart** gives one available render machine all remaining frames. With multiple eligible machines, it gives faster machines more frames based on recent render times. Without timing history, it splits frames evenly. queuetie plans the split when the job starts or retries. Machines that join during an active task can take work on the next dispatch.
+Use **Settings → Rendering & files → Frames per task** to set the default for new jobs. **Smart** gives one available render machine all remaining frames. With multiple eligible machines, it gives faster machines more frames based on recent render times. Without timing history, it splits frames evenly. queuetie plans the split when the job starts or retries. Machines that join during an active task can take work on the next dispatch.
 
 **Unlimited** puts all frames in one task. **Fixed** uses the count you enter. For example, 43 frames with a fixed size of 20 produce tasks of 20, 20, and 3 frames. Use a fixed size of 1 for individual frames. Change an individual job under **Render settings**. Active tasks finish before the new setting applies to remaining frames. Choose **Requeue a frame range** in **Job details** to change which frames a job renders.
 
@@ -58,7 +62,7 @@ Use **All jobs** for the Kanban board. Completed renders enter **Review** until 
 
 When a job has a configured destination, queuetie publishes one full-resolution file at that destination. The dashboard produces previews on demand from the canonical PNG or OpenEXR. The cache is capped at 32 MiB and 192 images. Preview eviction preserves rendered originals. Earlier versions’ existing files are retained. Jobs without a destination keep frames in the queue folder. Existing jobs and their output files are preserved as they are.
 
-For a headless studio, use **Workers → Studio server** to control local
+For a headless studio, use **Settings → Queue host** to control local
 rendering. A new server starts as a dedicated queue manager. Disabling
 participation lets an already admitted local frame or batch finish. Remote
 workers can keep rendering and delivering files, and new work waits when
@@ -156,14 +160,23 @@ Try the preview on a disposable queue or a separate stopped copy of an existing 
 
 ## Storage and performance
 
-Open **Settings → Rendering & files → Advanced rendering → Temporary render files** to set a retention window and estimate how much space can be cleaned. Cleanup covers inactive jobs’ temporary render directories. It preserves scene snapshots, logs, previews, and published output. Existing files from older releases are kept.
+Open **Settings → Rendering & files → Queue storage** to set a retention window and estimate how much space can be cleaned. Cleanup covers inactive jobs’ temporary render directories. It preserves scene snapshots, logs, previews, and published output. Existing files from older releases are kept.
 
 Open **Workers → Render performance** to see completed-frame timings by worker, version, and backend. A job with enough samples shows a suggested batch size. A promoted job can reuse samples from its exact test snapshot. Use the suggestion or keep a manual value.
 
+## Monitor a busy queue
+
+Choose **Needs attention** to find paused and failed jobs and queued jobs
+with a reported blocker. The board groups those jobs in the same column.
+Use the priority selector on an active job to move it ahead of lower-priority
+work. **Remote workers ready** counts available remote computers. The queue
+host's rendering state appears under **Workers**.
+
 ## Wake, restart, and power settings
 
-Open **Workers → Manage worker**. Configure the offline worker's wired
-Ethernet MAC address and choose **Wake up**. The manager sends a Wake-on-LAN
+Open **Workers** and select **Set up wake** on an offline computer. Save
+its wired Ethernet MAC address. **Wake up** appears on its row. To edit
+the saved address, open **Details and controls → Change wake address**. The manager sends a Wake-on-LAN
 broadcast from its local network. The worker must support Wake-on-LAN and
 be configured to wake from the intended sleep state. A routed VPN normally
 does not forward that local broadcast.
@@ -173,7 +186,11 @@ worker finishes its current task and starts a fresh worker session. The
 machine stays signed in. **Keep awake while rendering** uses the macOS or
 Windows sleep assertion during rendering. It applies to the next task and
 releases when the rendering process exits. The manager dashboard's
-**Restart queuetie** finishes its active job before restarting the manager.
+**Restart queue host** finishes its active job before restarting the manager.
+
+Open **Workers → Connection diagnostics** to copy a report about host
+reachability, the renderer and worker state without sharing pairing links,
+network addresses or computer names.
 
 ## Deferred delivery over a VPN
 
@@ -260,6 +277,14 @@ Stop any active manager or worker before replacing its app or launcher files. Qu
 Before upgrading an existing queue, let active jobs finish and back up the stopped queue folder and any renders delivered to external folders. Keep the original backup for rollback and test the upgrade on a separate copy. External output references retain their saved paths when you move the queue directory. To roll back a schema upgrade, open a fresh copy of the pre-upgrade backup with the older manager. See the [backup and restore rehearsal](TESTING.md#rehearse-a-stopped-queue-restore) for the procedure and verified source versions.
 
 ### Copy or restore a stopped queue
+
+In the macOS launcher, stop queuetie and open **Setup and diagnostics**.
+Choose **Back Up Queue** and give the copy a new folder name. To restore,
+choose **Restore Queue to New Folder**, select the backup, and name the
+new copy. The launcher selects the restored copy after validation. Start
+queuetie to open it. Keep the backup private and copy external delivery
+folders separately.
+
 
 Run the command below from the source or packaged runtime directory after stopping the manager. Set `QUEUETIE_DATA` to the queue you want to copy and choose a new destination folder under an existing parent directory.
 

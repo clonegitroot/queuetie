@@ -14,6 +14,8 @@ queuetie is a local-first render manager for creatives. Queue renders from Blend
 
 ## Download
 
+The [0.3.3 prerelease](https://github.com/clonegitroot/queuetie/releases/tag/v0.3.3) previews the refreshed dashboard and macOS queue backup and restore. The stable channel remains the default.
+
 The **0.3.2 release** includes a manager and worker launcher. See [Render integrations](#render-integrations) for setup and platform requirements.
 
 | Platform | Download | Open queuetie |
@@ -68,7 +70,7 @@ Invite collaborators through **Settings → Team access** when they need to see 
 
 ## Queue storage
 
-Open **Settings → Rendering & files → Advanced rendering → Queue storage** to choose how long queuetie keeps temporary files and finished jobs. Finished-job cleanup is off until you enable it. It removes the accepted job, its uploaded scene, and frames stored only in the queue. Files delivered to a separate output folder stay there.
+Open **Settings → Rendering & files → Queue storage** to choose how long queuetie keeps temporary files and finished jobs. Finished-job cleanup is off until you enable it. It removes the accepted job, its uploaded scene, and frames stored only in the queue. Files delivered to a separate output folder stay there.
 
 To use another drive, stop the manager and choose **Choose Queue Folder** on macOS or Windows. Select a complete stopped-queue copy to carry your jobs across. Linux and server setups can set `QUEUETIE_DATA`. [Storage and migration guide](https://github.com/clonegitroot/queuetie/blob/release/0.3.2/docs/USER_GUIDE.md#keep-your-queue-folder-manageable)
 

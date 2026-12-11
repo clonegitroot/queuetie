@@ -43,7 +43,7 @@
 * { box-sizing: border-box; }
 body { max-width: 1540px; margin: auto; padding: 0 clamp(16px, 4vw, 56px) 48px; }
 h1, h2, h3, p { margin: 0; }
-h1 { font-size: clamp(2.15rem, 5vw, 3.2rem); line-height: 1.05; letter-spacing: -.06em; }
+h1 { font-size: clamp(1.65rem, 3.5vw, 2.4rem); line-height: 1.12; letter-spacing: -.045em; }
 h2 { font-size: 1.13rem; letter-spacing: -.023em; }
 h3 { font-size: 1rem; overflow-wrap: anywhere; }
 p, small, .muted, code { color: var(--muted); }
@@ -81,7 +81,7 @@ nav { display: flex; flex-wrap: wrap; gap: 3px; }
 .connection[data-online="true"]::before { background: var(--accent); box-shadow: 0 0 0 3px var(--accent-wash); }
 .page-heading { margin: 32px 0 22px; align-items: end; }
 .page-heading p { max-width: 56ch; margin-top: 7px; }
-.queue-overview { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); margin: 0 0 19px; }
+.queue-overview { display: flex; flex-wrap: wrap; row-gap: 8px; margin: 0 0 19px; }
 .queue-overview > div { display: flex; align-items: baseline; gap: 8px; padding: 2px 14px; border-left: 1px solid var(--line); }
 .queue-overview > div:first-child { padding-left: 0; border-left: 0; }
 .queue-overview dt { order: 2; color: var(--muted); }
@@ -96,6 +96,8 @@ article, .empty { margin-bottom: 7px; }
 .empty { padding: 19px; }
 #first-render { border-left: 3px solid var(--accent); }
 
+.settings-grid + .settings-grid { margin-top: 20px; }
+.settings-scope { grid-column: 1 / -1; border-bottom: 1px solid var(--line); padding-bottom: 7px; }
 .settings-grid { max-width: 1060px; display: grid; grid-template-columns: repeat(2, minmax(0,1fr)); gap: 16px; }
 .settings-card > h2, .connection-card > h2 { margin-bottom: 7px; }
 .settings-card p + form, .settings-card form + p, .settings-card details p + div { margin-top: 8px; }
@@ -113,7 +115,16 @@ article, .empty { margin-bottom: 7px; }
 .worker-name { font-weight: 650; }
 #workers > li { display: grid; grid-template-columns: minmax(105px, 1fr) minmax(0, 1.7fr) auto; align-items: baseline; gap: 4px 10px; }
 #workers > li > details { margin-top: 0; }
-#workers > li > details[open] { grid-column: 1 / -1; }
+#workers > li > details { grid-column: 1 / -1; }
+.worker-state[data-ready="true"] { color: var(--accent); }
+.worker-state[data-offline="true"] { color: var(--muted); }
+.worker-row-action { justify-self: end; }
+.worker-feedback { grid-column: 1 / -1; }
+.worker-feedback:empty { display: none; }
+#worker-edit, #confirm-action { width: min(420px, 94vw); }
+#worker-edit form > label { display: grid; gap: 5px; margin-top: 12px; }
+#worker-edit .actions { justify-content: flex-end; margin-top: 14px; }
+#worker-diagnostics-report { display: block; width: 100%; min-height: 9em; margin-top: 8px; resize: vertical; font: inherit; }
 #pair-link, #team-link { display: block; width: 100%; margin-top: 8px; }
 #pair-status, #nearby-status, #workstation-error, #team-status, #asset-status { font-size: .9rem; }
 #workstation-connect input:not([type=radio]), #workstation-connect > label { width: 100%; }
@@ -267,6 +278,25 @@ dialog img { max-width: 100%; max-height: 76vh; display: block; margin: 10px aut
 <label class="queue-switcher" id="queue-switcher" hidden><small>Queue</small><select id="queue-select" aria-label="Queue connection"></select></label>
 <span id="connection" class="connection" role="status">Connecting…</span></header>
 <p id="queue-switch-status" role="status"></p>
+<dialog id="confirm-action" aria-labelledby="confirm-title" aria-describedby="confirm-message">
+  <form method="dialog">
+    <h2 id="confirm-title"></h2>
+    <p id="confirm-message"></p>
+    <div class="actions">
+      <button value="cancel" autofocus>Cancel</button>
+      <button id="confirm-submit" value="confirm"></button>
+    </div>
+  </form>
+</dialog>
+<dialog id="worker-edit" aria-labelledby="worker-edit-title">
+  <form>
+    <h2 id="worker-edit-title"></h2>
+    <label><span id="worker-edit-label"></span><input id="worker-edit-value" autocomplete="off" maxlength="80" autofocus></label>
+    <p id="worker-edit-hint" class="muted"></p>
+    <p id="worker-edit-feedback" class="error" role="alert"></p>
+    <div class="actions"><button type="button" id="worker-edit-cancel">Cancel</button><button type="submit" class="primary">Save</button></div>
+  </form>
+</dialog>
 <dialog id="updates"><div class="line"><strong>queuetie updates</strong>
 <form method="dialog"><button>Close</button></form></div>
 <div class="actions"><button type="button" id="update-drain" hidden>Drain queue for update</button></div>
@@ -283,9 +313,11 @@ dialog img { max-width: 100%; max-height: 76vh; display: block; margin: 10px aut
   <div><dt>Rendering</dt><dd id="rendering-count">0</dd></div>
   <div><dt>Waiting to start</dt><dd id="queued-count">0</dd></div>
   <div><dt>Ready to review</dt><dd id="review-count">0</dd></div>
+  <div><dt>Need attention</dt><dd id="attention-count">0</dd></div>
+  <div id="ready-workers" hidden><dt>Remote workers ready</dt><dd id="ready-worker-count">0</dd></div>
 </dl>
 <div class="toolbar"><nav class="filters" aria-label="Job filters">
-<button data-filter="active">Active jobs</button><button data-filter="history">History</button><button data-filter="all">All jobs</button></nav>
+<button data-filter="active">Active jobs</button><button data-filter="attention">Needs attention</button><button data-filter="history">History</button><button data-filter="all">All jobs</button></nav>
 <div class="controls"><input id="job-search" type="search" aria-label="Search jobs" placeholder="Search jobs">
 <nav class="view-toggle" aria-label="Queue layout"><button data-layout="list">List</button><button data-layout="board">Board</button></nav></div></div>
 <section class="empty" id="first-render" aria-labelledby="first-render-title" hidden>
@@ -300,12 +332,19 @@ dialog img { max-width: 100%; max-height: 76vh; display: block; margin: 10px aut
     <div class="workers">
       <h2>Computers on this queue</h2>
       <div class="actions">
-        <button id="restart-manager" type="button" hidden>Restart queuetie</button>
+        <button id="restart-manager" type="button" hidden>Restart queue host</button>
         <small id="worker-admin-status" role="status"></small>
       </div>
       <p id="worker-summary" class="muted"></p>
+      <p id="worker-refresh-status" class="error" role="status" hidden></p>
       <ul class="worker-list" id="workers"></ul>
       <details id="profiles"><summary>Render performance</summary><ul id="profile-list" class="worker-list"></ul></details>
+      <details>
+        <summary>Connection diagnostics</summary>
+        <div class="actions"><button id="copy-worker-diagnostics" type="button">Copy diagnostic report</button></div>
+        <textarea id="worker-diagnostics-report" aria-label="Diagnostic report" readonly hidden></textarea>
+        <p id="worker-diagnostics-status" role="status"></p>
+      </details>
     </div>
     <div class="worker-sidebar">
       <section class="connection-card" id="pairing-card" aria-labelledby="pair-title" hidden>
@@ -333,13 +372,6 @@ dialog img { max-width: 100%; max-height: 76vh; display: block; margin: 10px aut
             <p id="nearby-status" role="status"></p>
           </div>
         </details>
-      </section>
-      <section class="connection-card" id="studio-rendering" hidden>
-        <h2>Studio server</h2>
-        <label><input id="studio-render-enabled" type="checkbox"> Allow this studio server to render</label>
-        <p>When disabled, the server manages the queue and delivers files. Jobs wait for an eligible render worker.</p>
-        <p id="studio-render-status" role="status"></p>
-        <p id="studio-render-error" role="alert"></p>
       </section>
       <section class="connection-card" id="workstation-settings" aria-labelledby="workstation-title" hidden>
         <h2 id="workstation-title">This computer</h2>
@@ -383,9 +415,10 @@ dialog img { max-width: 100%; max-height: 76vh; display: block; margin: 10px aut
 </section>
 <section id="panel-settings" aria-labelledby="settings-title" hidden>
   <div class="page-heading"><h1 id="settings-title">Settings</h1><button type="button" id="reopen-setup" hidden>Setup wizard</button></div>
-  <div class="settings-grid">
+  <div class="settings-grid" id="queue-settings" hidden>
+    <h2 class="settings-scope" id="queue-settings-title">Connected queue</h2>
     <section class="settings-card settings-section" id="rendering-settings">
-      <h2>Rendering &amp; files</h2>
+      <h3>Rendering &amp; files</h3>
       <details id="shared-folders"><summary>Shared asset folders</summary>
         <p>Add the same shared folder as it appears on each computer.</p>
         <div id="asset-mappings"></div>
@@ -393,13 +426,11 @@ dialog img { max-width: 100%; max-height: 76vh; display: block; margin: 10px aut
           <button type="button" id="save-assets">Save mappings</button></div>
         <p id="asset-status" role="status"></p>
       </details>
-      <details id="advanced-rendering"><summary>Advanced rendering</summary>
-        <details><summary>Frames per task</summary><div id="default-batch"></div><p><small>Default for new jobs. Each task loads the scene once.</small></p></details>
-        <details id="scratch-settings"><summary>Queue storage</summary><div id="scratch-form"></div></details>
-      </details>
+      <details><summary>Frames per task</summary><div id="default-batch"></div><p><small>Default for new jobs. Each task loads the scene once.</small></p></details>
+      <details id="scratch-settings"><summary>Queue storage</summary><div id="scratch-form"></div></details>
     </section>
     <section class="settings-card settings-section" id="team-section" hidden>
-      <h2>Team access</h2>
+      <h3>Team access</h3>
       <p>Give teammates access to this queue from another computer.</p>
       <details id="team-settings"><summary>Share with your team</summary>
         <form id="team-invite">
@@ -414,7 +445,7 @@ dialog img { max-width: 100%; max-height: 76vh; display: block; margin: 10px aut
       </details>
     </section>
     <section class="settings-card settings-section" id="network-section" hidden>
-      <h2>Network &amp; pairing</h2>
+      <h3>Network &amp; pairing</h3>
       <details id="network-settings">
         <summary>Secure worker connections</summary>
         <form id="network-settings-form">
@@ -446,12 +477,25 @@ dialog img { max-width: 100%; max-height: 76vh; display: block; margin: 10px aut
         <p id="network-message" role="status"></p>
       </details>
     </section>
+      <section class="settings-card settings-section" id="studio-rendering" hidden>
+        <h3>Queue host</h3>
+        <label><input id="studio-render-enabled" type="checkbox"> Allow this studio server to render</label>
+        <p>When disabled, the server manages the queue and delivers files. Jobs wait for an eligible render worker.</p>
+        <p id="studio-render-status" role="status"></p>
+        <p id="studio-render-error" role="alert"></p>
+      </section>
+  </div>
+  <div class="settings-grid">
+    <h2 class="settings-scope">This browser</h2>
     <section class="settings-card settings-section">
-      <h2>Appearance</h2>
+      <h3>Appearance</h3>
       <label><input id="show-previews" type="checkbox"> Show frame previews in the queue</label>
     </section>
+  </div>
+  <div class="settings-grid">
+    <h2 class="settings-scope">Updates</h2>
     <section class="settings-card settings-section">
-      <h2>App updates</h2>
+      <h3>queuetie version</h3>
       <button type="button" id="check-update">Check for updates</button>
     </section>
   </div>
@@ -578,10 +622,6 @@ dialog img { max-width: 100%; max-height: 76vh; display: block; margin: 10px aut
       </section>
       <section data-setup-step="files" hidden>
         <p>Choose the render destination in Blender’s <strong>Output Properties → Output</strong>. For a shared project, use a folder that the manager can write to.</p>
-        <div class="setup-box" id="setup-local-files">
-          <h3>Queue storage</h3>
-          <p>queuetie stores submitted scenes and previews in its queue folder. You can change this from the desktop launcher before starting the manager.</p>
-        </div>
         <div id="setup-mapping-slot"></div>
         <p id="setup-mapping-help" hidden>Map a shared folder if your scenes link to textures or libraries on a NAS. For a self-contained scene, continue to the next step.</p>
       </section>
@@ -616,7 +656,8 @@ dialog img { max-width: 100%; max-height: 76vh; display: block; margin: 10px aut
         <p id="setup-team-managed" hidden>Share the studio dashboard address with your team. Their login and permissions are managed by your studio gateway.</p>
       </section>
       <section data-setup-step="test" hidden>
-        <p>Save a simple Blender scene. In <strong>Output Properties → queuetie</strong>, choose <strong>Test Frames</strong>, then <strong>Add to Queue</strong>. The job will appear here as soon as it arrives.</p>
+        <p>Save a simple Blender scene. In <strong>Output Properties → queuetie</strong>, choose <strong>Test Frames</strong>, then <strong>Add to Queue</strong>.</p>
+        <p>For a full render, queuetie uses the destination set in Blender’s <strong>Output Properties → Output</strong>.</p>
         <div class="setup-box">
           <h3 id="setup-test-state" role="status">Waiting for a test render</h3>
           <p id="setup-test-detail">When the frames are ready, open the job to review them and queue the full render.</p>
@@ -802,7 +843,7 @@ nearbyForm.onsubmit = async event => {
 const firstRender = document.querySelector('#first-render');
 const filters = [...document.querySelectorAll('[data-filter]')];
 const activeStates = ['Queued', 'Rendering', 'Paused'];
-const filterNames = {active:'Active jobs', history:'History', all:'All jobs'};
+const filterNames = {active:'Active jobs', attention:'Needs attention', history:'History', all:'All jobs'};
 function preference(key, fallback) {
   try { return localStorage.getItem('queuetie-' + key) || fallback; }
   catch { return fallback; }
@@ -917,6 +958,22 @@ function element(tag, value = '', className = '') {
   node.className = className;
   return node;
 }
+const confirmDialog = document.querySelector('#confirm-action');
+
+async function confirmAction(label, message, destructive = false) {
+  if (confirmDialog.open) return false;
+  document.querySelector('#confirm-title').textContent = label;
+  document.querySelector('#confirm-message').textContent = message;
+  const submit = document.querySelector('#confirm-submit');
+  submit.textContent = label;
+  submit.className = destructive ? 'danger' : 'primary';
+  confirmDialog.returnValue = 'cancel';
+  return new Promise(resolve => {
+    confirmDialog.addEventListener('close', () => resolve(confirmDialog.returnValue === 'confirm'), {once:true});
+    confirmDialog.showModal();
+  });
+}
+
 async function request(path, action, values) {
   const query = values ? '?' + new URLSearchParams(values) : '';
   const response = await fetch(path + query, {
@@ -1101,7 +1158,7 @@ async function refreshTeamMembers() {
     const revoke = element('button', 'Disconnect ' + member.name);
     revoke.type = 'button';
     revoke.onclick = async () => {
-      if (!confirm('Remove dashboard access for ' + member.name + '?')) return;
+      if (!await confirmAction('Disconnect teammate', 'Remove dashboard access for ' + member.name + '?', true)) return;
       try {
         await request('/team/revoke', 'team', {id: member.id});
         await refreshTeamMembers();
@@ -1114,7 +1171,7 @@ async function refreshTeamMembers() {
   }));
 }
 document.querySelector('#team-stop').onclick = async () => {
-  if (!confirm('Disconnect all teammates and invalidate their invitation links?')) return;
+  if (!await confirmAction('Disconnect teammates', 'Disconnect all teammates and invalidate their invitation links?', true)) return;
   try {
     await request('/team/stop', 'team');
     await refreshTeamMembers();
@@ -1227,7 +1284,7 @@ scratch.ontoggle = async () => {
       event.preventDefault();
       try {
         const remove = event.submitter === clean;
-        if (remove && !confirm('Remove expired scratch files from inactive jobs?')) return;
+        if (remove && !await confirmAction('Clean expired files', 'Remove expired scratch files from inactive jobs?', true)) return;
         const result = await request('/scratch', 'scratch', {days: field.value, clean: remove ? '1' : '0'});
         status.textContent = remove ? formatBytes(result.bytes) + ' reclaimed' : 'Saved · ' + formatBytes(result.bytes) + ' reclaimable';
       } catch (error) { status.textContent = error.message; }
@@ -1854,8 +1911,7 @@ function jobCard(job) {
   const toolbar = element('div', '', 'job-toolbar');
   toolbar.append(actions);
   let showJobPanel;
-  const canEdit = (role !== 'viewer' && activeStates.includes(job.state))
-      || (canManageJobs() && job.state === 'Failed');
+  const canEdit = canManageJobs() && [...activeStates, 'Failed'].includes(job.state);
   if (canEdit) {
     const switcher = element('div', '', 'job-panel-switch');
     const overviewButton = element('button', 'Overview');
@@ -1893,8 +1949,8 @@ function jobCard(job) {
   }
   const change = (action, value) => request('/queue-action', 'queue', {id: job.id, action, value: value ?? ''});
   if (role !== 'viewer' && activeStates.includes(job.state)) {
-    const priority = element('label', 'Queue priority');
     const select = element('select');
+    select.setAttribute('aria-label', 'Priority for ' + job.name);
     for (const [value, label] of [[1,'High priority'], [0,'Normal priority'], [-1,'Low priority']]) {
       const option = element('option', label);
       option.value = value;
@@ -1905,8 +1961,7 @@ function jobCard(job) {
       try { await change('priority', select.value); select.blur(); await refreshJobs(true); }
       catch (error) { select.value = job.priority; status.textContent = error.message; }
     };
-    priority.append(select);
-    options.append(priority);
+    actions.prepend(select);
   }
   if (!canManageJobs()) {
     secondary.append(jobActivity(job));
@@ -1943,8 +1998,8 @@ function jobCard(job) {
     options.append(worker);
     if (job.state === 'Rendering' && job.next_worker != null) {
       actions.append(element('small', 'Reassigning after current frames'));
-      actions.append(actionButton('Reassign now', status, () => {
-        if (confirm('Stop the current frames and reassign the remaining work?')) {
+      actions.append(actionButton('Reassign now', status, async () => {
+        if (await confirmAction('Reassign now', 'Stop the current frames and reassign the remaining work?')) {
           return change('assign', job.next_worker || 'auto');
         }
       }));
@@ -1954,13 +2009,18 @@ function jobCard(job) {
   if (job.state === 'Failed') actions.append(actionButton('Retry remaining frames', status, () => change('resume'), 'primary'));
   if (activeStates.includes(job.state)) {
     for (const [label, target] of [['Mark finished','Finished'], ['Abort','Aborted']]) {
-      const stop = () => request('/stop', 'stop', {id: job.id, state: target});
+      const stop = async () => {
+        if (target === 'Aborted' && !await confirmAction('Abort job',
+          'Stop rendering ' + job.name + '? Already delivered frames are kept.', true)) return;
+        return request('/stop', 'stop', {id: job.id, state: target});
+      };
       advanced.append(actionButton(label, status, stop, target === 'Aborted' ? 'danger' : ''));
     }
   }
   if (job.state !== 'Rendering') {
     advanced.append(actionButton('Delete job', status, async () => {
-      if (!confirm('Delete this job, its uploaded scene, logs, and queue history? Files delivered to an external output folder will be kept.')) return;
+      if (!await confirmAction('Delete job',
+        'Delete this job, its uploaded scene, logs, and queue history? Files delivered to an external output folder will be kept.', true)) return;
       await request('/delete-job', 'delete', {id:job.id});
       collapsedJobs.delete(job.id);
       remember('collapsed-jobs', JSON.stringify([...collapsedJobs]));
@@ -2003,7 +2063,7 @@ function jobCard(job) {
       const values = {id: job.id, start: inputs[0].value, end: inputs[1].value};
       if (completedTest) values.mode = 'full';
       await request('/requeue', 'requeue', values);
-      filter = 'active';
+      filter = completedTest ? 'all' : 'active';
       await refreshJobs(true);
     } catch (error) {
       status.textContent = error.message;
@@ -2030,32 +2090,38 @@ function compareQueuePosition(a, b) {
   return (a.queue_position ?? a.sequence) - (b.queue_position ?? b.sequence) || a.sequence - b.sequence;
 }
 function renderJobs(force = false) {
-  if (draggedJob || (!force && reorderPending)) return;
+  if (draggedJob || (!force && (reorderPending || confirmDialog.open))) return;
   if (!force && queue.contains(document.activeElement) &&
       document.activeElement.matches('select, input, summary')) return;
   const active = jobs.filter(job => activeStates.includes(job.state));
   const history = jobs.filter(job => !activeStates.includes(job.state));
   const rank = {Rendering:0, Queued:1, Paused:2};
   active.sort((a,b) => rank[a.state] - rank[b.state] || b.priority - a.priority || compareQueuePosition(a, b));
+  const all = [...active, ...history];
+  const needsAttention = job => job.state === 'Failed' || job.state === 'Paused'
+    || (job.state === 'Queued' && Boolean(job.error));
+  const attention = all.filter(needsAttention);
+  const jobsByFilter = {active, attention, history, all};
   const current = JSON.stringify([filter, jobs, workerOptions, role, rendererID, search, layout, showPreviews, canOpenFolder, visibleLimit]);
   if (!force && previous === current) return;
   previous = current;
   document.querySelector('#queue-overview').hidden = !jobs.length;
   document.querySelector('#rendering-count').textContent = active.filter(job => job.state === 'Rendering').length;
-  document.querySelector('#queued-count').textContent = active.filter(job => job.state === 'Queued').length;
+  document.querySelector('#queued-count').textContent = active.filter(job => job.state === 'Queued' && !job.error).length;
   document.querySelector('#review-count').textContent = history.filter(job => job.state === 'Complete').length;
+  document.querySelector('#attention-count').textContent = attention.length;
   for (const button of filters) {
     const key = button.dataset.filter;
     button.classList.toggle('active', key === filter);
     button.setAttribute('aria-pressed', String(key === filter));
-    button.textContent = filterNames[key] + ' ' + ({active:active.length, history:history.length, all:jobs.length})[key];
+    button.textContent = filterNames[key] + ' ' + jobsByFilter[key].length;
   }
   for (const button of layouts) {
     const selected = button.dataset.layout === layout;
     button.classList.toggle('active', selected);
     button.setAttribute('aria-pressed', String(selected));
   }
-  const matches = (filter === 'active' ? active : filter === 'history' ? history : [...active, ...history])
+  const matches = (jobsByFilter[filter] || all)
     .filter(job => job.name.toLowerCase().includes(search));
   const visible = matches.slice(0, visibleLimit);
   document.querySelector('#panel-queue > .toolbar').hidden = !jobs.length;
@@ -2068,7 +2134,9 @@ function renderJobs(force = false) {
     for (const [label, states] of [['Queued',['Queued']], ['Rendering',['Rendering']],
       ['Review',['Complete']], ['Done',['Finished']], ['Needs Attention',['Paused','Failed','Canceled','Aborted']]]) {
       const column = element('section', '', 'board-column');
-      const cards = visible.filter(job => states.includes(job.state));
+      const cards = visible.filter(job => label === 'Needs Attention'
+        ? needsAttention(job) || states.includes(job.state)
+        : !needsAttention(job) && states.includes(job.state));
       column.append(element('h2', label + ' · ' + cards.length), ...cards.map(jobCard));
       board.append(column);
     }
@@ -2101,7 +2169,7 @@ async function refreshJobs(force = false) {
 }
 const restartManager = document.querySelector('#restart-manager');
 restartManager.onclick = async () => {
-  if (!confirm('Restart this queue manager after the active job finishes?')) return;
+  if (!await confirmAction('Restart queue host', 'The host will finish the active job before restarting.')) return;
   const message = document.querySelector('#worker-admin-status');
   restartManager.disabled = true;
   try {
@@ -2114,15 +2182,56 @@ restartManager.onclick = async () => {
   }
 };
 
+const workerEdit = document.querySelector('#worker-edit');
+const workerEditForm = workerEdit.querySelector('form');
+const workerEditInput = document.querySelector('#worker-edit-value');
+const workerEditFeedback = document.querySelector('#worker-edit-feedback');
+const workerEditCancel = document.querySelector('#worker-edit-cancel');
+workerEditCancel.onclick = () => workerEdit.close();
+
+function editWorker(worker, label, value, hint, save) {
+  document.querySelector('#worker-edit-title').textContent = worker.name;
+  document.querySelector('#worker-edit-label').textContent = label;
+  document.querySelector('#worker-edit-hint').textContent = hint;
+  workerEditInput.value = value || '';
+  workerEditFeedback.textContent = '';
+  workerEditForm.onsubmit = async event => {
+    event.preventDefault();
+    const submit = event.submitter;
+    if (submit.disabled) return;
+    submit.disabled = true;
+    workerEditCancel.disabled = true;
+    workerEditInput.readOnly = true;
+    workerEditFeedback.textContent = '';
+    try {
+      await save(workerEditInput.value.trim());
+      workerEdit.close();
+    } catch (error) {
+      workerEditFeedback.textContent = error.message;
+    } finally {
+      submit.disabled = false;
+      workerEditCancel.disabled = false;
+      workerEditInput.readOnly = false;
+    }
+  };
+  workerEdit.showModal();
+}
+workerEdit.oncancel = event => {
+  if (workerEditCancel.disabled) event.preventDefault();
+};
+
 function showWorkers(status) {
   const helpers = status.workers || [];
   restartManager.hidden = !status.can_restart_manager;
   const rendering = worker => worker.rendering ?? worker.frame != null;
   const compatible = worker => !worker.version || !status.manager_version || worker.version === status.manager_version;
   const ready = worker => worker.online && (!worker.packed_only || worker.deferred_available) && !rendering(worker) && !worker.draining && !worker.paused && compatible(worker);
+  const readyCount = helpers.filter(ready).length;
+  document.querySelector('#ready-worker-count').textContent = readyCount;
+  document.querySelector('#ready-workers').hidden = false;
   const onlineCount = helpers.filter(worker => worker.online).length;
   const summary = helpers.length ? [
-    helpers.filter(ready).length + ' ready',
+    readyCount + ' ready',
     helpers.filter(worker => worker.online && rendering(worker)).length + ' rendering',
     (helpers.length - onlineCount) + ' offline'
   ].join(' · ') : 'No remote workers connected yet.';
@@ -2131,9 +2240,11 @@ function showWorkers(status) {
   if (connection.textContent !== connectionLabel) connection.textContent = connectionLabel;
   connection.dataset.online = 'true';
   workersList.hidden = false;
-  const current = JSON.stringify(status);
-  if (current === previousWorkers) return;
-  previousWorkers = current;
+  const current = JSON.stringify([
+    status.manager_name, status.manager_version, status.renderer_name, status.studio_rendering,
+    role, strictPairing, helpers
+  ]);
+  if (current === previousWorkers || confirmDialog.open || workerEdit.open) return;
   const expanded = new Set([...workersList.querySelectorAll('li > details[open]')]
     .map(details => details.parentElement.dataset.worker));
   const local = element('li');
@@ -2155,25 +2266,22 @@ function showWorkers(status) {
       : !compatible(worker) ? 'Different renderer version'
       : worker.packed_only ? 'Ready for packed projects' : 'Ready to render';
     const transfer = worker.task_staged ? worker.task_staged + ' staged · ' + worker.task_uploaded + ' uploaded' : '';
-    item.append(element('small', [state, transfer, worker.device, version, worker.pool].filter(Boolean).join(' · ')));
+    const stateLabel = element('small', state, 'worker-state');
+    stateLabel.dataset.ready = String(ready(worker));
+    stateLabel.dataset.offline = String(!worker.online);
+    item.append(stateLabel);
     const actions = element('div', '', 'actions');
-    const status = element('small');
+    const feedback = element('small');
     const save = (pool, draining, name = worker.alias) => request('/worker-settings', 'worker', {id: worker.id, pool, name, drain: draining ? '1' : '0'});
     const rename = element('button', 'Rename');
-    rename.onclick = async () => {
-      const name = prompt('Worker display name. Leave blank to use its computer name.', worker.alias || '');
-      if (name === null) return;
-      try { await save(worker.pool, worker.draining, name); } catch (error) { status.textContent = error.message; }
-    };
+    rename.onclick = () => editWorker(worker, 'Display name', worker.alias,
+      'Leave blank to use the computer name.', name => save(worker.pool, worker.draining, name));
     const poolButton = element('button', 'Set pool');
-    poolButton.onclick = async () => {
-      const pool = prompt('Worker pool name. Leave blank to clear it.', worker.pool);
-      if (pool === null) return;
-      try { await save(pool, worker.draining); } catch (error) { status.textContent = error.message; }
-    };
+    poolButton.onclick = () => editWorker(worker, 'Pool name', worker.pool,
+      'Leave blank to remove this computer from its pool.', pool => save(pool, worker.draining));
     const drainButton = element('button', worker.draining ? 'Allow jobs' : 'Drain worker');
     drainButton.onclick = async () => {
-      try { await save(worker.pool, !worker.draining); } catch (error) { status.textContent = error.message; }
+      try { await save(worker.pool, !worker.draining); } catch (error) { feedback.textContent = error.message; }
     };
     actions.append(rename, poolButton, drainButton);
     const powerActions = element('div', '', 'actions');
@@ -2181,22 +2289,22 @@ function showWorkers(status) {
       const button = element('button', label);
       button.disabled = !available;
       button.onclick = async () => {
-        let input = value;
-        if (action === 'configure-wake') {
-          input = prompt('Worker Ethernet MAC address. Leave blank to clear it.', '');
-          if (input === null) return;
-        }
         try {
-          await request('/worker-command', 'worker-command', {id:worker.id, action, value:input});
-          status.textContent = action === 'wake' ? 'Wake packet sent.'
+          await request('/worker-command', 'worker-command', {id:worker.id, action, value});
+          feedback.textContent = action === 'wake' ? 'Wake packet sent.'
             : action === 'restart' ? 'Restart requested after the current task.' : 'Saved.';
-        } catch (error) { status.textContent = error.message; }
+        } catch (error) { feedback.textContent = error.message; }
       };
       return button;
     }
+    const configureWake = element('button', worker.wake_configured ? 'Change wake address' : 'Set up wake');
+    configureWake.onclick = () => editWorker(worker, 'Ethernet MAC address', '',
+      worker.wake_configured
+        ? 'Enter a replacement address, or save an empty field to clear the saved address.'
+        : 'Enter the Ethernet MAC address of the computer to wake.',
+      value => request('/worker-command', 'worker-command', {id:worker.id, action:'configure-wake', value}));
+    if (worker.online || worker.wake_configured) powerActions.append(configureWake);
     powerActions.append(
-      power('Set Wake-on-LAN address', 'configure-wake'),
-      power('Wake up', 'wake', '', worker.wake_configured && !worker.online),
       power(worker.restart_pending ? 'Restart pending' : 'Restart worker', 'restart', '',
         worker.remote_restart && worker.online && !worker.restart_pending),
       power(worker.keep_awake ? 'Allow idle sleep' : 'Keep awake while rendering', 'keep-awake',
@@ -2205,20 +2313,34 @@ function showWorkers(status) {
     if (strictPairing) {
       const revoke = element('button', 'Revoke pairing', 'danger');
       revoke.onclick = async () => {
-        if (!confirm('Disconnect this worker and require a new pairing link?')) return;
+        if (!await confirmAction('Revoke pairing', 'Disconnect ' + worker.name + ' and require a new pairing link?', true)) return;
         try { await request('/revoke-worker', 'worker', {id: worker.id}); }
-        catch (error) { status.textContent = error.message; }
+        catch (error) { feedback.textContent = error.message; }
       };
       actions.append(revoke);
     }
+    const details = element('details');
+    details.open = expanded.has(worker.id);
+    details.append(element('summary', role === 'admin' ? 'Details and controls' : 'Details'),
+      element('small', [transfer, worker.device, version, worker.pool].filter(Boolean).join(' · ')));
     if (role === 'admin') {
-      const details = element('details');
-      details.open = expanded.has(worker.id);
-      details.append(element('summary', 'Manage worker'), actions, powerActions, status);
-      item.append(details);
+      if (!worker.online) {
+        const wake = worker.wake_configured ? power('Wake up', 'wake') : configureWake;
+        wake.className = 'worker-row-action';
+        item.append(wake);
+      }
+      if (!worker.online && !worker.wake_configured) {
+        details.append(element('small', 'This computer needs an Ethernet MAC address before it can be woken.'));
+      }
+      details.append(actions, powerActions);
+      feedback.className = 'worker-feedback';
+      feedback.setAttribute('role', 'status');
+      item.append(feedback);
     }
+    item.append(details);
     return item;
   }));
+  previousWorkers = current;
 }
 const setup = document.querySelector('#setup-wizard');
 const setupTitle = document.querySelector('#setup-title');
@@ -2325,6 +2447,7 @@ setupHost.onchange = () => {
   saveSetup();
 };
 function setupPath() {
+  if (setupState.mode === 'solo') return ['choose', 'blender', 'test'];
   const localAdmin = setupStatus?.can_invite_team && role === 'admin';
   return ['choose', ...(setupState.mode === 'studio' ? ['server'] : []),
     ...(localAdmin ? ['name'] : []),
@@ -2365,15 +2488,13 @@ function setupStepTo(step) {
     : step === 'test' ? 'Open render queue' : 'Continue';
   document.querySelector('#setup-join').hidden = !setupStatus?.can_invite_team;
   document.querySelector('#setup-studio-blender').hidden = setupState.mode !== 'studio';
-  document.querySelector('#setup-local-files').hidden = setupState.mode !== 'solo';
   document.querySelector('#setup-mapping-help').hidden = setupState.mode === 'solo';
   document.querySelector('#setup-team-managed').hidden = setupStatus?.can_invite_team && role === 'admin';
   if (step === 'server') showStudioHost();
   if (step === 'name') setupName.value = setupStatus.queue_name || '';
   if (role === 'admin') {
     for (const control of settingsSlots) {
-      if (control.step !== step || (step === 'files' && setupState.mode === 'solo')
-          || (step === 'team' && !setupStatus.can_invite_team)) continue;
+      if (control.step !== step || (step === 'team' && !setupStatus.can_invite_team)) continue;
       control.wasOpen = control.node.open;
       control.slot.append(control.node);
       control.node.open = true;
@@ -2388,7 +2509,9 @@ function launchSetup(reset = false) {
   if (setup.open) return;
   if (setupState.done && reset) setupState = {};
   setup.showModal();
-  setupStepTo(setupState.mode && setupPath().includes(setupState.step) ? setupState.step : 'choose');
+  const previousStep = setupState.mode === 'solo'
+    ? ({name:'blender', files:'test'}[setupState.step] || setupState.step) : setupState.step;
+  setupStepTo(setupState.mode && setupPath().includes(previousStep) ? previousStep : 'choose');
 }
 function updateSetupStatus() {
   if (!setup.open || !setupStatus) return;
@@ -2435,6 +2558,10 @@ function updateSetupStatus() {
       : 'Waiting for a test render';
     const testState = document.querySelector('#setup-test-state');
     if (testState.textContent !== label) testState.textContent = label;
+    const testDetail = document.querySelector('#setup-test-detail');
+    const detail = latest?.error || (readyTest ? 'Review the test frames, then queue the full render.'
+      : 'Open the render queue any time to see the job and its frames.');
+    if (testDetail.textContent !== detail) testDetail.textContent = detail;
     setupNext.textContent = readyTest ? 'Review test in queue' : 'Open render queue';
   }
 }
@@ -2467,7 +2594,7 @@ setupNext.onclick = () => configureSetup(setupNext, async () => {
     setupState.done = true;
     selectPanel('queue');
     if (readyTest) {
-      if (filter === 'active') filter = 'all';
+      if (filter !== 'history') filter = 'all';
       search = '';
       document.querySelector('#job-search').value = '';
       const history = jobs.filter(job => !activeStates.includes(job.state));
@@ -2553,6 +2680,40 @@ function showQueueName(name) {
 
 for (const button of filters) button.onclick = () => { filter = button.dataset.filter; visibleLimit = 20; remember('filter', filter); renderJobs(true); };
 renderJobs(true);
+document.querySelector('#copy-worker-diagnostics').onclick = async () => {
+  const field = document.querySelector('#worker-diagnostics-report');
+  const message = document.querySelector('#worker-diagnostics-status');
+  const status = setupStatus;
+  const connected = connection.dataset.online === 'true';
+  const lines = ['queuetie diagnostic report', 'Queue host: ' + (connected ? 'reachable' : 'unreachable')];
+  if (status) {
+    const workers = status.workers || [];
+    lines.push(
+      'Renderer: ' + [status.renderer_name, status.manager_version].filter(Boolean).join(' '),
+      'Worker connections: ' + (status.secure_worker_pairing ? 'individual HTTPS pairing'
+        : status.lan_enabled ? 'LAN listener active' : 'LAN listener inactive'),
+      'Host rendering: ' + (status.studio_rendering ? studioRenderingLabel(status.studio_rendering) : 'Workstation'),
+      (connected ? 'Workers: ' : 'Last reported workers: ') +
+        workers.filter(worker => worker.online).length + ' online / ' + workers.length + ' known'
+    );
+    workers.forEach((worker, index) => {
+      const flags = [worker.online ? 'online' : 'offline', worker.paused && 'paused',
+        worker.draining && 'draining', worker.rendering && 'rendering', worker.wake_configured && 'wake configured'];
+      lines.push('Worker ' + (index + 1) + ': ' + flags.filter(Boolean).join(', '));
+    });
+  }
+  field.hidden = true;
+  try {
+    await navigator.clipboard.writeText(lines.join('\n'));
+    message.textContent = 'Diagnostic report copied.';
+  } catch {
+    field.value = lines.join('\n');
+    field.hidden = false;
+    field.select();
+    message.textContent = 'Select and copy the report.';
+  }
+};
+
 async function poll() {
   let managerResponded = false;
   try {
@@ -2582,8 +2743,19 @@ async function poll() {
       await refreshTeamMembers().catch(error => { teamStatus.textContent = error.message; });
     }
     document.querySelector('#rendering-settings').hidden = role !== 'admin';
+    document.querySelector('#queue-settings').hidden = role !== 'admin' && !status.can_invite_team;
+    document.querySelector('#queue-settings-title').textContent = status.queue_name
+      ? 'Queue settings · ' + status.queue_name : 'Connected queue';
     workerOptions = (status.workers || []).map(({id, name, online, pool, draining, paused}) => ({id, name, online, pool, draining, paused}));
-    showWorkers(status);
+    const workerRefreshStatus = document.querySelector('#worker-refresh-status');
+    try {
+      showWorkers(status);
+      workerRefreshStatus.hidden = true;
+    } catch (error) {
+      console.error('Could not display workers', error);
+      workerRefreshStatus.textContent = 'Could not refresh the worker list. Retrying…';
+      workerRefreshStatus.hidden = false;
+    }
     if (activePanel === 'queue' || (setup.open && setupStep === 'test')) {
       await refreshJobs().catch(() => {
         const message = document.querySelector('#queue-refresh-status');
@@ -2598,8 +2770,14 @@ async function poll() {
           && status.can_invite_team && !setupState.dismissed && !setupState.done) launchSetup();
     }
   } catch (error) {
-    if (managerResponded) return;
+    if (managerResponded) {
+      console.error('Could not refresh dashboard', error);
+      connection.textContent = 'Dashboard could not refresh. Retrying…';
+      return;
+    }
     workersList.hidden = true;
+    document.querySelector('#worker-refresh-status').hidden = true;
+    document.querySelector('#ready-workers').hidden = true;
     document.querySelector('#worker-summary').textContent = 'Worker status unavailable.';
     connection.dataset.online = 'false';
     connection.textContent = error.status === 502 ? 'Team host unavailable' : error.status === 403 ? 'Team access unavailable' : 'Manager disconnected';

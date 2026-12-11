@@ -1,21 +1,32 @@
 # Product vision
 
-queuetie makes the computers a creative team already owns available for rendering. It is a local-first render manager designed for independent creatives and small production studios, with the goal of an open-source core and a documented integration path.
+queuetie makes professional render management approachable without
+sacrificing technical depth. It turns the computers a creative team already
+owns into a local-first render farm so people can spend their time creating.
 
-| Audience | Environment | Workflow |
-| --- | --- | --- |
-| Independent creative | A few mixed-platform workstations that sleep, disconnect, or return to creative work. Shared storage is optional. | Submit inside the creative application, check sample frames, run the full sequence, and let available machines join or leave as needed. |
-| Small production studio | Artists and producers share mixed workstations, often with a NAS and sometimes with dedicated compute. | Route work to suitable machines, prioritize delivery, review output, and see which jobs need attention without administering a distributed system. |
+| Audience | What they should be able to do |
+| --- | --- |
+| Designers and artists | Submit from their creative app with sensible defaults, check test frames, follow progress and retrieve finished work. |
+| Producers and studio managers | See work that needs attention, understand progress and available capacity, and adjust priorities. |
+| Technical operators | Pair, configure and maintain machines, tune render and storage settings, and diagnose failures. |
 
-Both audiences use the same queue and execution model. A workstation can host a personal farm. A studio can move that role to a dedicated manager while keeping the same submitters and workers.
+These needs overlap in a single application. A workstation can host a
+personal queue. A studio can move that role to a dedicated manager while
+keeping the same submitters and workers.
 
 ## Product principles
 
-- Simple by default, with advanced controls where their value is clear.
-- Minimal installation and administration on macOS, Windows, and Linux.
-- Automatic recovery and efficient use of computers that are intermittently available.
-- Blender and After Effects as first-party integrations sharing documented contracts.
-- A lightweight, modular system that earns each dependency and each increase in operational complexity.
+- Make everyday rendering a graphical workflow from setup to delivery.
+- Automate reliably detectable choices. Use progressive disclosure for specialized choices and diagnostics.
+- Identify the computer, queue or person affected by a change before applying it.
+- Explain what went wrong and offer an action when queuetie can help.
+- Keep documented CLI and deployment controls available for automation and technical operation.
+- Recover from intermittent computers and preserve rendered output.
+- Maintain first-party Blender and After Effects integrations through documented contracts.
+- Earn each dependency and each increase in operational complexity.
+
+See the [audience acceptance scenarios](PRODUCT-UX.md#acceptance-by-audience)
+for how these principles are evaluated.
 
 ## Non-goals
 

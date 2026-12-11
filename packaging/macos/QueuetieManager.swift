@@ -70,6 +70,7 @@ private struct ManagerView: View {
                             .buttonStyle(.borderedProminent)
                     } else {
                         Button("Start queuetie") { manager.start() }
+                            .disabled(manager.copyingQueue)
                             .buttonStyle(.borderedProminent)
                             .disabled(manager.starting)
                     }
@@ -105,7 +106,18 @@ private struct ManagerView: View {
                     Button("Choose Blender…") { manager.chooseBlender() }
                     Button("Choose Queue Folder…") { manager.chooseQueue() }
                 }
-                .disabled(manager.ownsProcess || manager.starting)
+                .disabled(manager.ownsProcess || manager.starting || manager.copyingQueue)
+            }
+            HStack {
+                Button("Back Up Queue…") { manager.copyQueue(restoring: false) }
+                Button("Restore Queue to New Folder…") { manager.copyQueue(restoring: true) }
+            }
+            .disabled(!manager.canCopyQueue)
+            if let message = manager.queueCopyStatus {
+                Text(message).foregroundStyle(.secondary)
+            } else if manager.online || manager.ownsProcess || manager.starting {
+                Text("Stop the manager before backing up or restoring the queue.")
+                    .foregroundStyle(.secondary)
             }
             Toggle("Start at login", isOn: Binding(
                 get: { manager.startsAtLogin }, set: { manager.setStartAtLogin($0) }
@@ -132,6 +144,10 @@ final class ManagerDelegate: NSObject, NSApplicationDelegate, ObservableObject {
     @Published private(set) var starting = false
     @Published private(set) var ownsProcess = false
     @Published private(set) var error: String?
+    @Published private(set) var copyingQueue = false
+    @Published private(set) var queueCopyStatus: String?
+
+    var canCopyQueue: Bool { !online && !ownsProcess && !starting && !copyingQueue }
     @Published private(set) var startsAtLogin = false
     @Published private(set) var loginNeedsApproval = false
 
@@ -235,6 +251,7 @@ final class ManagerDelegate: NSObject, NSApplicationDelegate, ObservableObject {
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        if copyingQueue { return .terminateCancel }
         guard let child, child.isRunning else { return .terminateNow }
         deferredTermination = true
         stop()
@@ -263,9 +280,10 @@ final class ManagerDelegate: NSObject, NSApplicationDelegate, ObservableObject {
     }
 
     func start() {
-        guard !starting, child == nil else { return }
+        guard !starting, !copyingQueue, child == nil else { return }
         starting = true
         error = nil
+        queueCopyStatus = nil
         probe = Task {
             if await detectManager() {
                 online = true
@@ -363,6 +381,82 @@ final class ManagerDelegate: NSObject, NSApplicationDelegate, ObservableObject {
         guard panel.runModal() == .OK, let selected = panel.url else { return }
         queue = selected
         defaults.set(selected, forKey: "queueFolder")
+    }
+
+    func copyQueue(restoring: Bool) {
+        guard canCopyQueue else { return }
+        guard let blender, let python = bundledPython(in: blender) else {
+            queueCopyStatus = "Choose Blender before copying a queue."
+            return
+        }
+        guard let program = Bundle.main.url(forResource: "queuetie", withExtension: "py") else {
+            queueCopyStatus = LaunchIssue.resources.errorDescription
+            return
+        }
+
+        let source: URL
+        if restoring {
+            let backup = NSOpenPanel()
+            backup.title = "Choose a queue backup"
+            backup.canChooseFiles = false
+            backup.canChooseDirectories = true
+            guard backup.runModal() == .OK, let selected = backup.url else { return }
+            source = selected
+        } else {
+            source = queue
+        }
+
+        let target = NSSavePanel()
+        target.title = restoring ? "Restore queue to a new folder" : "Back up queue to a new folder"
+        target.message = restoring
+            ? "A verified copy becomes the selected queue. The original queue and backup are kept."
+            : "Keep the copy private. The queue includes worker pairing information. Back up external render folders separately."
+        target.directoryURL = source.deletingLastPathComponent()
+        target.nameFieldStringValue = source.lastPathComponent + (restoring ? " Restored" : " Backup")
+        guard target.runModal() == .OK, let destination = target.url else { return }
+        guard !FileManager.default.fileExists(atPath: destination.path) else {
+            queueCopyStatus = "Choose a new folder name. Existing folders are kept."
+            return
+        }
+
+        let process = Process()
+        let errors = Pipe()
+        process.executableURL = python
+        process.arguments = ["-u", program.path, "--copy-queue-to", destination.path]
+        process.environment = ProcessInfo.processInfo.environment.merging([
+            "QUEUETIE_DATA": source.path,
+            "PYTHONDONTWRITEBYTECODE": "1"
+        ]) { _, value in value }
+        process.standardOutput = FileHandle.nullDevice
+        process.standardError = errors
+        process.terminationHandler = { [weak self] task in
+            let detail = String(decoding: errors.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            Task { @MainActor in
+                guard let self else { return }
+                self.copyingQueue = false
+                guard task.terminationStatus == 0 else {
+                    self.queueCopyStatus = detail.isEmpty ? "The queue copy failed." : detail
+                    return
+                }
+                if restoring {
+                    self.queue = destination
+                    self.defaults.set(destination, forKey: "queueFolder")
+                    self.queueCopyStatus = "Restored queue selected. Start queuetie to open it."
+                } else {
+                    self.queueCopyStatus = "Backup saved to \(destination.lastPathComponent)."
+                }
+                NSWorkspace.shared.activateFileViewerSelecting([destination])
+            }
+        }
+        copyingQueue = true
+        queueCopyStatus = restoring ? "Restoring queue…" : "Backing up queue…"
+        do {
+            try process.run()
+        } catch {
+            copyingQueue = false
+            queueCopyStatus = error.localizedDescription
+        }
     }
 
     func openWorkers() {

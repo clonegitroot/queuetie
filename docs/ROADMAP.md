@@ -114,3 +114,11 @@ The consolidation audit is milestone M0. M1 onward is the recommended order and 
   The manager validates the attempt and frame contents before publishing.
   Test a disconnected run, repeat transfer, and a late attempt after
   reassignment.
+
+## Product and dashboard overhaul
+
+The [product audit and delivery order](PRODUCT-UX.md) define the audience
+walkthroughs and acceptance criteria for progressive disclosure and graphical
+operation. The dashboard work builds on the existing manager contracts and
+keeps the reliability and platform gates above. [Progress](PROGRESS.md) tracks
+the verified slices and remaining work.
