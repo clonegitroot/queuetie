@@ -351,7 +351,7 @@ internal sealed class Workstation : Form
         if (copying || busy || online || manager != null) return;
         using (var menu = new ContextMenuStrip())
         {
-            var selected = new TaskCompletionSource<bool?>();
+            var selected = new TaskCompletionSource<bool?>(TaskCreationOptions.RunContinuationsAsynchronously);
             menu.Items.Add("Back up queue…", null, delegate { selected.TrySetResult(false); });
             menu.Items.Add("Restore from backup…", null, delegate { selected.TrySetResult(true); });
             menu.Closed += delegate {

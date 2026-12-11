@@ -83,7 +83,7 @@ jobs:
           test -f "$stage/root/usr/share/applications/queuetie-queue-backup.desktop"
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends zenity xvfb xauth xdotool
-          xvfb-run -a python tests/check-linux-queue-copy.py "$stage/root/opt/queuetie" --native-dialog
+          xvfb-run -a python tests/check-linux-queue-copy.py "$stage/root/opt/queuetie" --native-dialog --start-restored
           install_root="$stage/install-root"
           mkdir -p "$install_root/var/lib/dpkg" "$install_root/home/test/.local/share/queuetie/Queue"
           touch "$install_root/var/lib/dpkg/status"
