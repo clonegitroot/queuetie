@@ -170,6 +170,13 @@ For passcode pairing, select a trusted manager from the launcher and match the r
 
 ## Rehearse a stopped-queue restore
 
+For the packaged Windows launcher, the native installer job runs
+`--queue-copy-check` with a disposable original, backup and restore, verifies
+SQLite and frame bytes, and starts the restored queue. The desktop entry and
+installed Linux script are verified in the Linux installer job. Its
+scripted chooser rehearsal checks the backup, restore, cancel and existing
+destination paths, including preserved hardlinks and next-start selection.
+
 For the macOS launcher controls, use a disposable queue containing a known
 job. Verify both copy actions are unavailable while the manager runs. Stop
 it, open **Setup and diagnostics**, and back up the queue to a new folder.

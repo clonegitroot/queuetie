@@ -4,8 +4,6 @@ queuetie is a local-first render manager for creatives. Run it on a workstation 
 
 ## Install the full suite
 
-The [0.3.3 prerelease](https://github.com/clonegitroot/queuetie/releases/tag/v0.3.3) previews the refreshed dashboard and macOS queue backup and restore. The stable channel remains the default.
-
 Download [queuetie 0.2.18](https://github.com/clonegitroot/queuetie/releases/tag/v0.2.18). For an upgrade, stop the manager and back up your queue first.
 
 Install Blender 4.5 or later. Each suite includes the desktop entry point,
@@ -287,6 +285,20 @@ folders separately.
 
 
 Run the command below from the source or packaged runtime directory after stopping the manager. Set `QUEUETIE_DATA` to the queue you want to copy and choose a new destination folder under an existing parent directory.
+
+On Windows, stop the queue and open **Queue Backup** in the launcher.
+Choose to back up the current queue or restore from an existing backup,
+then name a new folder. The launcher selects a successful restore for the
+next start.
+
+On Linux, stop the queue and open **queuetie Queue Backup** from the app
+menu, or open **Queue-Backup.sh** in the portable suite. The tool uses
+Zenity, which the Debian package recommends. Choose a new folder for the
+copy. A successful restore is used the next time queuetie starts. When
+`QUEUETIE_DATA` is set, the restored files are saved and that explicit
+queue selection still applies.
+
+The same copy service is available for headless installations and automation:
 
 ```sh
 QUEUETIE_DATA="/path/to/stopped/queue" python3 queuetie.py --copy-queue-to "/path/to/new/backup"

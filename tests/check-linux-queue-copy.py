@@ -1,0 +1,81 @@
+"""Rehearse the packaged Linux chooser with scripted dialog selections."""
+import json
+import os
+from pathlib import Path
+import sqlite3
+import subprocess
+import sys
+import tempfile
+
+suite = Path(sys.argv[1]).resolve()
+runtime = suite / "Runtime"
+sys.path.insert(0, str(runtime))
+import queue_storage
+
+
+def executable(folder, name, source):
+    path = folder / name
+    path.write_text("#!/usr/bin/env python3\n" + source, encoding="utf-8")
+    path.chmod(0o755)
+    return path
+
+
+with tempfile.TemporaryDirectory(prefix="queuetie backup rehearsal ") as temporary:
+    root = Path(temporary)
+    state = root / "state"
+    source = state / "queuetie" / "Queue"
+    source.mkdir(parents=True)
+    with sqlite3.connect(source / "queue.sqlite") as db:
+        db.row_factory = sqlite3.Row
+        queue_storage.migrate(db, "blender")
+    artifact = source / "frame_0001.png"
+    artifact.write_bytes(b"disposable completed frame")
+    os.link(artifact, source / "preview_0001.png")
+    backup = root / "Queue Backup"
+    restored = root / "Queue Restored"
+    responses = root / "responses.json"
+    executable(root, "zenity", """
+import json
+import os
+from pathlib import Path
+import sys
+plan = Path(os.environ["DIALOG_RESPONSES"])
+responses = json.loads(plan.read_text())
+option, value, code = responses.pop(0)
+assert sys.argv[1] == option, (sys.argv, option)
+plan.write_text(json.dumps(responses))
+if value:
+    print(value)
+sys.exit(code)
+""")
+    blender = executable(root, "blender", """
+import runpy
+import sys
+runpy.run_path(sys.argv[sys.argv.index("--python") + 1], run_name="__main__")
+""")
+    environment = {**os.environ, "PATH": str(root) + ":" + os.environ["PATH"],
+                   "XDG_DATA_HOME": str(state), "QUEUETIE_BLENDER": str(blender),
+                   "DIALOG_RESPONSES": str(responses)}
+    environment.pop("QUEUETIE_DATA", None)
+
+    def launch(*plan, succeeds=True):
+        responses.write_text(json.dumps(plan))
+        result = subprocess.run([suite / "Queue-Backup.sh"], env=environment, timeout=30)
+        assert (result.returncode == 0) == succeeds
+        assert json.loads(responses.read_text()) == []
+
+    launch(("--list", "", 1))
+    launch(("--list", "Back up queue", 0), ("--file-selection", str(root), 0),
+           ("--entry", backup.name, 0), ("--info", "", 0))
+    launch(("--list", "Restore from backup", 0), ("--file-selection", str(backup), 0),
+           ("--file-selection", str(root), 0), ("--entry", restored.name, 0), ("--info", "", 0))
+    selected = state / "queuetie" / "queue-folder.txt"
+    assert selected.read_text().strip() == str(restored.resolve())
+    for queue in (backup, restored):
+        assert (queue / "queue.sqlite").read_bytes() == (source / "queue.sqlite").read_bytes()
+        assert (queue / artifact.name).read_bytes() == artifact.read_bytes()
+        assert (queue / artifact.name).samefile(queue / "preview_0001.png")
+    launch(("--list", "Back up queue", 0), ("--file-selection", str(root), 0),
+           ("--entry", backup.name, 0), ("--error", "", 0), succeeds=False)
+    assert (backup / artifact.name).read_bytes() == artifact.read_bytes()
+    print("Packaged Linux backup, restore, cancellation, and existing destination checks passed.")

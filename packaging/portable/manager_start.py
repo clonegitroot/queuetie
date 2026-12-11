@@ -11,7 +11,7 @@ import webbrowser
 import bpy
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from runtime_paths import data_directory
+from runtime_paths import data_directory, linux_queue_directory
 
 def manager_online(dashboard):
     for path, key in (("/health", "ready"), ("/workers", "lan_enabled")):
@@ -34,7 +34,8 @@ def main():
         if open_dashboard:
             webbrowser.open(dashboard)
         return
-    os.environ.setdefault("QUEUETIE_DATA", str(data_directory() / "Queue"))
+    default_queue = linux_queue_directory() if sys.platform.startswith("linux") else data_directory() / "Queue"
+    os.environ.setdefault("QUEUETIE_DATA", str(default_queue))
 
     sys.argv = ["queuetie", "--blender", bpy.app.binary_path, "--port", port]
     if address := os.environ.get("QUEUETIE_WORKER_BIND"):

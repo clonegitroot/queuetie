@@ -80,6 +80,8 @@ jobs:
           test -x "$stage/root/usr/bin/queuetie-manager"
           test -x "$stage/root/usr/bin/queuetie-worker"
           test -f "$stage/root/usr/share/applications/queuetie-manager.desktop"
+          test -f "$stage/root/usr/share/applications/queuetie-queue-backup.desktop"
+          python tests/check-linux-queue-copy.py "$stage/root/opt/queuetie"
           install_root="$stage/install-root"
           mkdir -p "$install_root/var/lib/dpkg" "$install_root/home/test/.local/share/queuetie/Queue"
           touch "$install_root/var/lib/dpkg/status"
@@ -180,6 +182,27 @@ jobs:
           if ($process.ExitCode -ne 0) { throw 'Installed Windows app did not start and stop with Blender' }
           $queueDatabase = Join-Path $env:QUEUETIE_DATA 'queue.sqlite'
           $before = (Get-FileHash $queueDatabase -Algorithm SHA256).Hash
+          $copyRoot = Join-Path $env:RUNNER_TEMP 'Queue copy rehearsal'
+          New-Item -ItemType Directory -Path $copyRoot | Out-Null
+          $backup = Join-Path $copyRoot 'Backup'
+          $restored = Join-Path $copyRoot 'Restored'
+          $payload = Join-Path $env:QUEUETIE_DATA 'completed frame.png'
+          [IO.File]::WriteAllBytes($payload, [byte[]](17, 47, 98))
+          $copy = Start-Process (Join-Path $installed 'queuetie.exe') -ArgumentList ('--queue-copy-check "' + $backup + '" "' + $restored + '"') -Wait -PassThru
+          if ($copy.ExitCode -ne 0) { Get-Content (Join-Path $env:LOCALAPPDATA 'queuetie\manager.log'); throw 'Native backup and restore failed' }
+          foreach ($queue in @($backup, $restored)) {
+            if ((Get-FileHash (Join-Path $queue 'queue.sqlite') -Algorithm SHA256).Hash -ne $before) {
+              throw 'Backup or restore changed the database'
+            }
+            if ((Get-FileHash (Join-Path $queue 'completed frame.png')).Hash -ne (Get-FileHash $payload).Hash) {
+              throw 'Backup or restore changed the published fixture'
+            }
+          }
+          $originalQueue = $env:QUEUETIE_DATA
+          $env:QUEUETIE_DATA = $restored
+          $process = Start-Process (Join-Path $installed 'queuetie.exe') -ArgumentList '--startup-check' -Wait -PassThru
+          $env:QUEUETIE_DATA = $originalQueue
+          if ($process.ExitCode -ne 0) { throw 'Restored Windows queue did not start and stop' }
           $installedDashboard = Join-Path $installed 'Runtime\dashboard.html'
           $packagedDashboard = Join-Path $suite 'Runtime\dashboard.html'
           Add-Content $installedDashboard 'replacement check'

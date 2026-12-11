@@ -31,7 +31,7 @@ def ar_member(name, content):
 def build(suite, version, icon, output):
     control = (
         f"Package: queuetie\nVersion: {version}\nArchitecture: all\nSection: graphics\n"
-        "Priority: optional\nMaintainer: queuetie\nRecommends: xdg-utils\n"
+        "Priority: optional\nMaintainer: queuetie\nRecommends: xdg-utils, zenity\n"
         "Description: Local-first render manager for creatives\n"
         " Installs manager and worker launchers. The default launcher uses Blender for its runtime.\n"
     )
@@ -47,6 +47,11 @@ def build(suite, version, icon, output):
         files.append((f"./usr/bin/{command}", script.encode(), 0o755))
         if role == "Manager":
             files.append((f"./usr/share/applications/{command}.desktop", desktop.encode(), 0o644))
+    files.append(("./usr/bin/queuetie-queue-backup",
+                  b"#!/bin/sh\nexec /opt/queuetie/Queue-Backup.sh\n", 0o755))
+    files.append(("./usr/share/applications/queuetie-queue-backup.desktop",
+                  b"[Desktop Entry]\nType=Application\nName=queuetie Queue Backup\n"
+                  b"Exec=queuetie-queue-backup\nIcon=queuetie\nTerminal=false\nCategories=Graphics;Utility;\n", 0o644))
     files.append(("./usr/share/icons/hicolor/320x320/apps/queuetie.png", icon.read_bytes(), 0o644))
     output.write_bytes(b"!<arch>\n" + ar_member("debian-binary", b"2.0\n")
                        + ar_member("control.tar.gz", tar_bytes([("./control", control.encode(), 0o644)]))

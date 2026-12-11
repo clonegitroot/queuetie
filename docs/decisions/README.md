@@ -9,4 +9,6 @@
 
 | [005 Studio container and manager updates](005-studio-container-updates.md) | QNAP preview | Authenticate the studio dashboard and update the manager runtime without exposing the Docker socket. |
 
+| [006 Linux desktop queue-copy dialogs](006-linux-queue-backup-dialogs.md) | Implemented, validation pending | Use an optional desktop dialog program with the shared stopped-queue copy service. |
+
 Revisit proposed decisions using the corresponding milestone evidence. Record any superseding decision and its compatibility impact.

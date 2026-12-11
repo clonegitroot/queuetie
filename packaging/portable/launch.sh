@@ -3,7 +3,7 @@ set -eu
 
 runtime="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
 case "${1:-}" in
-    manager|worker) role="$1" ;;
+    manager|worker|queue_copy) role="$1" ;;
     *) printf '%s\n' 'Choose the manager or worker launcher.' >&2; exit 2 ;;
 esac
 
@@ -26,5 +26,8 @@ fi
 if [ ! -x "$blender" ]; then
     printf '%s\n' 'Choose the Blender executable, or set QUEUETIE_BLENDER to its path.' >&2
     exit 1
+fi
+if [ "$role" = queue_copy ]; then
+    exec "$blender" --background --factory-startup --disable-autoexec --python-exit-code 1 --python "$runtime/queue_copy.py"
 fi
 exec "$blender" --background --factory-startup --disable-autoexec --python-exit-code 1 --python "$runtime/${role}_start.py"

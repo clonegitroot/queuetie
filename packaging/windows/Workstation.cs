@@ -21,7 +21,7 @@ internal sealed class Workstation : Form
     readonly string dashboard = "http://127.0.0.1:" + (Environment.GetEnvironmentVariable("QUEUETIE_PORT") ?? "8765");
     readonly string stopKey = Guid.NewGuid().ToString("N") + Guid.NewGuid().ToString("N");
     readonly Label status = new Label(), blenderPath = new Label();
-    readonly Button open, toggle, choose, log, chooseQueue;
+    readonly Button open, toggle, choose, log, chooseQueue, queueBackup;
     readonly Timer timer = new Timer { Interval = 1200 };
     readonly object logLock = new object();
     const string StartupKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
@@ -33,7 +33,7 @@ internal sealed class Workstation : Form
     readonly bool background;
     Process manager;
     string blender;
-    bool online, busy, refreshing, closeAfterStop, ownedReady;
+    bool online, busy, copying, refreshing, closeAfterStop, ownedReady;
     DateTime starting;
     string issue;
     string LogPath { get { return Path.Combine(support, "manager.log"); } }
@@ -70,6 +70,20 @@ internal sealed class Workstation : Form
                     image.Save(args[1], System.Drawing.Imaging.ImageFormat.Png);
                 }
                 return 0;
+            }
+            if (args.Length == 3 && args[0] == "--queue-copy-check")
+            {
+                var source = Environment.GetEnvironmentVariable("QUEUETIE_DATA");
+                if (String.IsNullOrEmpty(source) || !Path.IsPathRooted(source)) return 2;
+                try {
+                    app.CopyQueue(source, args[1]);
+                    app.CopyQueue(args[1], args[2]);
+                    return 0;
+                } catch (Exception ex) {
+                    Directory.CreateDirectory(app.support);
+                    File.AppendAllText(app.LogPath, ex + Environment.NewLine);
+                    return 1;
+                }
             }
             if (args.Length == 1 && args[0] == "--startup-check")
             {
@@ -171,6 +185,8 @@ internal sealed class Workstation : Form
             UpdateControls();
         });
         links.Controls.Add(chooseQueue);
+        queueBackup = Action("Queue Backup…", false, async delegate { await ShowQueueCopy(); });
+        links.Controls.Add(queueBackup);
         log = Action("Open log", false, delegate { OpenTarget(LogPath); });
         links.Controls.Add(log);
         root.Controls.Add(links);
@@ -183,7 +199,7 @@ internal sealed class Workstation : Form
         trayStartup = (ToolStripMenuItem)trayMenu.Items.Add("Start at login", null, delegate { ChangeStartup(); });
         trayMenu.Items.Add(new ToolStripSeparator());
         trayMenu.Items.Add("Quit Queuetie", null, async delegate {
-            if (busy) return;
+            if (busy || copying) return;
             if (await Stop()) { closeAfterStop = true; Close(); }
             else ShowLauncher();
         });
@@ -295,6 +311,7 @@ internal sealed class Workstation : Form
 
     void Start(bool allowPicker = true)
     {
+        if (copying) return;
         if (blender == null) {
             if (allowPicker) PickBlender();
             if (blender == null) {
@@ -327,6 +344,100 @@ internal sealed class Workstation : Form
         }
         catch (Exception ex) { issue = ex.Message; if (manager != null) manager.Dispose(); manager = null; }
         UpdateControls();
+    }
+
+    async Task ShowQueueCopy()
+    {
+        if (copying || busy || online || manager != null) return;
+        using (var menu = new ContextMenuStrip())
+        {
+            var selected = new TaskCompletionSource<bool?>();
+            menu.Items.Add("Back up queue…", null, delegate { selected.TrySetResult(false); });
+            menu.Items.Add("Restore from backup…", null, delegate { selected.TrySetResult(true); });
+            menu.Closed += delegate {
+                BeginInvoke(new Action(delegate { selected.TrySetResult(null); }));
+            };
+            menu.Show(queueBackup, new Point(0, queueBackup.Height));
+            var restore = await selected.Task;
+            if (!restore.HasValue || online || manager != null || busy) return;
+            await ChooseQueueCopy(restore.Value);
+        }
+    }
+
+    async Task ChooseQueueCopy(bool restoring)
+    {
+        if (blender == null) { PickBlender(); if (blender == null) return; }
+        var source = QueueFolder;
+        if (restoring)
+        {
+            using (var backup = new FolderBrowserDialog {
+                Description = "Choose a stopped queuetie backup.", ShowNewFolderButton = false
+            })
+            {
+                if (backup.ShowDialog(this) != DialogResult.OK) return;
+                source = backup.SelectedPath;
+            }
+        }
+
+        string destination;
+        using (var target = new SaveFileDialog {
+            Title = restoring ? "Restore queue to a new folder" : "Back up queue to a new folder",
+            InitialDirectory = Path.GetDirectoryName(source),
+            FileName = Path.GetFileName(source) + (restoring ? " Restored" : " Backup"),
+            AddExtension = false, OverwritePrompt = false
+        })
+        {
+            if (target.ShowDialog(this) != DialogResult.OK) return;
+            destination = target.FileName;
+        }
+
+        copying = true;
+        UpdateControls();
+        try
+        {
+            await Task.Run(delegate { CopyQueue(source, destination); });
+            if (restoring && String.IsNullOrEmpty(Environment.GetEnvironmentVariable("QUEUETIE_DATA")))
+            {
+                Directory.CreateDirectory(support);
+                var pending = Path.Combine(support, "queue-folder-" + Guid.NewGuid().ToString("N") + ".tmp");
+                try
+                {
+                    File.WriteAllText(pending, destination);
+                    if (File.Exists(QueuePreference)) File.Replace(pending, QueuePreference, null);
+                    else File.Move(pending, QueuePreference);
+                }
+                finally { File.Delete(pending); }
+                issue = "Restored queue selected. Start queuetie to open it.";
+            }
+            else issue = (restoring ? "Restored copy: " : "Backup saved: ") + destination;
+        }
+        catch (Exception ex) { issue = ex.Message; }
+        finally { copying = false; UpdateControls(); }
+    }
+
+    void CopyQueue(string source, string destination)
+    {
+        if (blender == null) throw new InvalidOperationException("Choose Blender before copying a queue.");
+        var script = Path.Combine(suite, "Runtime", "queue_copy.py");
+        if (!File.Exists(script)) throw new FileNotFoundException("The queue backup tool is missing. Run setup again.", script);
+        var options = new ProcessStartInfo(blender,
+            "--background --factory-startup --disable-autoexec --python-exit-code 1 --python \"" + script + "\"") {
+            CreateNoWindow = true, UseShellExecute = false, RedirectStandardError = true, WorkingDirectory = suite
+        };
+        options.EnvironmentVariables["QUEUETIE_COPY_SOURCE"] = source;
+        options.EnvironmentVariables["QUEUETIE_COPY_DESTINATION"] = destination;
+        options.EnvironmentVariables["PYTHONDONTWRITEBYTECODE"] = "1";
+        using (var child = Process.Start(options))
+        {
+            var errors = child.StandardError.ReadToEnd();
+            child.WaitForExit();
+            if (child.ExitCode != 0)
+            {
+                const string prefix = "Queue copy: ";
+                var detail = errors.Split('\n').FirstOrDefault(line => line.StartsWith(prefix));
+                throw new IOException(detail == null ? "The queue copy failed." : detail.Substring(prefix.Length).Trim());
+            }
+        }
     }
 
     void Record(object sender, DataReceivedEventArgs entry)
@@ -427,15 +538,16 @@ internal sealed class Workstation : Form
 
     void UpdateControls()
     {
-        status.Text = busy ? "Stopping queuetie…" : issue ?? (online ? "●  Dashboard online" : manager != null ? "Starting queuetie…" : "○  queuetie is stopped");
+        status.Text = copying ? "Copying queue…" : busy ? "Stopping queuetie…" : issue ?? (online ? "●  Dashboard online" : manager != null ? "Starting queuetie…" : "○  queuetie is stopped");
         status.ForeColor = online && issue == null ? Accent : Muted;
         blenderPath.Text = blender ?? "Choose blender.exe to get started.";
         open.Enabled = online;
         trayDashboard.Enabled = online;
         toggle.Text = manager == null ? "Start queuetie" : ownedReady ? "Stop queuetie" : "Cancel startup";
-        toggle.Enabled = !busy && (manager != null || !online);
-        choose.Enabled = manager == null;
-        chooseQueue.Enabled = manager == null && !online && !busy
+        toggle.Enabled = !busy && !copying && (manager != null || !online);
+        choose.Enabled = manager == null && !copying;
+        queueBackup.Enabled = manager == null && !online && !busy && !copying;
+        chooseQueue.Enabled = queueBackup.Enabled
             && String.IsNullOrEmpty(Environment.GetEnvironmentVariable("QUEUETIE_DATA"));
         log.Enabled = File.Exists(LogPath);
     }

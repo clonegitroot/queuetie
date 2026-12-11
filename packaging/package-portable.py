@@ -26,7 +26,7 @@ def copy_runtime(suite, windows=False):
     for name in ("lan.py", "queuetie.py", "queue_state.py", "queue_storage.py", "updates.py",
                  "thumbnails.py", "studio_update.py", "asset_paths.py", "verified_assets.py", "submit.py", "dashboard.html"):
         shutil.copyfile(ROOT / name, runtime / name)
-    for name in ("worker_start.py", "manager_start.py", "runtime_paths.py", "desktop_update.py"):
+    for name in ("worker_start.py", "manager_start.py", "runtime_paths.py", "desktop_update.py", "queue_copy.py"):
         shutil.copyfile(PLATFORM / "portable" / name, runtime / name)
     shutil.copytree(ROOT / "render_modules", runtime / "render_modules", ignore=shutil.ignore_patterns("__pycache__"))
     if windows:
@@ -71,6 +71,7 @@ def package(stage):
     copy_runtime(linux)
     for role in ("Manager", "Worker"):
         shutil.copy2(PLATFORM / "portable" / f"Start-{role}", linux / f"Start-{role}.sh")
+    shutil.copy2(PLATFORM / "portable" / "Queue-Backup", linux / "Queue-Backup.sh")
     shutil.copyfile(PLATFORM / "portable" / "LINUX-README.txt", linux / "Read Me.txt")
     shutil.copyfile(extension, linux / "Install in Blender.zip")
     with tarfile.open(ROOT / "queuetie-linux.tar.gz", "w:gz") as archive:
