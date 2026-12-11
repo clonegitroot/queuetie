@@ -1540,12 +1540,21 @@ queuetie.main()
         self.assertIn("already in use", busy.stderr)
         self.assertFalse(destination.exists())
         self.stop_process(self.manager)
+        from queuetie import manager_lock
+
+        updates = queue / ".desktop-updates"
+        with manager_lock(updates):
+            supervisor_busy = copy()
+            self.assertNotEqual(supervisor_busy.returncode, 0)
+            self.assertIn("already in use", supervisor_busy.stderr)
+            self.assertFalse(destination.exists())
         store = queue / ".assets"
         store.mkdir()
         (store / "test-blob").write_bytes(b"fixture")
         os.link(store / "test-blob", queue / identifier / "asset-pin")
         result = copy()
         self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse((destination / ".desktop-updates" / "manager.lock").exists())
         self.assertTrue((destination / ".assets" / "test-blob").samefile(destination / identifier / "asset-pin"))
         self.assertFalse((destination / ".assets" / "test-blob").samefile(store / "test-blob"))
         self.assertNotEqual(copy().returncode, 0)

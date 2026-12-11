@@ -1,7 +1,7 @@
 """Local queuetie prototype. Run from a terminal with Python 3."""
 import argparse
 from concurrent.futures import FIRST_EXCEPTION, ThreadPoolExecutor, wait
-from contextlib import closing, contextmanager
+from contextlib import ExitStack, closing, contextmanager
 import errno
 import hashlib
 import hmac
@@ -2954,14 +2954,22 @@ def copy_stopped_queue(source, destination):
             if info.st_nlink > 1:
                 copied[key] = target
 
-    with manager_lock(source):
+    if destination.exists():
+        raise FileExistsError("Choose a new folder name. The existing destination was kept.")
+    desktop_updates = source / ".desktop-updates"
+    if desktop_updates.is_symlink() or (desktop_updates / "manager.lock").is_symlink():
+        raise ValueError("Queue copies do not follow symbolic links")
+    with ExitStack() as locks:
+        if desktop_updates.is_dir():
+            locks.enter_context(manager_lock(desktop_updates))
+        locks.enter_context(manager_lock(source))
         with tempfile.TemporaryDirectory(prefix=".queuetie-copy-", dir=destination.parent) as stage:
             staged = Path(stage) / "queue"
             def reject_link(path, names):
                 for name in names:
                     if (Path(path) / name).is_symlink():
                         raise ValueError("Queue copies do not follow symbolic links")
-                return {"manager.lock"} if Path(path) == source else set()
+                return {"manager.lock"} if Path(path) in (source, desktop_updates) else set()
 
             shutil.copytree(source, staged, copy_function=copy_file, ignore=reject_link)
             network_file = staged / "network-settings.json"

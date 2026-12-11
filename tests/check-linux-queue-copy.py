@@ -78,4 +78,17 @@ runpy.run_path(sys.argv[sys.argv.index("--python") + 1], run_name="__main__")
     launch(("--list", "Back up queue", 0), ("--file-selection", str(root), 0),
            ("--entry", backup.name, 0), ("--error", "", 0), succeeds=False)
     assert (backup / artifact.name).read_bytes() == artifact.read_bytes()
+    if "--native-dialog" in sys.argv:
+        native_environment = {**environment, "PATH": os.environ["PATH"]}
+        with subprocess.Popen([suite / "Queue-Backup.sh"], env=native_environment) as process:
+            try:
+                window = subprocess.check_output(
+                    ["xdotool", "search", "--sync", "--onlyvisible", "--name", "^queuetie Queue Backup$"],
+                    text=True, timeout=20,
+                ).splitlines()[0]
+                subprocess.run(["xdotool", "windowfocus", "--sync", window, "key", "Escape"], check=True, timeout=10)
+                assert process.wait(timeout=10) == 0
+            finally:
+                if process.poll() is None:
+                    process.terminate()
     print("Packaged Linux backup, restore, cancellation, and existing destination checks passed.")

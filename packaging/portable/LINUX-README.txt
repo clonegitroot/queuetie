@@ -18,3 +18,9 @@ If Blender is not on PATH, enter its executable path when prompted or
 set QUEUETIE_BLENDER before launching. The manager stores its queue below
 ${XDG_DATA_HOME:-$HOME/.local/share}/queuetie/Queue. Set QUEUETIE_DATA to
 use an existing queue, or QUEUETIE_CYCLES_DEVICE to choose a Cycles backend.
+
+For graphical queue backup or restore, stop the manager and open
+Queue-Backup.sh. The tool uses Zenity. Choose a new folder for the copy.
+The launcher uses a verified restore on its next start unless QUEUETIE_DATA
+points to a different queue. Back up files delivered outside the queue
+separately.
