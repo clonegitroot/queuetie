@@ -8,5 +8,6 @@
 | [004 Automatic worker HTTPS](004-automatic-worker-https.md) | Implemented, LAN verification open | Verify a queue-generated TLS identity using the pairing link or a host-supplied trust code. |
 | [005 Studio container and manager updates](005-studio-container-updates.md) | QNAP preview | Authenticate the studio dashboard and update the manager runtime without exposing the Docker socket. |
 | [006 Linux desktop queue-copy dialogs](006-linux-queue-backup-dialogs.md) | Implemented and tested on Ubuntu | Use an optional desktop dialog program with the shared stopped-queue copy service. |
+| [007 Delivery protection](007-delivery-protection.md) | 0.4 development | Create-only publication, explicit acceptance and Blender output check. |
 
 Revisit proposed decisions using the corresponding milestone evidence. Record any superseding decision and its compatibility impact.

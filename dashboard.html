@@ -349,7 +349,7 @@ dialog img { max-width: 100%; max-height: 76vh; display: block; margin: 10px aut
     <div class="worker-sidebar">
       <section class="connection-card" id="pairing-card" aria-labelledby="pair-title" hidden>
         <h2 id="pair-title">Add a computer</h2>
-        <p>On the other computer, open queuetie and go to <strong>Workers → This computer → Add a render queue</strong>. Paste the pairing link and choose <strong>Lend this computer only</strong>.</p>
+        <p>On the other computer choose <strong>Workers → Lend this computer</strong>. Or share a private pairing link.</p>
         <div class="actions"><button class="primary" type="button" id="pair-worker">Pair worker</button></div>
         <p id="pair-status" role="status" hidden></p>
         <input id="pair-link" aria-label="Worker pairing link" readonly hidden>
@@ -357,17 +357,17 @@ dialog img { max-width: 100%; max-height: 76vh; display: block; margin: 10px aut
           <summary>Nearby workers</summary>
           <div id="nearby-unavailable" hidden>
             <p>Use <strong>Pair worker</strong> to add a computer by link, or turn on secure discovery in Settings.</p>
-            <div class="actions"><button type="button" id="open-network-settings" hidden>Open network settings</button></div>
+            <div class="actions"><button type="button" id="open-network-settings" hidden>Set up LAN discovery</button></div>
           </div>
           <div id="nearby-controls" hidden>
-            <p>On the worker, type <strong>?</strong> in the launcher and choose this manager.</p>
+            <p>Approve only if the computer and matching characters agree on both screens. For the standalone launcher, type <strong>?</strong>.</p>
             <div class="actions"><button type="button" class="copy-host-trust" hidden>Copy host trust code</button></div>
             <input class="host-trust-value" aria-label="Host trust code" readonly hidden>
             <p class="host-trust-message" role="status"></p>
             <form id="nearby-approve" hidden>
               <label>Worker <select name="worker" required></select></label>
               <label>One-time passcode <input name="code" inputmode="numeric" pattern="[0-9]{8}" maxlength="8" autocomplete="off" required></label>
-              <button type="submit">Set passcode</button>
+              <button type="submit">Approve pairing</button>
             </form>
             <p id="nearby-status" role="status"></p>
           </div>
@@ -378,12 +378,24 @@ dialog img { max-width: 100%; max-height: 76vh; display: block; margin: 10px aut
         <p id="workstation-state" role="status"></p>
         <div class="actions"><button type="button" id="workstation-pause">Pause local rendering</button></div>
         <div class="actions"><button type="button" id="open-vpn-settings">Deferred delivery settings</button></div>
+        <details id="lend-nearby">
+          <summary>Lend this computer</summary>
+          <p>Choose a queue on your network. Your dashboard and submissions stay here. Switch back from Queue connection at any time.</p>
+          <div class="actions" id="lan-hosts"></div>
+          <p id="lan-status" role="status"></p>
+          <form id="lan-confirm" hidden>
+            <p id="lan-match"></p>
+            <label>Passcode from the host <input name="code" inputmode="numeric" pattern="[0-9]{8}" maxlength="8" autocomplete="off" required></label>
+            <button type="submit" class="primary">Start lending</button>
+          </form>
+          <button type="button" id="lan-refresh">Search again</button>
+        </details>
         <details id="workstation-saved" hidden>
           <summary>Manage saved queues</summary>
           <ul id="saved-queues"></ul>
         </details>
         <details id="workstation-join">
-          <summary>Add a render queue</summary>
+          <summary>Add a render queue by link</summary>
           <form id="workstation-connect">
             <fieldset>
               <legend>How do you want to connect?</legend>
@@ -417,7 +429,7 @@ dialog img { max-width: 100%; max-height: 76vh; display: block; margin: 10px aut
           <button type="button" id="save-assets">Save mappings</button></div>
         <p id="asset-status" role="status"></p>
       </details>
-      <details><summary>Frames per task</summary><div id="default-batch"></div><p><small>Default for new jobs. Each task loads the scene once.</small></p></details>
+      <details><summary>Frames per task</summary><div id="default-batch"></div><p><small>Default for new jobs. Smart uses render speed and shares long jobs in rounds. Unlimited splits evenly. Fixed sets a maximum per task.</small></p></details>
       <details id="scratch-settings"><summary>Queue storage</summary><div id="scratch-form"></div></details>
     </section>
     <section class="settings-card settings-section" id="team-section" hidden>
@@ -637,7 +649,7 @@ dialog img { max-width: 100%; max-height: 76vh; display: block; margin: 10px aut
       <section data-setup-step="pair" hidden>
         <p>Install the full queuetie app and the same Blender version on each render computer.</p>
         <div class="setup-box">
-          <p>On that computer, start queuetie and open <strong>Workers → This computer → Add a render queue</strong>. Paste the pairing link and choose <strong>Lend this computer only</strong>.</p>
+          <p>On that computer, start queuetie and open <strong>Workers → This computer → Add a render queue by link</strong>. Paste the pairing link and choose <strong>Lend this computer only</strong>.</p>
           <div class="actions">
             <button type="button" id="setup-secure">Set up secure pairing</button>
             <button type="button" id="setup-pair">Copy secure pairing link</button>
@@ -810,17 +822,18 @@ function showNearby(workers) {
   const enabled = Array.isArray(workers);
   nearbyUnavailable.hidden = enabled;
   nearbyControls.hidden = !enabled;
-  if (!enabled) return;
+  if (!enabled) { nearbySnapshot = 'disabled'; return; }
   const snapshot = JSON.stringify(workers);
   if (snapshot === nearbySnapshot) return;
   nearbySnapshot = snapshot;
   const select = nearbyForm.elements.worker;
   const selected = select.value;
   select.replaceChildren(...workers.map(worker => new Option(
-    worker.name + ' · ' + worker.id.slice(-6) + (worker.ready ? ' · Passcode set' : ''), worker.id)));
+    worker.name + ' · ' + (worker.match || worker.id.slice(-6)) + (worker.ready ? ' · Passcode set' : ''), worker.id)));
   const keptSelection = workers.some(worker => worker.id === selected);
   if (keptSelection) select.value = selected;
   nearbyForm.hidden = !workers.length;
+  if (workers.length) document.querySelector('#nearby-pairing').open = true;
   if (!workers.length) {
     nearbyForm.elements.code.value = '';
     nearbyStatus.textContent = 'No workers waiting to pair.';
@@ -1135,6 +1148,64 @@ async function changeWorkstation(action, body, values = {}, fromHeader = false, 
     workstationActionInFlight = false;
   }
 }
+const lendNearby = document.querySelector('#lend-nearby');
+const lanHosts = document.querySelector('#lan-hosts');
+const lanStatus = document.querySelector('#lan-status');
+const lanConfirm = document.querySelector('#lan-confirm');
+const lanRefresh = document.querySelector('#lan-refresh');
+async function findQueues(host = null) {
+  if (lanRefresh.disabled) return;
+  lanRefresh.disabled = true;
+  lanHosts.replaceChildren();
+  lanConfirm.hidden = true;
+  lanConfirm.reset();
+  lanStatus.textContent = host ? 'Requesting approval…' : 'Looking for queues on this network…';
+  try {
+    const params = host ? {action:'select', id:host.id} : {action:'scan'};
+    const response = await fetch('/workstation?' + new URLSearchParams(params), {
+      method:'POST', headers:{'X-Queuetie-Action':'workstation'}, cache:'no-store'
+    });
+    const data = await response.json();
+    if (!response.ok) throw Error(data.error || 'Unable to find queues.');
+    if (host) {
+      lanStatus.textContent = 'On ' + host.name + ', open Workers → Nearby workers.';
+      document.querySelector('#lan-match').textContent = 'Check that both screens show ' + data.match +
+        ' before approving. Enter the passcode within three minutes.';
+      lanConfirm.dataset.id = data.id;
+      lanConfirm.hidden = false;
+      lanConfirm.elements.code.focus();
+    } else {
+      lanStatus.textContent = data.hosts.length ? 'Select the computer hosting your queue.' :
+        'No queues found. Enable discovery on the host and restart it. Check both computers are on the same private network, or use a link below.';
+      for (const item of data.hosts) {
+        const button = element('button', item.name + ' · ' + item.address);
+        button.type = 'button';
+        button.onclick = () => findQueues(item);
+        lanHosts.append(button);
+      }
+    }
+  } catch (error) {
+    lanStatus.textContent = error.message + ' Try again or use a pairing link below.';
+  } finally {
+    lanRefresh.disabled = false;
+  }
+}
+lendNearby.ontoggle = () => { if (lendNearby.open) findQueues(); };
+lanRefresh.onclick = () => findQueues();
+lanConfirm.onsubmit = async event => {
+  event.preventDefault();
+  lanRefresh.disabled = true;
+  try {
+    if (await changeWorkstation('lend', JSON.stringify({code:lanConfirm.elements.code.value}),
+                                {id:lanConfirm.dataset.id}, false, lanStatus)) {
+      lanConfirm.reset();
+      lanConfirm.hidden = true;
+      lendNearby.open = false;
+    }
+  } finally {
+    lanRefresh.disabled = false;
+  }
+};
 function updateWorkstationLinkLabel() {
   workstationLinkLabel.textContent = workstationConnect.elements.mode.value === 'join-team'
     ? 'Team invite link ' : 'Worker pairing link ';
@@ -1240,7 +1311,8 @@ pairButton.onclick = async () => {
     pairButton.disabled = false;
   }
 };
-function batchControl(label, value, save) {
+const batchDrafts = new Map();
+function batchControl(label, value, save, jobID = null) {
   const box = element('form', '', 'range');
   const wrapper = element('label', label);
   const mode = element('select');
@@ -1261,7 +1333,16 @@ function batchControl(label, value, save) {
     input.disabled = mode.value !== 'fixed';
     input.hidden = input.disabled;
   };
-  mode.onchange = updateInput;
+  const draft = batchDrafts.get(jobID);
+  if (draft) {
+    mode.value = draft.mode;
+    input.value = draft.input;
+  }
+  const rememberDraft = () => {
+    if (jobID) batchDrafts.set(jobID, {mode: mode.value, input: input.value});
+  };
+  mode.onchange = () => { updateInput(); rememberDraft(); };
+  input.oninput = rememberDraft;
   updateInput();
   wrapper.append(mode);
   const button = element('button', 'Save');
@@ -1272,7 +1353,9 @@ function batchControl(label, value, save) {
     event.preventDefault();
     button.disabled = true;
     try {
+      const submitted = batchDrafts.get(jobID);
       await save(mode.value === 'fixed' ? input.value : mode.value);
+      if (batchDrafts.get(jobID) === submitted) batchDrafts.delete(jobID);
       message.textContent = 'Saved';
     } catch (error) {
       message.textContent = error.message;
@@ -1526,7 +1609,7 @@ async function refreshDrain() {
     } finally { drainButton.disabled = false; }
   };
   drainStatus.textContent = draining ? (active
-    ? 'Waiting for the current job to finish. New jobs will stay queued.'
+    ? 'Waiting for all active jobs to finish. New jobs will stay queued.'
     : 'Queue drained. Stop the manager and back up the queue before installing.') : '';
   clearTimeout(drainTimer);
   if (updateDialog.open && draining && active) {
@@ -1749,7 +1832,7 @@ function jobProgress(job) {
       const limit = taskListLimits.get(job.id) || 100;
       moreTasks.hidden = tasks.length <= limit;
       taskList.replaceChildren(...tasks.slice(0, limit).map(task => {
-        const frames = task.start === task.end ? String(task.start) : task.start + '–' + task.end;
+        const frames = task.frames ? frameRanges(task.frames) : task.start === task.end ? String(task.start) : task.start + '–' + task.end;
         const row = element('li', 'Frames ' + frames);
         const state = task.workers.length ? task.workers.join(', ') : task.completed === task.total ? 'Complete' : 'Waiting';
         row.append(element('small', task.completed + ' of ' + task.total + ' complete · ' + state));
@@ -1898,6 +1981,19 @@ function jobCard(job) {
   const format = job.mode === 'test' ? 'PNG' : job.output_format === 'OPEN_EXR' ? 'OpenEXR' : (job.output_format || 'PNG');
   stats.append(element('small', job.frames.length + ' / ' + job.total + ' frames' + (collapsed ? '' : ' · ' + format)), progress);
   overview.append(stats);
+  if (job.waiting_for) overview.append(element('small', job.waiting_for));
+  if (job.assigned_machines?.length) {
+    const machines = job.assigned_machines;
+    const label = machines.slice(0, 3).join(', ') + (machines.length > 3 ? ' +' + (machines.length - 3) : '');
+    overview.append(element('small', 'Assigned to ' + label));
+  }
+  if (job.finalizing) {
+    overview.append(element('small', 'Waiting for queue storage · saving job status'));
+  } else if (job.state === 'Rendering' && job.active_batch_size != null && job.active_batch_size !== job.batch_size) {
+    const sizeLabel = size => size === -1 ? 'Smart' : size === 0 ? 'Unlimited' : 'Fixed ' + size;
+    overview.append(element('small', sizeLabel(job.active_batch_size) + ' active · ' +
+      sizeLabel(job.batch_size) + ' requested for remaining frames'));
+  }
   if (collapsed) return card;
   if (job.error) card.append(element('p', job.error, 'error'));
   if (showPreviews && job.frames.length) {
@@ -2041,6 +2137,8 @@ function jobCard(job) {
   if (activeStates.includes(job.state)) {
     for (const [label, target] of [['Mark finished','Finished'], ['Abort','Aborted']]) {
       const stop = async () => {
+        if (target === 'Finished' && !await confirmAction('Stop and mark finished',
+          'Stop this job with ' + job.frames.length + ' of ' + job.total + ' frames delivered? Automatic cleanup will skip it.')) return;
         if (target === 'Aborted' && !await confirmAction('Abort job',
           'Stop rendering ' + job.name + '? Already delivered frames are kept.', true)) return;
         return request('/stop', 'stop', {id: job.id, state: target});
@@ -2104,10 +2202,14 @@ function jobCard(job) {
   };
   if (['Queued', 'Rendering', 'Paused', 'Failed'].includes(job.state)) {
     const batch = element('div');
-    batch.append(batchControl('Frames per task', job.batch_size, value => change('batch', value)));
+    batch.append(batchControl('Frames per task', job.batch_size, value => change('batch', value), job.id));
     const suggestion = job.recommended_batch;
-    if (job.state === 'Rendering') batch.append(element('p', 'Changes apply to remaining frames after work in progress finishes.'));
-    batch.append(element('small', suggestion == null ? 'Learning from completed frames.' : 'Suggested frames per task: ' + suggestion));
+    if (job.state === 'Rendering') {
+      batch.append(element('p', 'Size changes apply after current frames finish and may reload the scene.'));
+      if (job.active_batch_size === -1) batch.append(element('small',
+        'On long jobs, eligible machines can pick up waiting frames as they finish each task. Assigned frames stay with their machine.'));
+    }
+    if (job.state !== 'Rendering') batch.append(element('small', suggestion == null ? 'Learning from completed frames.' : 'Suggested frames per task: ' + suggestion));
     if (suggestion != null) {
       batch.append(actionButton('Use suggestion', status, () => change('batch', suggestion)));
     }
@@ -2122,8 +2224,6 @@ function compareQueuePosition(a, b) {
 }
 function renderJobs(force = false) {
   if (draggedJob || (!force && (reorderPending || confirmDialog.open))) return;
-  if (!force && queue.contains(document.activeElement) &&
-      document.activeElement.matches('select, input, summary')) return;
   const active = jobs.filter(job => activeStates.includes(job.state));
   const history = jobs.filter(job => !activeStates.includes(job.state));
   const rank = {Rendering:0, Queued:1, Paused:2};
@@ -2135,7 +2235,6 @@ function renderJobs(force = false) {
   const jobsByFilter = {active, attention, history, all};
   const current = JSON.stringify([filter, jobs, workerOptions, role, rendererID, search, layout, showPreviews, canOpenFolder, visibleLimit]);
   if (!force && previous === current) return;
-  previous = current;
   document.querySelector('#queue-overview').hidden = !jobs.length;
   document.querySelector('#rendering-count').textContent = active.filter(job => job.state === 'Rendering').length;
   document.querySelector('#queued-count').textContent = active.filter(job => job.state === 'Queued' && !job.error).length;
@@ -2152,6 +2251,9 @@ function renderJobs(force = false) {
     button.classList.toggle('active', selected);
     button.setAttribute('aria-pressed', String(selected));
   }
+  if (!force && queue.contains(document.activeElement) &&
+      document.activeElement.matches('select, input, summary')) return;
+  previous = current;
   const matches = (jobsByFilter[filter] || all)
     .filter(job => job.name.toLowerCase().includes(search));
   const visible = matches.slice(0, visibleLimit);
@@ -2195,17 +2297,17 @@ function renderJobs(force = false) {
 async function refreshJobs(force = false) {
   const result = await request('/jobs');
   document.querySelector('#queue-refresh-status').hidden = true;
-  jobs = result.map((job, position) => ({...job, sequence: result.length - position}));
+  jobs = result.map((job, position) => ({...job, sequence: job.sequence ?? (result.length - position)}));
   renderJobs(force);
 }
 const restartManager = document.querySelector('#restart-manager');
 restartManager.onclick = async () => {
-  if (!await confirmAction('Restart queue host', 'The host will finish the active job before restarting.')) return;
+  if (!await confirmAction('Restart queue host', 'The host will finish all active jobs before restarting.')) return;
   const message = document.querySelector('#worker-admin-status');
   restartManager.disabled = true;
   try {
     await request('/manager-restart', 'manager-restart');
-    message.textContent = 'Restart requested. The manager will finish the active job first.';
+    message.textContent = 'Restart requested. The manager will finish all active jobs first.';
   } catch (error) {
     message.textContent = error.message;
   } finally {
@@ -2301,6 +2403,7 @@ function showWorkers(status) {
     stateLabel.dataset.ready = String(ready(worker));
     stateLabel.dataset.offline = String(!worker.online);
     item.append(stateLabel);
+    if (worker.job_name) item.append(element('small', worker.job_name, 'worker-job'));
     const actions = element('div', '', 'actions');
     const feedback = element('small');
     const save = (pool, draining, name = worker.alias) => request('/worker-settings', 'worker', {id: worker.id, pool, name, drain: draining ? '1' : '0'});
@@ -2765,6 +2868,9 @@ async function poll() {
     if (!studioRenderingSaving && studioRevision === studioRenderingRevision) showStudioRendering(status.studio_rendering);
     showQueueName(status.queue_name);
     document.querySelector('#reopen-setup').hidden = rendererID !== 'blender' || !canManageJobs();
+    if (!nearbySnapshot && role === "admin") {
+      document.querySelector('#nearby-pairing').open = true;
+    }
     showNearby(status.nearby_workers);
     canOpenFolder = !!status.can_open_folder;
     pairingCard.hidden = role !== 'admin';

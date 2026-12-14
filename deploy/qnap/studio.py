@@ -47,7 +47,7 @@ def wait_for_version(manager, version):
     deadline = time.monotonic() + 40
     while manager.poll() is None and time.monotonic() < deadline:
         try:
-            if local_request("/update-version")["installed"] == version:
+            if local_request("/update-version")["installed"] == version and local_request("/health")["ready"]:
                 return True
         except (OSError, ValueError, KeyError):
             pass

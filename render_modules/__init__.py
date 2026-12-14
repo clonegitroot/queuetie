@@ -7,6 +7,7 @@ from pathlib import Path
 import re
 import signal
 import subprocess
+from time import sleep
 
 from asset_paths import PLATFORMS
 
@@ -32,10 +33,20 @@ class FrameProgress:
 
 def read_frame_marker(folder, frame):
     path = folder / f"frame_{frame:04d}.json"
-    try:
-        record = json.loads(path.read_text(encoding="utf-8"))
-    except FileNotFoundError:
-        return None
+    # Windows can briefly deny opens around an atomic marker rename.
+    # Retry only the read, never the render or publication.
+    delays = (0.025, 0.05, 0.1, 0.2, 0.4, 0.8)
+    for attempt in range(len(delays) + 1):
+        try:
+            raw = path.read_text(encoding="utf-8")
+            break
+        except FileNotFoundError:
+            return None
+        except PermissionError:
+            if attempt == len(delays):
+                raise
+            sleep(delays[attempt])
+    record = json.loads(raw)
     if not isinstance(record, dict):
         raise ValueError(f"Invalid progress record for frame {frame}")
     try:

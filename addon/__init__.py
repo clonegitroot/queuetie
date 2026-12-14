@@ -116,7 +116,7 @@ class QUEUETIE_OT_submit(bpy.types.Operator):
     smart_tasks: bpy.props.BoolProperty(name="Smart task size", default=False,
                                         description="Split frames based on available workers and their render speeds")
     frames_per_task: bpy.props.IntProperty(name="Frames per task", default=8, min=0, max=10000,
-                                          description="Use zero to put all frames in one task")
+                                          description="Set a maximum per task or use zero to split frames evenly across available machines")
 
     def invoke(self, context, event):
         if not bpy.data.filepath or bpy.data.is_dirty:

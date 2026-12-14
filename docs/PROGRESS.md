@@ -1,5 +1,37 @@
 # Progress
 
+## 2026-12-13 — 0.4.0 development · A, delivery protection, open
+
+Implemented create-only frame installation with journal recovery, acceptance-based retention and a manager-side Blender File Output check. See [decision 007](decisions/007-delivery-protection.md). Schema 4 adds nullable jobs.accepted_at on open. No legacy acceptance inferred. Drain and back up the stopped queue and external deliveries. Disable retention before rollback. No publication or deployment.
+
+Isolated macOS arm64, Python 3.12, Blender 5.2.3. All 26 focused Python tests passed (collision, accepted retention, five crash phases, real mapped Blender worker, storage, asset paths, devices), three Node tests passed, dashboard syntax and plist passed. Audit side.py blocked both scenes with zero side files. lifecycle.py retained the aged partial row and PNG. L02 still reproduced.
+
+Open gates include the complete regression run, nested and linked compositor cases, scene-load overhead, conflict resolution UX, mount identity, non-link-capable shares, Windows/Linux and real farm qualification. No automatic replacement. L01 and L02 require milestone B. Remaining scheduler and studio work follows the audit roadmap.
+
+
+## 2026-12-13 — Live task sizing and overlapping queue jobs
+
+The manager now replans unfinished frames after size changes and new eligible worker arrivals at frame boundaries. Unlimited shares work evenly and Fixed retains existing groups unless too few would leave machines idle. Smart retains measured weighting. The dashboard shows granted task groups and explains when changes apply.
+
+While the final task of each running job is in flight, spare executors can start the next eligible job. Jobs sharing a resolved output directory stay sequential to reduce the risk of conflicting writes. Update drain, host restart and deletion account for all active jobs.
+
+On macOS arm64 with Python 3.12, 101 Python tests passed across the grouped regression run and focused checks, including the separately enabled installed Blender mapped-output test. Compilation and three Node dashboard tests passed. Disposable Color Bars queues covered solo local Unlimited to Smart, a late remote joining Unlimited, large Fixed groups, Smart to single frames to Unlimited, two jobs draining together, same-folder exclusion, restart of both jobs, stale upload rejection and preservation of published bytes and timestamps.
+
+No schema, protocol or settings migration is required. Existing Unlimited jobs can now use multiple machines. Pin a job to one machine to keep it there. Drain all active jobs before downgrading. This is a local source change. Native Windows and Linux execution, physical multi-machine Blender overlap and a graphical walkthrough remain open.
+
+## 2026-12-11 — 0.3.5 stable release published
+
+[GitHub v0.3.5](https://github.com/clonegitroot/queuetie/releases/tag/v0.3.5)
+targets commit `043aa31171003346294310e3201c6ccdfd1b4407`.
+All five [release CI jobs](https://github.com/clonegitroot/queuetie/actions/runs/48760587014)
+passed, as did the real Blender mapped-output and VPN upload regressions.
+All nine publicly downloaded packages matched their SHA-256 manifest.
+The 0.3.4 supervisor rolled back a defective candidate and installed the
+exact 0.3.5 archive in rehearsal. A separate disposable 0.3.4 queue
+installed 0.3.5 through the live stable feed and retained its settings.
+The existing 0.3.4 QNAP image can install the 0.3.5 runtime. The English
+and German Vibes pages were updated after private backup and verified.
+
 ## 2026-12-11 — QNAP output routing and VPN upload controls
 
 New Blender submissions on older QNAP images using the standard
@@ -786,3 +818,71 @@ Delivered the contributor guide, product vision, requirements, existing and targ
 - Supported queue upgrade sources, schema rollback policy, lease/publication race behavior, role and output path limits, workload scale, and public licensing remain open. No production queue was opened or migrated.
 
 M1 followed the audit.
+
+## 2026-12-14 — 0.4.0 development · B, scheduler recovery, open
+
+The manager now retries SQLite dispatch failures after rollback and retries terminal transactions with capped backoff while retaining active ownership. Health reports HTTP 503 during detected storage failures or if the scheduler exits. No queue migration. Supervisors should allow transient readiness failures to recover before restart.
+
+macOS arm64, Python 3.12, disposable queues. Both tests in tests/test_dispatch_recovery.py and the overlapping-job regression passed. The trigger test preserved frame bytes, timestamp and a single attempt. The audit's 6.5-second local publication probe completed the first job and observed the second Rendering with dispatch alive. Compilation passed.
+
+Still open: shorten publication transactions, verify sustained 25/90-second stalls with concurrent lease renewal, validate supervisor behavior and run the complete release suite. A remains open for storage and platform qualification. No release.
+
+## 2026-12-14 — 0.4.0 development · B, staged delivery
+
+Moved journal creation, private copy and file sync out of the SQLite writer. Final installation rechecks the grant, job, shutdown, mapped root and identity. Desktop and QNAP candidate startup checks now require health in addition to the version. Existing journals and wire contracts are unchanged. See decision 002 amendment. Isolated macOS tests passed pause during staging, 6 and 25 second parallel renewal trials and four update tests. Actual QNAP, network filesystem stalls at install and physical power loss remain unqualified. Keep the milestone open.
+
+The separate 90-second stage hold also passed. The second worker renewed and delivered before the gate reopened. Both generated images matched exactly.
+
+## 2026-12-14 — 0.4.0 development · C, restore and review, open
+
+Stopped copies rebase references matching the original queue, job and frame name. External paths stay unchanged. Acceptance verifies that each expected file is available. Scanline EXR now checks exact raw sizes and bounded ZIP/ZIPS decompression with a 2 GiB decoded frame ceiling for those paths. No schema change. Recopy from the original stopped queue to repair earlier copies with stale references.
+
+On isolated macOS queues, four review/copy/retention tests and six adapter tests passed. Blender 5.2.3 produced six stepped EXRs, restored thumbnails worked with the original absent, and the previously accepted damaged ZIP block failed. Remaining work includes stored digests, geometry checks, other EXR codecs, unresolved publication journals and offline storage UX. Missing files still require operator recovery.
+
+The B staging snapshot passed all 106 Python tests in 301.29 seconds including real Blender. Later C and D changes are covered separately.
+
+## 2026-12-14 — 0.4.0 development · D, lane eligibility and loss, open
+
+Smart offers retain both the pool constraint and the selected identity until claim. Each new local task checks workstation availability. Retryable worker loss lets healthy lanes finish before retrying missing work. The scheduler still stops peers on reported renderer failure. No schema or network payload migration. The macOS disposable tests for pool drift and healthy heartbeat through peer expiry passed, including exact final files. Local pause stopped after one of six frames and ten jobs on four identities completed without double claims. Local re-enable during a remote grant, per-host asset/device checks and independent immediate retry remain open.
+
+## 2026-12-14 — 0.4.0 development · E, spare slots and Fixed balance, open
+
+The manager checks every remaining lane against distinct worker owners. When all groups are in flight an idle slot can start another eligible job even with multiple earlier tasks active. Pending groups, resize and uncertain ownership still block overlap. New single-wave Fixed jobs distribute uneven tails without extra scene starts. Existing multi-wave boundaries are retained. Five isolated macOS tests passed including 43 frames split 14/14/15, no duplicate claims, cancellation and same-directory exclusion. No migration. Adaptive Smart tails, warm-scene forecasting, fairness and physical concurrency qualification remain open.
+
+## 2026-12-14 — 0.4.0 development · F, active plan and order, open
+
+The manager now includes its row sequence alongside explicit queue positions. The dashboard uses that ordering, reports active versus requested sizing across replans and shows blocked finalization. Older managers retain the dense ordering fallback. No persistent migration. Three Node worker tests and inline script syntax passed. Browser walkthrough, focus preservation, reason projection and activity outcomes remain open.
+
+The targeted combined run passed 17 tests. The audit reorder fixture produced C, B, A in the dashboard and C dispatched first. Smart restart, fallback, studio participation, live size edits and queue order passed. The team workstation now forwards linked asset checks to its selected manager.
+
+## 2026-12-14 — 0.4.0 development · G, command length, open
+
+Blender destination inspection now reads an attempt-local JSON frame list. AE uses JSON for more than 1,000 frames for destination inspection and batch execution. No new dependencies, schema or wire changes. Old workers must update for the AE command fix. The adapter run passed 15 tests including real Blender worker delivery, simulated AE and 10,000 high-numbered frames. Native Windows and native AE execution, paging, launch throttling and storage budgets remain open.
+
+### Integrated checkpoint
+
+The combined workspace runtime and tests matched the isolated copy. All 113 Python tests passed in 330.268 seconds on macOS arm64 with Python 3.12 and installed Blender, including the disconnected team asset-check regression. All three Node tests passed. No live queues, publishing or deployment. This is a development checkpoint. The open acceptance items above and studio release qualification still apply.
+
+## 2026-12-14 — 0.4.0 development · E, adaptive Smart scheduling, open
+
+Long Smart jobs with at least 32 missing frames per participating machine start with a weighted quarter capped at 32 frames per machine on average. A locked cursor distributes only ungranted work. Subsequent tasks target 120 seconds using elapsed task time, with growth and tail bounds. If estimated non-render time reaches both ten seconds and the reported render duration, favor larger shares. These are provisional tuning choices. Solo, short and packed-only participant jobs keep the previous planner. Eligible resumed local rendering can trigger a checkpoint replan. The dashboard identifies stepped task frames and explains waiting work. No schema, protocol or saved settings migration. Drain before downgrade.
+
+macOS arm64 disposable queues, Python 3.12. Twelve targeted tests passed including real Blender mapped delivery, peer loss, restart, size changes, pool changes and drain. After cost tuning, five focused tests passed including exact 80-frame contents and local re-entry. Three Node tests and inline JS syntax passed. A 1,000-frame cold model at 1/2/4/8/16 seconds per frame without startup predicted 536 seconds versus 3,200 for static equal shares. With two equal one-second workers and 40 seconds per launch the model predicted 580 versus 540. These are simulations. Real heterogeneous farms, expensive loads, latency budgets, stable identity history and full-suite requalification remain open. No live lease splitting or release.
+
+### 2026-12-14 — F, operator visibility (open)
+
+Queue rows show assignments and scheduling wait reasons. Workers show the claimed job. Per-job task size drafts survive row rebuilds and overview counts refresh while editing. Migration is automatic with an additive running_manager_attempts index on schema 4 and optional response fields. No output or queue conversion is required.
+
+On macOS, 15 targeted Python checks and five dashboard Node checks passed. A disposable browser session showed Studio Mac assigned, a second job waiting for capacity and one rendering worker. The API test also observed the specific busy reason after dispatch evaluation. No live queue or release activity.
+
+Remaining work includes refreshing other rows while a control has focus, activity history and broader browser checks. Full regression and physical multi-machine tests were not repeated for this increment.
+
+### 2026-12-14 — Windows frame marker access (open)
+
+A reported 0.3.5 failure on frame_0865.json matches the unguarded progress read in the archived Windows runtime. The shared reader now retries PermissionError six times over 1.575 seconds before surfacing the original error. Missing markers and invalid metadata retain their prior handling. No migration or protocol change. Update the rendering host to pick up the fix.
+
+Eight renderer contract tests passed on macOS with Python 3.12, including injected transient and persistent denial. Confirm on Windows during a long batch. The specific cause of the lock remains unverified.
+
+## 2026-12-14 — 0.4 desktop LAN lending
+
+Workers can discover opt-in hosts, compare a certificate-bound challenge and redeem the host passcode through the existing workstation switching service. Windows uses native certificate generation. See decision 004 for compatibility and migration. Isolated macOS TLS discovery, wrong-code rejection, completion and replay checks passed. Physical LAN and Windows verification remain separate gates.

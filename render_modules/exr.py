@@ -1,6 +1,7 @@
 """Structural validation for Blender's single-part scanline OpenEXR output."""
 from io import BytesIO
 import struct
+import zlib
 
 
 MAGIC = b"v/1\x01"
@@ -42,15 +43,37 @@ def read_header(stream):
     raise ValueError("Invalid OpenEXR header")
 
 
-def valid_channels(encoded):
+def channel_layout(encoded):
     stream = BytesIO(encoded)
-    channels = set()
+    channels = {}
     while name := read_name(stream):
         pixel_type, linear, x_sampling, y_sampling = struct.unpack("<iB3xii", stream.read(16))
         if name in channels or pixel_type not in (0, 1, 2) or linear > 1 or min(x_sampling, y_sampling) < 1:
             return False
-        channels.add(name)
-    return bool(channels) and not stream.read(1)
+        channels[name] = (2 if pixel_type == 1 else 4, x_sampling, y_sampling)
+    return list(channels.values()) if not stream.read(1) else []
+
+
+def valid_zip_block(stream, length, expected):
+    # OpenEXR stores raw data if compression would not make a block smaller.
+    if length >= expected:
+        return length == expected
+    decoder = zlib.decompressobj()
+    remaining = expected
+    while length:
+        data = stream.read(min(length, 65536))
+        if not data:
+            return False
+        length -= len(data)
+        while data:
+            try:
+                remaining -= len(decoder.decompress(data, min(65536, remaining + 1)))
+            except zlib.error:
+                return False
+            if remaining < 0 or decoder.unused_data:
+                return False
+            data = decoder.unconsumed_tail
+    return decoder.eof and remaining == 0
 
 
 def valid_scanline_exr(path):
@@ -62,7 +85,8 @@ def valid_scanline_exr(path):
             if (version & ~0x400) != 2:
                 return False
             header = read_header(stream)
-            if (len(header) != 8 or not valid_channels(header[b"channels"])
+            channels = channel_layout(header[b"channels"])
+            if (len(header) != 8 or not channels
                     or len(header[b"pixelAspectRatio"]) != 4 or len(header[b"screenWindowCenter"]) != 8
                     or len(header[b"screenWindowWidth"]) != 4 or header[b"lineOrder"] not in (b"\0", b"\x01", b"\x02")):
                 return False
@@ -81,6 +105,7 @@ def valid_scanline_exr(path):
             if len(offsets) != count:
                 return False
             spans = []
+            decoded = 0
             for block, offset in enumerate(offsets):
                 if offset < minimum or offset + 8 > size:
                     return False
@@ -89,8 +114,20 @@ def valid_scanline_exr(path):
                 end = offset + 8 + length
                 if y != y0 + block * rows or not length or end > size:
                     return False
+                if compression in (0, 2, 3):
+                    last = min(y1, y + rows - 1)
+                    expected = sum(width * (x1 // xs - (x0 - 1) // xs) * (last // ys - (y - 1) // ys)
+                                   for width, xs, ys in channels)
+                    decoded += expected
+                    if decoded > 2 * 1024**3:
+                        return False
+                    if compression == 0:
+                        if length != expected:
+                            return False
+                    elif not valid_zip_block(stream, length, expected):
+                        return False
                 spans.append((offset, end))
             spans.sort()
             return all(first[1] <= second[0] for first, second in zip(spans, spans[1:]))
-    except (ValueError, KeyError, IndexError, struct.error):
+    except (ValueError, KeyError, IndexError, zlib.error, struct.error):
         return False

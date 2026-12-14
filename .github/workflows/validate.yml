@@ -39,6 +39,8 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
+      - name: Verify native HTTPS setup in a disposable queue
+        run: python -c "import tempfile,pathlib,queuetie as q; t=tempfile.TemporaryDirectory(); n=q.NetworkSettings(pathlib.Path(t.name)/'network.json', None); n.setup_https('127.0.0.1'); assert q.worker_tls(n.saved)"
       - name: Smoke-test packaged launcher entry points
         shell: pwsh
         run: |

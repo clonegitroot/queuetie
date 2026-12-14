@@ -175,8 +175,16 @@ def destination_args(destination, output_format, frame, record):
     return ["--destination", destination, "--frames", str(frame), "--record", str(record)]
 
 
+def frame_arguments(frames, path):
+    if len(frames) <= 1000:
+        return ["--frames", ",".join(map(str, frames))]
+    path.write_text(json.dumps(list(frames)), encoding="utf-8")
+    return ["--frame-list", str(path)]
+
+
 def task_destination_args(destination, output_format, frames, record):
-    return ["--destination", destination, "--frames", ",".join(map(str, frames)), "--record-map", str(record)]
+    return ["--destination", destination, *frame_arguments(frames, Path(record).with_suffix(".frames.json")),
+            "--record-map", str(record)]
 
 
 def inspection_command(executable, project, arguments):
@@ -193,7 +201,7 @@ def render_args(executable, project, output, frame, mode, device, before=(), out
 
 
 def batch_args(executable, project, folder, frames, output_format, device, destination="", test=False, preview=True):
-    return inspection_command(executable, project, ["--frames", ",".join(map(str, frames)),
+    return inspection_command(executable, project, [*frame_arguments(frames, Path(folder) / "batch.frames.json"),
                              "--output", str(folder), "--destination", destination, "--batch"])
 
 
@@ -229,15 +237,21 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("executable")
     parser.add_argument("project", type=Path)
-    parser.add_argument("--frames", required=True)
+    group = parser.add_mutually_exclusive_group(required=True)
+    group.add_argument("--frames")
+    group.add_argument("--frame-list", type=Path)
     parser.add_argument("--output", type=Path)
     parser.add_argument("--destination", default="")
     parser.add_argument("--record", type=Path)
     parser.add_argument("--record-map", type=Path)
     parser.add_argument("--batch", action="store_true")
     options = parser.parse_args()
-    frames = [int(value) for value in options.frames.split(",")]
     try:
+        frames = (json.loads(options.frame_list.read_text(encoding="utf-8")) if options.frame_list
+                  else [int(value) for value in options.frames.split(",")])
+        if (not isinstance(frames, list) or not 1 <= len(frames) <= 10000
+                or any(type(frame) is not int or not 0 <= frame <= 999999 for frame in frames)):
+            raise ValueError("Invalid frame list")
         if options.output:
             render(options.executable, options.project, options.output, frames, options.destination, options.batch)
         if options.record:

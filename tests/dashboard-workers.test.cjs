@@ -83,3 +83,26 @@ test('a read-only viewer sees the host and workers without management controls',
   assert.equal(workersList.children.length, 3);
   assert.ok(workersList.children.every(row => row.children.every(node => node.tag !== 'button' && node.children.every(child => child.tag !== 'div'))));
 });
+
+test('shows assigned job without replacing worker state', () => {
+  const {context, workersList} = fixture();
+  context.showWorkers({...status, workers: [{...status.workers[0], rendering:true, frame:7, job_name:'Shot A'}]});
+  const desk = workersList.children[1];
+  assert.equal(desk.children[1].textContent, 'Rendering frame 7');
+  assert.equal(desk.children[2].textContent, 'Shot A');
+});
+
+test('task size drafts survive row refreshes and clear after saving only that job', async () => {
+  const start = dashboard.indexOf('const batchDrafts');
+  const ctx = vm.createContext({element});
+  vm.runInContext(dashboard.slice(start, dashboard.indexOf("request('/render-settings').then(settings", start)), ctx);
+  const make = id => ctx.batchControl('Size', 4, async () => {}, id);
+  const form = make('a');
+  form.children[1].value = '23';
+  form.children[1].oninput();
+  assert.equal(make('b').children[1].value, 4);
+  const restored = make('a');
+  assert.equal(restored.children[1].value, '23');
+  await restored.onsubmit({preventDefault() {}});
+  assert.equal(make('a').children[1].value, 4);
+});

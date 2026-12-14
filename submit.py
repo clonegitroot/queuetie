@@ -38,7 +38,7 @@ def main():
     parser.add_argument("--step", type=int, default=1)
     parser.add_argument("--priority", type=int, choices=(-1, 0, 1), default=0)
     parser.add_argument("--frames-per-task", type=task_length, metavar="COUNT|smart",
-                        help="0 groups all frames into one task")
+                        help="Maximum frames per task. Use 0 for an even split across available machines")
     parser.add_argument("--output", default="", help="Absolute destination, including optional # placeholders")
     parser.add_argument("--format", choices=tuple(renderer.FORMATS), default="PNG")
     parser.add_argument("--test", action="store_true")

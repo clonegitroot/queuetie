@@ -66,7 +66,7 @@ def supervise(root, base, port, command, on_ready=None):
         deadline = time.monotonic() + 40
         while child.poll() is None and time.monotonic() < deadline:
             try:
-                if request(port, "/update-version")["installed"] == version:
+                if request(port, "/update-version")["installed"] == version and request(port, "/health")["ready"]:
                     return True
             except (OSError, ValueError, KeyError):
                 pass

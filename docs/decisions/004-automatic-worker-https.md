@@ -26,3 +26,9 @@ network settings or open the stopped queue copy. Keep the existing worker
 identity files. Workers previously using shared HTTP keys need their original
 configuration or a fresh link matching the restored host. Leave Windows
 automatic setup and physical two-machine LAN verification open until exercised.
+
+## 0.4 desktop discovery
+
+Windows generates an ephemeral CNG signing key and self-signed certificate through Windows PowerShell, exporting PEM files only to the queue identity directory. No machine trust installation. Existing generated identities stay valid. Other platforms keep OpenSSL.
+
+Opt-in discovery also answers v2 desktop queries with a sanitized computer name. The desktop uses the private response IP and port. Discovery conveys no authority. The initial TLS handshake reads the public certificate, then every request pins its full digest. Compare the ten hex characters derived from the certificate, request and workstation identity on both displays before approving. Passcodes expire with the three-minute request. Keep v1 discovery and link pairing for older launchers, custom TLS and routed networks. Turning on strict mode for an older shared-key queue requires pairing existing workers again.

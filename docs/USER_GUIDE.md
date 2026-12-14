@@ -1,10 +1,17 @@
 # User guide
 
+## 0.4 changes
+
+Use a new versioned output path for each revision. Existing filenames block delivery. Preserve the earlier files and submit a copy with a new output path. Use storage supporting hard links. Blender projects containing compositor File Output nodes require a separate saved copy without those nodes. Keep the original project intact.
+
+Accept render starts the retention period. Mark finished closes partial work without authorizing automatic removal. Previously finished jobs remain until manually reviewed and removed. Back up the entire stopped queue and external output folders before upgrading. Disable automatic cleanup before reverting to older software.
+
+
 queuetie is a local-first render manager for creatives. Run it on a workstation or share render work across your private network. This guide walks through the Blender workflow. For After Effects and other integrations, see the [After Effects pilot](AFTER_EFFECTS.md) and [renderer adapter guide](../render_modules/README.md).
 
 ## Install the full suite
 
-Download [queuetie 0.3.5](https://github.com/clonegitroot/queuetie/releases/tag/v0.3.5). For an upgrade, stop the manager and back up your queue first.
+Download [queuetie 0.4.0](https://github.com/clonegitroot/queuetie/releases/tag/v0.4.0). For an upgrade, stop the manager and back up your queue first.
 
 Install Blender 4.5 or later. Each suite includes the desktop entry point,
 a LAN worker, and the same Blender extension. The packaged launchers use
@@ -12,11 +19,11 @@ Blender’s Python runtime.
 
 | Platform | Install | Open queuetie |
 | --- | --- | --- |
-| macOS | [DMG](https://github.com/clonegitroot/queuetie/releases/download/v0.3.5/queuetie-macos.dmg) | Drag **queuetie.app** into Applications |
-| Windows | [Setup EXE](https://github.com/clonegitroot/queuetie/releases/download/v0.3.5/queuetie-windows-setup.exe) | Choose **queuetie** from Start |
-| Linux | [Debian/Ubuntu package](https://github.com/clonegitroot/queuetie/releases/download/v0.3.5/queuetie-linux.deb) or [portable archive](https://github.com/clonegitroot/queuetie/releases/download/v0.3.5/queuetie-linux.tar.gz) | Choose **queuetie** from the app menu or run **./Start-Manager.sh** from the archive |
+| macOS | [DMG](https://github.com/clonegitroot/queuetie/releases/download/v0.4.0/queuetie-macos.dmg) | Drag **queuetie.app** into Applications |
+| Windows | [Setup EXE](https://github.com/clonegitroot/queuetie/releases/download/v0.4.0/queuetie-windows-setup.exe) | Choose **queuetie** from Start |
+| Linux | [Debian/Ubuntu package](https://github.com/clonegitroot/queuetie/releases/download/v0.4.0/queuetie-linux.deb) or [portable archive](https://github.com/clonegitroot/queuetie/releases/download/v0.4.0/queuetie-linux.tar.gz) | Choose **queuetie** from the app menu or run **./Start-Manager.sh** from the archive |
 
-In Blender, choose **Preferences → Get Extensions → Install from Disk** and select **Install in Blender.zip** from your suite. Enable Blender’s **Allow Online Access**. A [standalone copy of the extension](https://github.com/clonegitroot/queuetie/releases/download/v0.3.5/queuetie-0.3.5.zip) is also available.
+In Blender, choose **Preferences → Get Extensions → Install from Disk** and select **Install in Blender.zip** from your suite. Enable Blender’s **Allow Online Access**. A [standalone copy of the extension](https://github.com/clonegitroot/queuetie/releases/download/v0.4.0/queuetie-0.4.0.zip) is also available.
 
 The Mac app is ad hoc signed. The Windows installer is unsigned. If Blender is installed in a custom location, select its executable in the desktop app. The portable launchers also accept `QUEUETIE_BLENDER`.
 
@@ -52,9 +59,17 @@ Start with a simple saved scene so you can verify the workflow before submitting
 
 **Pause** halts unfinished work and preserves published frames. **Resume** and **Retry remaining frames** pick up from those frames. **Mark finished** accepts the frames you have, and **Abort** ends the job. Queued jobs of equal priority start in submission order by default. In the **Queued** board column or **List**, drag the handle above or below a queued job of the same priority. You can also focus the handle and press **↑** or **↓**. Moving a job preserves its priority and affects what starts next.
 
-Use **Settings → Rendering & files → Frames per task** to set the default for new jobs. **Smart** gives one available render machine all remaining frames. With multiple eligible machines, it gives faster machines more frames based on recent render times. Without timing history, it splits frames evenly. queuetie plans the split when the job starts or retries. Machines that join during an active task can take work on the next dispatch.
+Use **Settings → Rendering & files → Frames per task** to set the default for new jobs. Choose **Render settings** on a job to override its default.
 
-**Unlimited** puts all frames in one task. **Fixed** uses the count you enter. For example, 43 frames with a fixed size of 20 produce tasks of 20, 20, and 3 frames. Use a fixed size of 1 for individual frames. Change an individual job under **Render settings**. Active tasks finish before the new setting applies to remaining frames. Choose **Requeue a frame range** in **Job details** to change which frames a job renders.
+- **Smart** gives faster machines more frames based on recent render times. Without timing history, it starts with equal shares. Long multi-machine jobs keep some frames waiting so a faster machine can take another task while a slower one continues. This can reopen the scene. When preparation and delivery appear expensive, Smart favors larger tasks. Solo renders and packed-only staging keep the original single allocation per machine.
+- **Unlimited** gives one machine all remaining frames when it renders alone. With several machines, each gets an even share in one task.
+- **Fixed** sets a maximum. For example, 43 frames at 20 per task normally produce groups of 20, 20 and 3. With three available machines a new 43-frame job instead gets balanced groups of 14, 14 and 15. When there are more eligible machines than groups, the manager splits the remaining frames into smaller groups. Use 1 for individual frames.
+
+When you change the size or a compatible worker joins, machines finish their current frames before the manager redistributes unfinished work. This can reload the scene. Published frames stay in place. A single frame cannot be split. A specific machine or pool assignment still limits who can help.
+
+Once all groups are in flight and each busy machine is identified, free machines can start the next eligible job in priority and queue order. Jobs that share an output folder run in sequence. To pause the entire queue for an update, drain the manager and wait for all active jobs to finish.
+
+Choose **Requeue a frame range** in **Job details** to change which frames a job renders.
 
 Use **All jobs** for the Kanban board. Completed renders enter **Review** until you choose **Accept render**. Under **Render on**, select Auto, Manager only, or a specific helper. Reassigning a running job lets in-flight frames finish by default. Choose **Reassign now** to interrupt them. Set a pool or drain a worker from the Workers panel. Updating a packaged helper gives it an identity that persists across launcher restarts.
 
@@ -81,10 +96,12 @@ On a farm with [strict pairing enabled](../deploy/studio/README.md), create a se
 ### Turn on secure pairing and LAN discovery
 
 1. On the computer hosting the queue, open **Settings → Network & pairing → Secure worker connections** and click **Set up secure pairing**. queuetie prepares the host identity and enables discovery and individual worker links. Your operating system may ask to allow incoming connections.
-2. After active jobs finish, restart queuetie. Use an updated worker launcher and get a new link from **Workers → Pair worker**. Paste the full link into the worker launcher. The link verifies the host automatically.
-3. If you prefer nearby pairing, type `?` in the standalone worker launcher and choose the manager. Ask the host for the code from **Workers → Nearby workers → Copy host trust code** and paste it at the prompt. Read the six-character request label to the host. The host matches that request and sets a one-time passcode, which you enter within three minutes.
+2. After active jobs finish, restart queuetie. Allow access on your private network. Existing shared-key workers need fresh pairings.
+3. On the second computer open **Workers → Lend this computer**. Select the host by computer name and address. On the host open **Workers → Nearby workers**. Compare all ten characters on both computers. If they match, choose **Approve pairing**. Enter the eight digits on the lending computer and choose **Start lending** within three minutes. Return to your local queue using **Queue connection**. Lending keeps your dashboard and submissions local.
+4. If discovery is blocked, the computers use different subnets or the host uses custom HTTPS, choose **Pair worker** and use **Add a render queue by link** on the other computer.
+5. For standalone nearby pairing, type `?` in the standalone worker launcher and choose the manager. Ask the host for the code from **Workers → Nearby workers → Copy host trust code** and paste it at the prompt. Read the six-character request label to the host. The host matches that request and sets a one-time passcode, which you enter within three minutes.
 
-You can turn off discovery and keep secure links. Automatic setup uses OpenSSL on the host. A studio with its own HTTPS can use **Advanced network settings** to choose a hostname and existing HTTPS files. Its workers use their system’s existing trust configuration. Settings supplied at launch show as locked. If the manager’s network address changes, update the worker hostname and send fresh links. Keep links and the host trust code within your team.
+You can turn off discovery and keep secure links. Windows uses built-in Windows PowerShell and .NET. No OpenSSL install or manual certificate import is needed. Other hosts use OpenSSL. A studio with its own HTTPS can use **Advanced network settings** to choose a hostname and existing HTTPS files. Its workers use their system’s existing trust configuration. Settings supplied at launch show as locked. If the manager’s network address changes, update the worker hostname and send fresh links. Keep links and the host trust code within your team.
 
 ## Terminal and server mode
 
@@ -380,3 +397,15 @@ copy to continue existing work. Selecting a folder leaves the old queue in
 place. Use the [stopped queue copy procedure](#copy-or-restore-a-stopped-queue)
 to preserve existing jobs. On Linux and in server mode, set `QUEUETIE_DATA`
 to the absolute folder path before launching the manager.
+
+### 0.4 · recovery and review
+
+When a workstation stops lending local capacity, its admitted task may still finish. Other workers continue their own tasks after a peer disconnects. Missing work can wait for those tasks to finish before retrying. Changing a pool before a Smart claim takes effect at claim time.
+
+A requested size can differ from the active size while current frames finish. The queue shows both during that interval. If the manager is waiting to save a job's final status, keep it running and check storage availability. It retries the status change without rendering the job again.
+
+If acceptance reports a missing frame, check the manager's storage and restore its original path. Acceptance checks availability. It cannot certify pixel equivalence. When moving a queue use the stopped-copy command so internal frame references follow the copy. Back up external outputs separately. Raw and ZIP/ZIPS scanline EXR validation supports up to 2 GiB decoded per image.
+
+### Checking a waiting job
+
+Look at the queue row for the latest scheduling reason or the names of assigned machines. Open Workers to see which job a busy worker has claimed. A capacity message can appear before the next scheduling scan checks individual workers. Unsaved task size edits survive automatic row refreshes in this tab. Choose Save before reloading or closing the page.

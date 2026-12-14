@@ -81,6 +81,19 @@ class RendererContractTest(unittest.TestCase):
             with self.subTest(extra=extra), self.assertRaises(ValueError):
                 validate_assignment({**task, **extra})
 
+    @patch("render_modules.sleep")
+    def test_marker_sharing_violation(self, sleep):
+        denied = PermissionError(13, "Permission denied", "frame_0865.json")
+        with patch.object(Path, "read_text", side_effect=[denied, denied, '{"seconds": 2}']):
+            self.assertEqual(blender.read_progress(Path("work"), 865), FrameProgress(2, ""))
+        self.assertEqual(sleep.call_count, 2)
+        sleep.reset_mock()
+        with patch.object(Path, "read_text", side_effect=denied):
+            with self.assertRaises(PermissionError) as error:
+                read_frame_marker(Path("work"), 865)
+        self.assertIs(error.exception, denied)
+        self.assertLess(sum(call.args[0] for call in sleep.call_args_list), 2)
+
     def test_progress_and_submit_preflight_are_adapter_owned(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -99,6 +112,38 @@ class RendererContractTest(unittest.TestCase):
                 colorbars.preflight(project, "OPEN_EXR", None)
             with self.assertRaisesRegex(ValueError, "absolute source"):
                 blender.preflight(project, "PNG", {"platform": "windows", "source_file": "relative.blend"})
+
+    def test_long_destination_commands_keep_frame_lists_off_command_line(self):
+        import subprocess
+        from render_modules import after_effects
+        frames = list(range(990000, 1000000))
+        with tempfile.TemporaryDirectory() as directory:
+            for module in (blender, after_effects):
+                record = Path(directory) / (module.MODULE_ID + ".json")
+                args = module.task_destination_args("shot_####", "PNG", frames, record)
+                command = module.inspection_command("app", "project", args)
+                self.assertLess(len(subprocess.list2cmdline(command)), 4096)
+                self.assertEqual(json.loads(record.with_suffix(".frames.json").read_text()), frames)
+                if module is blender:
+                    compile(args[-1], "<destination>", "exec")
+                else:
+                    subprocess.run(command, check=True)
+                    self.assertEqual(list(map(int, json.loads(record.read_text()))), frames)
+            command = after_effects.batch_args("app", "project", Path(directory), frames, "PNG", None)
+            self.assertLess(len(subprocess.list2cmdline(command)), 4096)
+            self.assertEqual(json.loads((Path(directory) / "batch.frames.json").read_text()), frames)
+
+    def test_zip_payload_is_checked_and_bounded(self):
+        from io import BytesIO
+        import zlib
+        from render_modules.exr import valid_zip_block
+        raw = bytes(200000)
+        payload = zlib.compress(raw)
+        self.assertTrue(valid_zip_block(BytesIO(payload), len(payload), len(raw)))
+        self.assertTrue(valid_zip_block(BytesIO(raw), len(raw), len(raw)))
+        for bad in (payload[:-1], payload + b"x", bytes(len(payload))):
+            self.assertFalse(valid_zip_block(BytesIO(bad), len(bad), len(raw)))
+        self.assertFalse(valid_zip_block(BytesIO(payload), len(payload), 1000))
 
     def test_openexr_validates_scanline_blocks(self):
         with tempfile.TemporaryDirectory() as directory:

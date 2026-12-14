@@ -1,6 +1,6 @@
 """Local queuetie prototype. Run from a terminal with Python 3."""
 import argparse
-from concurrent.futures import FIRST_EXCEPTION, ThreadPoolExecutor, wait
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from contextlib import ExitStack, closing, contextmanager
 import errno
 import hashlib
@@ -32,7 +32,7 @@ from urllib.parse import parse_qs, quote, urlsplit
 from uuid import uuid4
 from zipfile import ZIP_DEFLATED, ZipFile
 
-from lan import (DISCOVERY_PORT, Broker, RenderHTTPServer, answer_discovery, pairing_payload,
+from lan import (DISCOVERY_PORT, Broker, RenderHTTPServer, answer_discovery, discover_pairing_hosts, pairing_payload,
                  serve_workers, supports_execution, wake_worker, worker_endpoint, worker_loop, worker_pairing_details)
 import verified_assets
 from asset_paths import match as match_asset_path
@@ -284,13 +284,17 @@ def plan_current(job):
         return False
     with database() as db:
         row = db.execute("SELECT state, next_worker, batch_size FROM jobs WHERE id = ?", (job["id"],)).fetchone()
-    if row and row["batch_size"] != job["batch_size"]:
+    if row and (row["batch_size"] != job["batch_size"] or job["_capacity_grew"]()):
         job["_resize_pending"].set()
     return row and row["state"] == "Rendering" and row["next_worker"] is None and not job["_resize_pending"].is_set()
 
 
 class RetryableRenderError(ValueError):
     """The queue can resume after the worker or destination returns."""
+
+
+class WorkerDisconnected(RetryableRenderError):
+    """Retry this lane without interrupting independent peers."""
 
 
 def issue_frame_grants(folder, frames, remote, planned_frames=None):
@@ -388,14 +392,8 @@ def publish_receipt(job_id, frame, attempt, receipt, blender, active, shutdown, 
                     return False
             if not valid_frame(preview, "PNG"):
                 raise ValueError(f"Frame {frame} did not produce a valid preview")
+        # The durable receipt owns the bytes. Keep staging off the SQLite writer.
         with database() as db:
-            db.execute("BEGIN IMMEDIATE")
-            grant = queue_storage.frame_grant(db, job_id, frame, attempt)
-            state = db.execute("SELECT state FROM jobs WHERE id = ?", (job_id,)).fetchone()["state"]
-            if not grant or grant["state"] != "Received" or state != "Rendering" or shutdown.is_set():
-                return False
-            if frame_complete(folder, frame):
-                return True
             target = Path(receipt["target"]) if receipt["target"] else None
             output_share = folder / "output-share.json"
             if target and output_share.is_file():
@@ -412,8 +410,26 @@ def publish_receipt(job_id, frame, attempt, receipt, blender, active, shutdown, 
             if receipt.get("remote"):
                 with (folder / "render.log").open("a", encoding="utf-8") as log:
                     log.write(f"queuetie · frame {frame} · rendered by LAN worker ({receipt['measurement'][0]})\n")
-            pending, record = stage_frame_publication(folder, frame, attempt, output, preview,
-                                                      target, receipt["measurement"])
+        pending, record = stage_frame_publication(folder, frame, attempt, output, preview,
+                                                  target, receipt["measurement"])
+        stage = Path(record["stage"])
+        destination = Path(record["target"])
+        with database() as db:
+            db.execute("BEGIN IMMEDIATE")
+            grant = queue_storage.frame_grant(db, job_id, frame, attempt)
+            state = db.execute("SELECT state FROM jobs WHERE id = ?", (job_id,)).fetchone()["state"]
+            if not grant or grant["state"] != "Received" or state != "Rendering" or shutdown.is_set():
+                stage.unlink(missing_ok=True)
+                pending.with_suffix(".preview").unlink(missing_ok=True)
+                pending.unlink(missing_ok=True)
+                return False
+            if target and output_share.is_file():
+                root = Path(json.loads(output_share.read_text(encoding="utf-8")))
+                if not root.is_dir() or not destination.resolve().is_relative_to(root):
+                    raise RetryableRenderError("Waiting for the configured output share to return")
+            if not record["identity"] or file_identity(stage) != record["identity"]:
+                raise RetryableRenderError("Staged frame changed before delivery")
+            install_frame_publication(stage, destination)
             finish_frame_publication(db, pending, record)
         pending.unlink(missing_ok=True)
         output.unlink(missing_ok=True)
@@ -494,9 +510,9 @@ def process_frames(job, take_frame, blender, device, stopped, shutdown, broker=N
                 raise ValueError(f"{assignment.worker_name} reported a renderer error on frame {frame} "
                                  f"(device {assignment.worker_device}). See that worker’s render log.")
         if target not in ("", "local") or not job["_allow_local"]:
-            raise RetryableRenderError("The assigned worker disconnected. Waiting to retry the missing frames.")
+            raise WorkerDisconnected("The assigned worker disconnected. Waiting to retry the missing frames.")
         with LOCAL_RENDER, (folder / "render.log").open("ab", buffering=0) as log:
-            if not job["_studio_rendering"]():
+            if not job["_local_available"]():
                 job["_local_disabled"].set()
                 return
             attempt, work = issue_frame_grants(folder, [frame], remote=False)
@@ -523,14 +539,15 @@ def process_local_task(job, frames, blender, device, stopped, shutdown):
     if not batch:
         return
     next_index = 0
+    yield_batch = False
 
     def active():
-        return (job_active(job_id, stopped, shutdown)
+        return (not yield_batch and job_active(job_id, stopped, shutdown)
                 and not (next_index and reassignment_pending(job_id)))
 
     if not active() or reassignment_pending(job_id):
         return
-    if not job["_studio_rendering"]():
+    if not job["_local_available"]():
         job["_local_disabled"].set()
         return
     attempt, work = issue_frame_grants(folder, batch, remote=False, planned_frames=frames)
@@ -538,7 +555,7 @@ def process_local_task(job, frames, blender, device, stopped, shutdown):
                          preview=not hasattr(renderer, "thumbnail_command"), **asset_options)
 
     def publish_ready():
-        nonlocal next_index
+        nonlocal next_index, yield_batch
         while next_index < len(batch) and active():
             frame = batch[next_index]
             progress = read_progress(work, frame)
@@ -549,6 +566,7 @@ def process_local_task(job, frames, blender, device, stopped, shutdown):
                                       progress.seconds, blender, active, shutdown):
                 return
             next_index += 1
+            yield_batch = next_index < len(batch) and not plan_current(job)
 
     with (folder / "render.log").open("ab", buffering=0) as log:
         log.write(f"queuetie · local batch of {len(batch)} frames · {renderer.DISPLAY_NAME} device: {device or 'scene default'}\n".encode())
@@ -570,10 +588,11 @@ def process_remote_task(job, frames, blender, device, stopped, shutdown, broker,
     batch = unrendered_frames(job, frames)
     if not batch:
         return
-    accepted = False
+    yield_batch = accepted = False
 
     def active():
-        return job_active(job_id, stopped, shutdown) and not (accepted and reassignment_pending(job_id))
+        return (not yield_batch and job_active(job_id, stopped, shutdown)
+                and not (accepted and reassignment_pending(job_id)))
 
     if not active() or reassignment_pending(job_id):
         return
@@ -583,11 +602,13 @@ def process_remote_task(job, frames, blender, device, stopped, shutdown, broker,
         return
 
     def accept(frame, assignment, seconds):
-        nonlocal accepted
+        nonlocal yield_batch, accepted
         accepted = publish_receipt(job_id, frame, attempt, assignment.receipt(frame, seconds), blender, active, shutdown)
+        yield_batch = accepted and not plan_current(job)
 
     assignment = broker.render_batch(scene, work, batch, job["mode"], active, accept, job["blender_version"],
-                                     output_format, target, assets, token=attempt, destinations=paths)
+                                     output_format, job["worker_target"], assets, token=attempt, destinations=paths,
+                                     preferred_worker=worker_id)
     if not active() or reassignment_pending(job_id):
         return
     if not unrendered_frames(job, batch):
@@ -600,7 +621,7 @@ def process_remote_task(job, frames, blender, device, stopped, shutdown, broker,
         with LOCAL_RENDER:
             process_local_task(job, frames, blender, device, stopped, shutdown)
     else:
-        raise RetryableRenderError("The assigned worker disconnected. Waiting to retry the missing batch frames.")
+        raise WorkerDisconnected("The assigned worker disconnected. Waiting to retry the missing batch frames.")
 
 
 def smart_batches(job, missing, executors):
@@ -636,6 +657,37 @@ def smart_batches(job, missing, executors):
         offset = end
 
 
+class SmartRemainder:
+    """Only ungranted frames are shared. Never split a live worker lease."""
+
+    def __init__(self, frames, lanes):
+        self.frames = frames
+        self.lanes = lanes
+        self.offset = 0
+        self.lock = threading.Lock()
+
+    def empty(self):
+        with self.lock:
+            return self.offset >= len(self.frames)
+
+    def take(self, previous, elapsed, render_seconds=None):
+        # Aim for two minutes including launch and delivery. Limit growth on
+        # short samples and taper near the tail without spawning tiny batches.
+        target = round(120 * previous / max(.01, elapsed))
+        with self.lock:
+            remaining = len(self.frames) - self.offset
+            size = max(4, min(target, previous * 2, remaining // self.lanes))
+            # When non-render time dominates, prefer one more substantial
+            # batch per lane. This is a cost proxy, not a pure load timer.
+            if render_seconds and elapsed - render_seconds >= max(10, render_seconds):
+                size = min(remaining, (len(self.frames) + self.lanes - 1) // self.lanes)
+            if remaining - size < 4:
+                size = remaining
+            start = self.offset
+            self.offset += size
+            return self.frames[start:self.offset]
+
+
 def process_tasks(job, blender, device, stopped, shutdown, broker, workers, local, missing):
     def local_task(frames):
         with LOCAL_RENDER:
@@ -659,32 +711,82 @@ def process_tasks(job, blender, device, stopped, shutdown, broker, workers, loca
             return
         executors = [(None, "Manager", device or "SCENE")] if local else []
         executors.extend((worker["id"], worker["name"], worker["device"]) for worker in workers[:16])
-        batches = list(smart_batches(job, missing, executors))
+        count = len(executors)
+        # Keep small jobs, warm solo renders and offline staging in one wave.
+        adaptive = (count > 1 and len(missing) >= 32 * count
+                    and not any(worker.get("packed_only") for worker in workers[:16]))
+        initial = min(len(missing) // 4, 32 * count) if adaptive else len(missing)
+        batches = list(smart_batches(job, missing[:initial], executors))
+        remainder = SmartRemainder(missing[initial:], len(batches))
+
+        def smart_lane(identity, frames):
+            while frames and not stopped.is_set() and not shutdown.is_set() and plan_current(job):
+                started = monotonic()
+                if identity is None:
+                    local_task(frames)
+                    if job["_local_disabled"].is_set():
+                        return
+                else:
+                    remote_task(frames, identity)
+                if remainder.empty() or not plan_current(job):
+                    return
+                if identity is not None:
+                    eligible = compatible_workers(broker, job["blender_version"],
+                                                  "PNG" if job["mode"] == "test" else job["output_format"],
+                                                  job["worker_target"], True, asset_settings(ROOT / job["id"]))
+                    if not any(w["id"] == identity for w in eligible):
+                        return
+                elapsed = monotonic() - started
+                render_seconds = None
+                if elapsed >= 10:
+                    with database() as db:
+                        render_seconds = db.execute("""
+                            SELECT SUM(seconds) FROM frame_measurements
+                            WHERE job_id = ? AND frame IN (SELECT value FROM json_each(?))
+                        """, (job["id"], json.dumps(frames))).fetchone()[0]
+                frames = remainder.take(len(frames), elapsed, render_seconds)
+
         with ThreadPoolExecutor(max_workers=len(batches)) as pool:
-            futures = [pool.submit(local_task, frames) if identity is None
-                       else pool.submit(remote_task, frames, identity) for identity, frames in batches]
-            finish_task_lanes(futures, stopped)
+            futures = [pool.submit(smart_lane, identity, frames) for identity, frames in batches]
+            finish_task_lanes(job, futures, stopped, local, remainder)
+        if not remainder.empty():
+            # All participants may have drained while their first tasks ran.
+            job["_resize_pending"].set()
         return
 
+    # Keep fixed task boundaries for retries unless they would strand a machine.
+    pending = set(missing)
+    groups = [frames for frames in job_tasks(job) if not pending.isdisjoint(frames)]
+    lanes = min(len(missing), int(local) + min(16, len(workers)))
+    # Balance a single wave without adding a scene launch or exceeding Fixed.
+    if len(groups) < lanes or (len(groups) == lanes and lanes > 1 and len(missing) == len(job_frames(job))):
+        groups = [missing[i * len(missing) // lanes:(i + 1) * len(missing) // lanes]
+                  for i in range(lanes)]
     tasks = Queue()
-    for frames in job_tasks(job):
-        if unrendered_frames(job, frames):
-            tasks.put(frames)
+    for frames in groups:
+        tasks.put(frames)
     if tasks.empty():
         return
     helpers = min(16, len(workers), tasks.qsize() - int(local))
     with ThreadPoolExecutor(max_workers=helpers + int(local)) as pool:
         futures = [pool.submit(run_lane, local_task)] if local else []
         futures.extend(pool.submit(run_lane, remote_task) for _ in range(helpers))
-        finish_task_lanes(futures, stopped)
+        finish_task_lanes(job, futures, stopped, local, tasks)
 
 
-def finish_task_lanes(futures, stopped):
-    done, _ = wait(futures, return_when=FIRST_EXCEPTION)
-    for future in done:
-        if future.exception():
-            stopped.set()
+def finish_task_lanes(job, futures, stopped, local, pending=None):
+    job["_lanes"] = (futures, futures[0] if local else None, pending)
+    lost = None
+    for future in as_completed(futures):
+        try:
             future.result()
+        except WorkerDisconnected as exc:
+            lost = exc
+        except Exception:
+            stopped.set()
+            raise
+    if lost is not None:
+        raise lost
 
 
 def compatible_workers(broker, version, output_format, target="", batched=False, assets=None):
@@ -700,6 +802,84 @@ def matching_workers(workers, version, output_format, target, batched, assets):
                                    (assets or {}).get("manifest", {}).get("mode") == "managed")]
 
 
+def pairing_match(pin, identifier, identity):
+    digest = hashlib.sha256(f"{pin}:{identifier}:{identity}".encode()).hexdigest().upper()
+    return digest[:5] + " " + digest[5:10]
+
+
+class NearbyQueues:
+    """Short-lived local selections. No browser-supplied network addresses."""
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.hosts = {}
+        self.pending = {}
+
+    def scan(self):
+        found = discover_pairing_hosts(desktop=True)
+        local = set()
+        try:
+            local.add(lan_address())
+            local.update(item[4][0] for item in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET))
+        except (OSError, ValueError):
+            pass
+        with self.lock:
+            self.hosts = {uuid4().hex: (ip, port, name, monotonic() + 90)
+                          for ip, port, name in found if ip not in local and not ip.startswith("127.")}
+            return [{"id": key, "name": name, "address": ip}
+                    for key, (ip, port, name, _) in self.hosts.items()]
+
+    @staticmethod
+    def send(endpoint, pin, action, **data):
+        request = Request(endpoint + "/nearby/" + action, data=json.dumps(data).encode(),
+                          headers={"Content-Type": "application/json"})
+        try:
+            with worker_endpoint(pin)(request, timeout=5) as response:
+                result = json.loads(response.read(4096))
+                if not isinstance(result, dict):
+                    raise ValueError("Unexpected queue response.")
+                return result
+        except HTTPError as exc:
+            with exc:
+                raise ValueError({409: "Approve the request on the host first.",
+                                  403: "Check the passcode and try again."}.get(exc.code,
+                                  "Request expired or unavailable. Search again.")) from exc
+
+    def begin(self, choice, identity, own_pin):
+        with self.lock:
+            host = self.hosts.get(choice)
+        if not host or host[3] < monotonic():
+            raise ValueError("Search again to refresh nearby queues.")
+        ip, port, name, _ = host
+        endpoint = f"https://{ip}:{port}"
+        # This first handshake obtains only the public certificate. Both screens
+        # must match before approval. All subsequent requests pin the full digest.
+        pem = ssl.get_server_certificate((ip, port), timeout=4)
+        pin = hashlib.sha256(ssl.PEM_cert_to_DER_cert(pem)).hexdigest()
+        if pin == own_pin:
+            raise ValueError("Choose another computer's queue.")
+        identifier = uuid4().hex
+        label = re.sub(r"[^a-zA-Z0-9 ._-]", "", socket.gethostname())[:63] or "Worker"
+        self.send(endpoint, pin, "request", id=identifier, worker=identity, name=label, desktop=True)
+        with self.lock:
+            self.pending = {identifier: (endpoint, pin, name, monotonic() + 180)}
+        return dict(id=identifier, match=pairing_match(pin, identifier, identity))
+
+    def complete(self, identifier, identity, code):
+        with self.lock:
+            entry = self.pending.get(identifier)
+        if not entry or entry[3] < monotonic():
+            raise ValueError("Request expired. Search again.")
+        if not re.fullmatch(r"[0-9]{8}", code):
+            raise ValueError("Enter the eight digits shown on the host.")
+        endpoint, pin, name, _ = entry
+        token = self.send(endpoint, pin, "complete", id=identifier, worker=identity, code=code).get("token")
+        if not isinstance(token, str) or not re.fullmatch(r"[A-Za-z0-9_-]{43}", token):
+            raise ValueError("Invalid pairing response.")
+        with self.lock:
+            self.pending.pop(identifier, None)
+        return endpoint + "/#" + token + "&sha256=" + pin, name
+
+
 class Workstation:
     def __init__(self, path, blender, device, version, *, studio_default=None):
         self.path = path
@@ -712,6 +892,7 @@ class Workstation:
         self.redeeming_invite = False
         self.last_contact = 0
         self.error = ""
+        self.nearby = NearbyQueues()
         self.settings = {"identity": uuid4().hex, "link": "", "paused": False, "queue": None,
                          "connections": {}, "active": "", "next": None}
         try:
@@ -943,77 +1124,69 @@ class Workstation:
             thread.join(timeout=3)
 
 
+def worker_wait_reason(target, workers, reserved, local_free):
+    if target == "local":
+        return "Manager is busy." if not local_free else "Local rendering is unavailable."
+    if not target:
+        return "Waiting for a free compatible machine."
+    pool = target.startswith("pool:")
+    candidates = [w for w in workers if target in (w["id"], "pool:" + w["pool"])]
+    label = "Pool " + target[5:] if pool else candidates[0]["name"] if candidates else "Assigned worker"
+    for reason, allowed in (
+        ("offline", lambda w: w["online"]),
+        ("draining", lambda w: not w["draining"]),
+        ("paused", lambda w: not w.get("paused")),
+        ("busy", lambda w: w["id"] not in reserved),
+    ):
+        candidates = [w for w in candidates if allowed(w)]
+        if not candidates:
+            return f"{label} · {reason}" if not pool else f"{label} · no available workers ({reason})"
+    return f"{label} · check renderer and asset compatibility"
+
+
+def spare_capacity(running, broker):
+    """Reserve each known active slot once all groups are in flight."""
+    local_free, reserved = True, set()
+    for job in running.values():
+        lanes = job.get("_lanes")
+        if not lanes or job["_resize_pending"].is_set():
+            return None
+        futures, local, pending = lanes
+        remaining = [future for future in futures if not future.done()]
+        if not remaining or (pending is not None and not pending.empty()):
+            return None
+        local_active = local in remaining
+        if local_active:
+            local_free = False
+        remote_count = len(remaining) - int(local_active)
+        if remote_count:
+            if not broker:
+                return None
+            # An unclaimed offer or local fallback has no stable remote owner.
+            with broker.lock:
+                owners = [task.worker for task, _ in broker.assignments.values()
+                          if task.scene.parent.name == job["id"] and task.worker and not task.done]
+            if len(owners) != remote_count or len(set(owners)) != remote_count or reserved.intersection(owners):
+                return None
+            reserved.update(owners)
+    return local_free, reserved
+
+
 def render_loop(blender, cycles_device, pairing, version, shutdown, workstation):
     local_device = None
     local_device_resolved = False
-    next_cleanup = 0
-    while not shutdown.is_set():
-        if monotonic() >= next_cleanup:
-            next_cleanup = monotonic() + 3600
-            try:
-                with database() as db:
-                    db.execute("BEGIN IMMEDIATE")
-                    days = db.execute("SELECT scratch_days FROM render_settings WHERE id = 1").fetchone()[0]
-                    tidy_scratch(db, days, apply=True)
-                expire_finished_jobs(pairing)
-            except (OSError, sqlite3.Error) as exc:
-                print(f"Scratch cleanup: {exc}", flush=True)
-        broker = pairing.broker if pairing.listener else None
-        # The broker can write leases while holding its lock. Snapshot before taking the SQLite writer lock.
-        available_workers = broker.snapshot() if broker else []
-        with database() as db:
-            db.execute("BEGIN IMMEDIATE")
-            job = None
-            for candidate in db.execute(f"""
-                SELECT jobs.*, EXISTS (SELECT 1 FROM frame_grants WHERE job_id = jobs.id
-                                       AND state = 'Received' AND receipt IS NOT NULL) AS has_receipts
-                FROM jobs WHERE state = 'Queued' AND retry_at <= ? AND ? = 0 ORDER BY {queue_state.QUEUE_ORDER}
-            """, (time(), pairing.draining)):
-                target = candidate["worker_target"]
-                allow_local = platform_name() in SUPPORTED_PLATFORMS and workstation.available()
-                format_name = "PNG" if candidate["mode"] == "test" else candidate["output_format"]
-                needs_remote = target not in ("", "local") or not allow_local
-                assets = None
-                if needs_remote and target != "local":
-                    try:
-                        assets = asset_settings(ROOT / candidate["id"])
-                    except (OSError, ValueError):
-                        # The render path reports unreadable settings as a job failure.
-                        pass
-                reason = ""
-                if target == "local" and not allow_local:
-                    reason = ("This studio server is manager only. Assign the job to Auto or a remote worker."
-                              if not workstation.studio_rendering()
-                              else "Waiting for this workstation to resume local rendering.")
-                elif needs_remote and (
-                    not matching_workers(available_workers, candidate["blender_version"] or version,
-                                         format_name, target, INDEPENDENT_FRAMES and candidate["batch_size"] != 1,
-                                         assets)
-                ):
-                    if (not (assets or {}).get("manifest", {}).get("mode") == "managed"
-                            and any(w["online"] and w.get("packed_only") and
-                                    (not target or target in (w["id"], f"pool:{w['pool']}"))
-                                    for w in available_workers)):
-                        reason = "This worker requires a packed project. Submit a Managed snapshot from Blender."
-                    elif requires_verified_assets(assets):
-                        reason = "Waiting for a compatible worker that supports verified assets."
-                    elif (assets or {}).get("ignore_missing_assets"):
-                        reason = "Waiting for an updated Blender worker that can ignore missing linked assets."
-                    else:
-                        reason = ("Waiting for a compatible worker that supports frame tasks." if candidate["batch_size"] != 1
-                                  else "Waiting for a compatible render worker.")
-                if reason and not candidate["has_receipts"]:
-                    if candidate["error"] != reason:
-                        db.execute("UPDATE jobs SET error = ? WHERE id = ?", (reason, candidate["id"]))
-                    continue
-                job = dict(candidate)
-                job["_allow_local"] = allow_local
-                queue_state.transition(db, "start", job["id"])
-                pairing.active_job = job["id"]
-                break
-        if not job:
-            shutdown.wait(.5)
-            continue
+    running = {}
+
+    def execute(job):
+        pairing.active_sizes[job["id"]] = job["batch_size"]
+        try:
+            render(job)
+        finally:
+            pairing.active_sizes.pop(job["id"], None)
+            pairing.active_jobs.discard(job["id"])
+
+    def render(job):
+        nonlocal local_device, local_device_resolved
         try:
             validate_frame_range(job["start"], job["end"], job["frame_step"])
             if job["blender_version"] and version and job["blender_version"] != version:
@@ -1023,7 +1196,7 @@ def render_loop(blender, cycles_device, pairing, version, shutdown, workstation)
             stopped = threading.Event()
             job["_resize_pending"] = threading.Event()
             job["_local_disabled"] = threading.Event()
-            job["_studio_rendering"] = workstation.studio_rendering
+            job["_local_available"] = workstation.available
             resume_received_frames(job, blender, stopped, shutdown)
             output_format = "PNG" if job["mode"] == "test" else job["output_format"]
             target = job["worker_target"]
@@ -1033,10 +1206,34 @@ def render_loop(blender, cycles_device, pairing, version, shutdown, workstation)
                 local_device_resolved = True
             batched = INDEPENDENT_FRAMES and job["batch_size"] != 1
             assets = asset_settings(ROOT / job["id"])
-            workers = (compatible_workers(broker, job["blender_version"], output_format,
-                                          target, batched, assets)
-                       if broker and target != "local" else [])
+            workers = job["_workers"]
             missing = unrendered_frames(job, job_frames(job))
+            check_outputs = getattr(renderer, "output_check_command", None)
+            if missing and check_outputs and (local or workers):
+                scene = ROOT / job["id"] / renderer.PROJECT_FILENAME
+                with (scene.parent / "render.log").open("ab") as log:
+                    try:
+                        run_blender(check_outputs(blender, scene), log,
+                                    lambda: job_active(job["id"], stopped, shutdown),
+                                    shutdown, missing[0], timeout=120)
+                    except ValueError as exc:
+                        raise ValueError("Blender output check failed. Check the log and remove any File Output nodes from a project copy.") from exc
+            initial_capacity = min(16, len(workers))
+
+            def capacity_grew():
+                if (job["_local_paused_at_start"] and workstation.available()
+                        and not LOCAL_RENDER.locked() and not any(w.get("packed_only") for w in workers)):
+                    return True
+                if target == "local" or not pairing.listener or initial_capacity == 16:
+                    return False
+                eligible = compatible_workers(pairing.broker, job["blender_version"], output_format,
+                                              target, batched, assets)
+                with pairing.broker.lock:
+                    busy_elsewhere = {task.worker for task, _ in pairing.broker.assignments.values()
+                                      if task.scene.parent.name != job["id"] and not task.done}
+                return sum(w["id"] not in busy_elsewhere for w in eligible) > initial_capacity
+
+            job["_capacity_grew"] = capacity_grew
             outcome, error = "complete", ""
             if missing and not local and not workers:
                 outcome, error = "wait", "Waiting for a compatible render worker."
@@ -1052,17 +1249,28 @@ def render_loop(blender, cycles_device, pairing, version, shutdown, workstation)
                                            stopped, shutdown)] if local else []
                     futures.extend(pool.submit(process_frames, job, frames.get_nowait, blender, local_device,
                                                stopped, shutdown, broker) for _ in range(helpers))
-                    done, _ = wait(futures, return_when=FIRST_EXCEPTION)
-                    for future in done:
-                        if future.exception():
-                            stopped.set()
-                            future.result()
+                    finish_task_lanes(job, futures, stopped, local, frames)
         except RetryableRenderError as exc:
             outcome, error = "retry", str(exc)
         except (OSError, ValueError, subprocess.SubprocessError, sqlite3.Error) as exc:
             outcome, error = "fail", str(exc)
-        if shutdown.is_set():
-            return
+        # Retry only the terminal transaction. Keep ownership through rollback
+        # so drain cannot report success and no renderer needs to run again.
+        delay = .25
+        while not shutdown.is_set():
+            try:
+                finalize(job, outcome, error)
+            except sqlite3.Error as exc:
+                if job["id"] not in pairing.pending_finalizations:
+                    print(f"Waiting to finalize job {job['id']}: {exc}", flush=True)
+                pairing.pending_finalizations.add(job["id"])
+                shutdown.wait(delay)
+                delay = min(5, delay * 2)
+            else:
+                pairing.pending_finalizations.discard(job["id"])
+                return
+
+    def finalize(job, outcome, error):
         with database() as db:
             db.execute("BEGIN IMMEDIATE")
             if not queue_state.transition(db, "apply_assignment", job["id"]):
@@ -1077,8 +1285,117 @@ def render_loop(blender, cycles_device, pairing, version, shutdown, workstation)
                 else:
                     queue_state.transition(db, outcome, job["id"], value=error)
             queue_storage.interrupt_attempts(db, job["id"])
-            pairing.active_job = None
 
+    next_cleanup = 0
+    while not shutdown.is_set():
+        if monotonic() >= next_cleanup:
+            next_cleanup = monotonic() + 3600
+            try:
+                with database() as db:
+                    db.execute("BEGIN IMMEDIATE")
+                    days = db.execute("SELECT scratch_days FROM render_settings WHERE id = 1").fetchone()[0]
+                    tidy_scratch(db, days, apply=True)
+                expire_finished_jobs(pairing)
+            except (OSError, sqlite3.Error) as exc:
+                print(f"Scratch cleanup: {exc}", flush=True)
+        broker = pairing.broker if pairing.listener else None
+        # The broker can write leases while holding its lock. Snapshot before taking the SQLite writer lock.
+        running = {key: item for key, item in running.items() if item["_thread"].is_alive()}
+        capacity = spare_capacity(running, broker)
+        pairing.capacity_pending = capacity is None
+        if capacity is None:
+            shutdown.wait(.1)
+            continue
+        local_free, reserved = capacity
+        snapshot = broker.snapshot() if broker else []
+        available_workers = [w for w in snapshot if w["id"] not in reserved]
+        reasons = {}
+        job = None
+        try:
+            with database() as db:
+                db.execute("BEGIN IMMEDIATE")
+                for candidate in db.execute(f"""
+                    SELECT jobs.*, EXISTS (SELECT 1 FROM frame_grants WHERE job_id = jobs.id
+                                           AND state = 'Received' AND receipt IS NOT NULL) AS has_receipts
+                    FROM jobs WHERE state = 'Queued' AND retry_at <= ? AND ? = 0 ORDER BY {queue_state.QUEUE_ORDER}
+                """, (time(), pairing.draining)):
+                    target = candidate["worker_target"]
+                    if candidate["id"] in running:
+                        continue
+                    if running:
+                        try:
+                            destination = job_output_folder(candidate).resolve()
+                            if any(job_output_folder(other).resolve() == destination for other in running.values()):
+                                reasons[candidate["id"]] = "Another job is using this output folder."
+                                continue
+                        except (OSError, ValueError):
+                            reasons[candidate["id"]] = "Check access to the output folder."
+                            continue
+                    allow_local = local_free and platform_name() in SUPPORTED_PLATFORMS and workstation.available()
+                    format_name = "PNG" if candidate["mode"] == "test" else candidate["output_format"]
+                    needs_remote = target not in ("", "local") or not allow_local
+                    assets = None
+                    if target != "local":
+                        try:
+                            assets = asset_settings(ROOT / candidate["id"])
+                        except (OSError, ValueError):
+                            # The render path reports unreadable settings as a job failure.
+                            pass
+                    workers = matching_workers(available_workers, candidate["blender_version"] or version,
+                                               format_name, target, INDEPENDENT_FRAMES and candidate["batch_size"] != 1,
+                                               assets) if target != "local" else []
+                    if needs_remote and not workers:
+                        reasons[candidate["id"]] = worker_wait_reason(target, snapshot, reserved, local_free)
+                        if running:
+                            continue
+                    reason = ""
+                    if target == "local" and not allow_local:
+                        reason = ("This studio server is manager only. Assign the job to Auto or a remote worker."
+                                  if not workstation.studio_rendering()
+                                  else "Waiting for this workstation to resume local rendering.")
+                    elif needs_remote and not workers:
+                        if (not (assets or {}).get("manifest", {}).get("mode") == "managed"
+                                and any(w["online"] and w.get("packed_only") and
+                                        (not target or target in (w["id"], f"pool:{w['pool']}"))
+                                        for w in available_workers)):
+                            reason = "This worker requires a packed project. Submit a Managed snapshot from Blender."
+                        elif requires_verified_assets(assets):
+                            reason = "Waiting for a compatible worker that supports verified assets."
+                        elif (assets or {}).get("ignore_missing_assets"):
+                            reason = "Waiting for an updated Blender worker that can ignore missing linked assets."
+                        else:
+                            reason = ("Waiting for a compatible worker that supports frame tasks." if candidate["batch_size"] != 1
+                                      else "Waiting for a compatible render worker.")
+                    if reason and not candidate["has_receipts"]:
+                        if candidate["error"] != reason:
+                            db.execute("UPDATE jobs SET error = ? WHERE id = ?", (reason, candidate["id"]))
+                        continue
+                    job = dict(candidate)
+                    job["_allow_local"] = allow_local
+                    job["_local_paused_at_start"] = (not target and local_free and not allow_local
+                                                     and platform_name() in SUPPORTED_PLATFORMS)
+                    queue_state.transition(db, "start", job["id"])
+                    job["_workers"] = workers
+                    pairing.active_jobs.add(job["id"])
+                    break
+        except sqlite3.Error as exc:
+            if job:
+                pairing.active_jobs.discard(job["id"])
+            if not pairing.dispatch_blocked:
+                print(f"Dispatch waiting for queue storage: {exc}", flush=True)
+            pairing.dispatch_blocked = True
+            shutdown.wait(.5)
+            continue
+        pairing.wait_reasons = reasons
+        pairing.dispatch_blocked = False
+        if not job:
+            shutdown.wait(.5)
+            continue
+        running[job["id"]] = job
+        job["_thread"] = threading.Thread(target=execute, args=(job,), daemon=True)
+        job["_thread"].start()
+    for job in running.values():
+        job["_thread"].join()
 
 
 def record_frame(db, job_id, frame, measurement):
@@ -1130,7 +1447,9 @@ def stage_frame_publication(folder, frame, attempt, output, preview, target, mea
     record = dict(attempt=attempt, frame=frame, target=str(target), stage=str(stage),
                   measurement=measurement, identity=None)
 
-    # Record the stage name before creating the file, then record its identity before rename.
+    if os.path.lexists(target):
+        raise ValueError(f"Output already exists: {target}. Keep the original and submit to a new versioned path.")
+    # Journal the stage identity before linking so recovery can recognize either name.
     write_publication_file(pending, json.dumps(record))
     with (
         open(stage, "xb", opener=lambda path, flags: os.open(path, flags, mode)) as stream,
@@ -1143,9 +1462,17 @@ def stage_frame_publication(folder, frame, attempt, output, preview, target, mea
         preview.replace(pending.with_suffix(".preview"))
     record["identity"] = file_identity(stage)
     write_publication_file(pending, json.dumps(record))
-    stage.replace(target)
-    sync_folder(target.parent)
     return pending, record
+
+
+def install_frame_publication(stage, target):
+    # Atomic create-only install. Never fall back to a replacing rename.
+    try:
+        os.link(stage, target)
+    except FileExistsError as exc:
+        raise ValueError(f"Output already exists: {target}. Keep the original and submit to a new versioned path.") from exc
+    stage.unlink()
+    sync_folder(target.parent)
 
 
 def finish_frame_publication(db, pending, record):
@@ -1245,6 +1572,40 @@ def worker_tls(settings):
     return context
 
 
+def windows_worker_certificate(cert, key, host):
+    # Windows PowerShell 5.1 and .NET Framework 4.7.2+. No trust-store changes.
+    script = r"""
+$ErrorActionPreference = 'Stop'
+$params = [Security.Cryptography.CngKeyCreationParameters]::new()
+$params.ExportPolicy = [Security.Cryptography.CngExportPolicies]::AllowPlaintextExport
+$key = [Security.Cryptography.CngKey]::Create([Security.Cryptography.CngAlgorithm]::ECDsaP256, $null, $params)
+$signer = [Security.Cryptography.ECDsaCng]::new($key)
+$request = [Security.Cryptography.X509Certificates.CertificateRequest]::new('CN=queuetie worker host', $signer, [Security.Cryptography.HashAlgorithmName]::SHA256)
+$san = [Security.Cryptography.X509Certificates.SubjectAlternativeNameBuilder]::new()
+$ip = $null
+if ([Net.IPAddress]::TryParse($env:QT_HOST, [ref]$ip)) { $san.AddIpAddress($ip) } else { $san.AddDnsName($env:QT_HOST) }
+$request.CertificateExtensions.Add($san.Build())
+$oids = [Security.Cryptography.OidCollection]::new()
+[void]$oids.Add([Security.Cryptography.Oid]::new('1.3.6.1.5.5.7.3.1'))
+$request.CertificateExtensions.Add([Security.Cryptography.X509Certificates.X509EnhancedKeyUsageExtension]::new($oids,$false))
+$now = [DateTimeOffset]::UtcNow
+$cert = $request.CreateSelfSigned($now.AddMinutes(-5), $now.AddDays(1825))
+function Write-Pem($path, $kind, $bytes) {
+    $payload = [Convert]::ToBase64String($bytes, [Base64FormattingOptions]::InsertLineBreaks)
+    [IO.File]::WriteAllLines($path, [string[]]@("-----BEGIN $kind-----", $payload, "-----END $kind-----"), [Text.Encoding]::ASCII)
+}
+Write-Pem $env:QT_CERT 'CERTIFICATE' $cert.RawData
+Write-Pem $env:QT_KEY 'PRIVATE KEY' ($key.Export([Security.Cryptography.CngKeyBlobFormat]::Pkcs8PrivateBlob))
+"""
+    powershell = Path(os.environ["SystemRoot"]) / "System32/WindowsPowerShell/v1.0/powershell.exe"
+    try:
+        subprocess.run([str(powershell), "-NoProfile", "-NonInteractive", "-Command", script],
+                       env=dict(os.environ, QT_HOST=host, QT_CERT=str(cert), QT_KEY=str(key)),
+                       check=True, capture_output=True, timeout=30, creationflags=subprocess.CREATE_NO_WINDOW)
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise ValueError("Windows could not create the queue identity. Check that Windows PowerShell is allowed.") from exc
+
+
 class NetworkSettings:
     def __init__(self, path, advertised_host):
         self.path = path
@@ -1300,24 +1661,27 @@ class NetworkSettings:
                 self.save(settings)
                 return
             openssl = shutil.which("openssl")
-            if not openssl:
+            if os.name != "nt" and not openssl:
                 raise ValueError("Automatic setup needs OpenSSL on this computer. Existing HTTPS files can be used in advanced settings.")
             directory = Path(tempfile.mkdtemp(prefix=".worker-https-", dir=self.path.parent))
             cert, key, config = (directory / name for name in ("host.pem", "host-key.pem", "openssl.cnf"))
             kind = "IP" if re.fullmatch(r"[0-9.]+", host) else "DNS"
             try:
-                config.write_text(
-                    "[req]\nprompt = no\ndistinguished_name = subject\nx509_extensions = extensions\n"
-                    f"[subject]\nCN = queuetie worker host\n[extensions]\nsubjectAltName = {kind}:{host}\n"
-                    "basicConstraints = critical,CA:false\nextendedKeyUsage = serverAuth\n", encoding="utf-8")
-                try:
-                    subprocess.run([openssl, "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-sha256",
-                                    "-days", "1825", "-config", str(config), "-out", str(cert), "-keyout", str(key)],
-                                   check=True, capture_output=True, timeout=15)
-                except subprocess.SubprocessError as exc:
-                    raise ValueError("Could not create secure worker links using OpenSSL.") from exc
+                if os.name == "nt":
+                    windows_worker_certificate(cert, key, host)
+                else:
+                    config.write_text(
+                        "[req]\nprompt = no\ndistinguished_name = subject\nx509_extensions = extensions\n"
+                        f"[subject]\nCN = queuetie worker host\n[extensions]\nsubjectAltName = {kind}:{host}\n"
+                        "basicConstraints = critical,CA:false\nextendedKeyUsage = serverAuth\n", encoding="utf-8")
+                    try:
+                        subprocess.run([openssl, "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-sha256",
+                                        "-days", "1825", "-config", str(config), "-out", str(cert), "-keyout", str(key)],
+                                       check=True, capture_output=True, timeout=15)
+                    except subprocess.SubprocessError as exc:
+                        raise ValueError("Could not create secure worker links using OpenSSL.") from exc
                 key.chmod(0o600)
-                config.unlink()
+                config.unlink(missing_ok=True)
                 settings.update(certificate=str(cert), private_key=str(key))
                 worker_tls(settings)
             except BaseException:
@@ -1364,7 +1728,12 @@ class Pairing:
             self.setup_error = str(exc)
         self.key_file = ROOT / "worker-key"
         self.broker = Broker(self.update_lease)
-        self.active_job = None
+        self.active_jobs = set()
+        self.active_sizes = {}
+        self.wait_reasons = {}
+        self.capacity_pending = False
+        self.pending_finalizations = set()
+        self.dispatch_blocked = False
         self.draining = False
         self.listener = None
         self.lock = threading.Lock()
@@ -1380,7 +1749,7 @@ class Pairing:
 
     def nearby_workers(self):
         self.nearby = {key: entry for key, entry in self.nearby.items() if entry["expires"] > monotonic()}
-        return [{"id": key, "name": entry["name"], "ready": bool(entry["code"])}
+        return [{"id": key, "name": entry["name"], "ready": bool(entry["code"]), "match": entry["match"]}
                 for key, entry in self.nearby.items()]
 
     def nearby_request(self, path, data):
@@ -1396,7 +1765,11 @@ class Pairing:
                     return 400, {"error": "Invalid worker name or identity"}
                 if identifier in self.nearby or len(self.nearby) >= 32:
                     return 409, {"error": "Too many pending requests. Try again shortly."}
-                self.nearby[identifier] = dict(name=name, worker=worker, expires=monotonic() + 180,
+                desktop = data.get("desktop") is True
+                if desktop and not self.certificate_pin:
+                    return 400, {"error": "Use a pairing link for custom HTTPS."}
+                match = pairing_match(self.certificate_pin, identifier, worker) if desktop else ""
+                self.nearby[identifier] = dict(name=name, worker=worker, match=match, expires=monotonic() + 180,
                                                code=None, attempts=0)
                 return 201, {"ok": True}
             entry = self.nearby.get(identifier)
@@ -1555,11 +1928,11 @@ def job_progress(identifier, pairing):
                               (identifier,)).fetchall()
         local = db.execute("SELECT frames FROM attempts WHERE job_id = ? AND state = 'Running' AND executor = 'Manager'",
                            (identifier,)).fetchall()
-        smart_tasks = db.execute("""
+        granted_tasks = db.execute("""
             SELECT grant.frame, attempt.task_id FROM frame_grants AS grant
             JOIN attempts AS attempt ON grant.attempt_id = attempt.id
             WHERE grant.job_id = ? ORDER BY grant.frame
-        """, (identifier,)).fetchall() if job["batch_size"] == -1 else []
+        """, (identifier,)).fetchall() if job["batch_size"] != 1 else []
     completed = {int(name[6:-4]) for name in frame_files(ROOT / identifier)}
     active = {}
     if job["state"] == "Rendering":
@@ -1579,16 +1952,22 @@ def job_progress(identifier, pairing):
     tasks = []
     if job["batch_size"] != 1:
         by_frame = {frame: name for name, frames in active.items() for frame in frames}
-        if job["batch_size"] == -1:
+        if granted_tasks or job["batch_size"] == -1:
             groups = {}
-            for row in smart_tasks:
+            for row in granted_tasks:
                 groups.setdefault(row["task_id"], []).append(row["frame"])
-            task_frames = groups.values()
+            covered = {row["frame"] for row in granted_tasks}
+            task_frames = list(groups.values())
+            if job["batch_size"] != -1 and len(covered) < len(planned):
+                task_frames.extend([f for f in group if f not in covered] for group in job_tasks(job)
+                                   if not covered.issuperset(group))
+                task_frames.sort(key=lambda group: group[0])
         else:
             task_frames = job_tasks(job)
         for frames in task_frames:
             assigned_workers = sorted({by_frame[frame] for frame in frames if frame in by_frame and frame not in completed})
             tasks.append({"start": frames[0], "end": frames[-1], "total": len(frames),
+                          "frames": frames if frames[-1] - frames[0] + 1 != len(frames) else None,
                           "completed": sum(frame in completed for frame in frames), "workers": assigned_workers})
     return {"total": len(planned), "completed": len(completed), "tasks": tasks,
             "waiting": [frame for frame in planned if frame not in completed and frame not in assigned],
@@ -1604,10 +1983,10 @@ def delete_job(identifier, pairing, *, cutoff=None):
     try:
         with database() as db:
             db.execute("BEGIN IMMEDIATE")
-            row = db.execute("SELECT state FROM jobs WHERE id = ?", (identifier,)).fetchone()
+            row = db.execute("SELECT state, accepted_at FROM jobs WHERE id = ?", (identifier,)).fetchone()
             if row is None:
                 return 404, {"error": "Job not found"}
-            if not queue_state.can_delete(row["state"], pairing.active_job == identifier):
+            if not queue_state.can_delete(row["state"], identifier in pairing.active_jobs):
                 return 409, {"error": "Pause or abort the job and wait for its current work to stop before deleting."}
             if cutoff is not None:
                 days, since = job_retention()
@@ -1615,7 +1994,8 @@ def delete_job(identifier, pairing, *, cutoff=None):
                     return 409, {"error": "Job is still retained."}
                 cutoff = min(cutoff, time() - days * 86400)
                 # Automatic cleanup only touches old, settled job directories.
-                if (row["state"] != "Finished" or not folder.is_dir()
+                if (row["state"] != "Finished" or not row["accepted_at"] or row["accepted_at"] >= cutoff
+                        or not folder.is_dir()
                         or folder.is_symlink() or folder.stat().st_mtime >= cutoff
                         or any(folder.glob("*.publishing"))
                         or queue_storage.received_frames(db, identifier)):
@@ -1837,7 +2217,7 @@ def stage_studio_update(server, root, version):
             previous_drain = pairing.draining
             pairing.draining = True
         status(root, "draining", version=version)
-        while pairing.active_job is not None:
+        while pairing.active_jobs:
             sleep(0.5)
         status(root, "restarting", version=version)
         save_json(root / "pending.json", {"version": version})
@@ -1944,7 +2324,7 @@ class Handler(BaseHTTPRequestHandler):
         if self.team_client() or self.server.gateway_key:
             return False
         reads = {"/jobs", "/workers", "/asset-mappings", "/render-settings", "/attempts", "/activity", "/profiles", "/job-progress"}
-        writes = {"/delete-job", "/jobs", "/asset-jobs", "/queue-action", "/requeue", "/stop", "/worker-settings", "/revoke-worker", "/worker-command",
+        writes = {"/delete-job", "/jobs", "/asset-jobs", "/asset-check", "/queue-action", "/requeue", "/stop", "/worker-settings", "/revoke-worker", "/worker-command",
                   "/render-settings", "/scratch", "/asset-mappings"}
         allowed = (url.path in reads or url.path.startswith(("/files/", "/thumbs/"))) if self.command == "GET" else url.path in writes
         queue = self.server.workstation.queue() if allowed else None
@@ -1996,7 +2376,10 @@ class Handler(BaseHTTPRequestHandler):
             self.respond(403, {"error": "Use the loopback address"})
             return
         if urlsplit(self.path).path == "/health" and not self.team_client():
-            self.respond(200, {"ready": True})
+            pairing = self.server.pairing
+            ready = (self.server.render_thread.is_alive() and not pairing.dispatch_blocked
+                     and not pairing.pending_finalizations)
+            self.respond(200 if ready else 503, {"ready": ready})
             return
         if not self.user():
             if self.team_client() and urlsplit(self.path).path == "/":
@@ -2026,7 +2409,7 @@ class Handler(BaseHTTPRequestHandler):
             pairing = self.server.pairing
             with database() as db:
                 db.execute("BEGIN IMMEDIATE")
-                status = {"draining": pairing.draining, "active": pairing.active_job is not None}
+                status = {"draining": pairing.draining, "active": bool(pairing.active_jobs)}
             self.respond(200, status)
             return
         if path == "/update-version":
@@ -2101,6 +2484,12 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/workers":
             pairing = self.server.pairing
             workers = pairing.listed_workers()
+            with database() as db:
+                names = {row["id"]: row["name"] for row in db.execute(
+                    "SELECT id, name FROM jobs WHERE id IN (SELECT value FROM json_each(?))",
+                    (json.dumps([w["job_id"] for w in workers if w.get("job_id")]),))}
+            for worker in workers:
+                worker["job_name"] = names.get(worker.get("job_id"))
             nearby = None
             if pairing.discovery_active and self.user()[1] == "admin":
                 with pairing.lock:
@@ -2129,9 +2518,31 @@ class Handler(BaseHTTPRequestHandler):
             return
         if path == "/jobs":
             with database() as db:
-                jobs = [dict(row) for row in db.execute("SELECT * FROM jobs ORDER BY rowid DESC")]
+                jobs = [dict(row) for row in db.execute("SELECT rowid AS sequence, * FROM jobs ORDER BY rowid DESC")]
+                local_jobs = {row[0] for row in db.execute(
+                    "SELECT job_id FROM attempts WHERE state='Running' AND executor='Manager'")}
+            pairing = self.server.pairing
+            owners = {}
+            for worker in pairing.broker.snapshot():
+                if worker["job_id"]:
+                    owners.setdefault(worker["job_id"], []).append(worker["name"])
             for job in jobs:
                 folder = ROOT / job["id"]
+                if job["state"] == "Rendering":
+                    job["assigned_machines"] = (["Manager"] if job["id"] in local_jobs else []) + owners.get(job["id"], [])
+                    job["active_batch_size"] = self.server.pairing.active_sizes.get(job["id"])
+                    job["finalizing"] = job["id"] in self.server.pairing.pending_finalizations
+                if job["state"] == "Queued":
+                    if pairing.draining:
+                        job["waiting_for"] = "Queue draining · resume dispatch to start new jobs."
+                    elif pairing.dispatch_blocked:
+                        job["waiting_for"] = "Dispatch waiting for queue storage."
+                    elif job["retry_at"] > time():
+                        job["waiting_for"] = "Automatic retry pending."
+                    elif pairing.capacity_pending:
+                        job["waiting_for"] = "Waiting for active tasks to release capacity."
+                    else:
+                        job["waiting_for"] = pairing.wait_reasons.get(job["id"], "Waiting for dispatch.")
                 job["has_log"] = (folder / "render.log").is_file()
                 output = folder / "output.json"
                 if output.is_file() and job["mode"] != "test":
@@ -2311,6 +2722,23 @@ class Handler(BaseHTTPRequestHandler):
             identifier = params.get("id", [""])[0]
             name = params.get("name", [""])[0].strip()
             try:
+                if action in ("scan", "select", "lend"):
+                    nearby = workstation.nearby
+                    identity = workstation.settings["identity"]
+                    if action == "scan":
+                        result = {"hosts": nearby.scan()}
+                    elif action == "select":
+                        result = nearby.begin(identifier, identity, self.server.pairing.certificate_pin)
+                    else:
+                        code = pairing_payload(self).get("code")
+                        if not isinstance(code, str):
+                            raise ValueError("Enter the host passcode.")
+                        with workstation.reserve_team_join():
+                            link, label = nearby.complete(identifier, identity, code)
+                            workstation.change("join", link=link, name=label, reserved=True)
+                        result = workstation.status()
+                    self.respond(200, result)
+                    return
                 if action not in ("join", "join-team", "switch", "forget", "leave", "pause", "resume", "spool", "pause-uploads", "resume-uploads"):
                     raise ValueError("Unknown workstation action.")
                 link = ""
@@ -2412,7 +2840,7 @@ class Handler(BaseHTTPRequestHandler):
             with database() as db:
                 db.execute("BEGIN IMMEDIATE")
                 pairing.draining = action == "drain"
-                status = {"draining": pairing.draining, "active": pairing.active_job is not None}
+                status = {"draining": pairing.draining, "active": bool(pairing.active_jobs)}
             self.respond(200, status)
             return
         if url.path == "/delete-job" and self.headers.get("X-Queuetie-Action") == "delete":
@@ -2559,7 +2987,7 @@ class Handler(BaseHTTPRequestHandler):
                 pairing.draining = True
 
             def restart():
-                while pairing.active_job is not None:
+                while pairing.active_jobs:
                     sleep(.25)
                 self.server.restart_requested = True
                 self.server.shutdown()
@@ -2862,8 +3290,17 @@ class Handler(BaseHTTPRequestHandler):
         action = params.get("action", [""])[0]
         with database() as db:
             if action in ("pause", "resume", "accept"):
+                if action == "accept":
+                    review = db.execute("SELECT * FROM jobs WHERE id=? AND state='Complete'", (identifier,)).fetchone()
+                    if review:
+                        missing = next((frame for frame in job_frames(review)
+                                        if not frame_complete(ROOT / identifier, frame)), None)
+                        if missing is not None:
+                            self.respond(409, {"error": f"Frame {missing} is unavailable. Reconnect storage or restore the file before accepting."})
+                            return
                 changed = queue_state.transition(db, action, identifier)
                 if changed and action == "accept":
+                    db.execute("UPDATE jobs SET accepted_at = ? WHERE id = ?", (time(), identifier))
                     folder = ROOT / identifier
                     if folder.is_dir() and not folder.is_symlink():
                         try:
@@ -3019,6 +3456,18 @@ def copy_stopped_queue(source, destination):
                 return {"manager.lock"} if Path(path) in (source, desktop_updates) else set()
 
             shutil.copytree(source, staged, copy_function=copy_file, ignore=reject_link)
+            # Rebase only queue-owned, canonical frame names in this exact job.
+            # External shares and user-defined delivery patterns stay unchanged.
+            for reference in staged.glob("*/frame_*.output"):
+                job = reference.parent.name
+                if not re.fullmatch(r"[a-f0-9]{32}", job) or not re.fullmatch(r"frame_[0-9]{4,6}", reference.stem):
+                    continue
+                target = Path(reference.read_text(encoding="utf-8"))
+                if target.parent != source / job or target.stem != reference.stem:
+                    continue
+                if not (reference.parent / target.name).is_file():
+                    raise ValueError(f"Missing queue-owned delivery: {target.name}")
+                write_publication_file(reference, str(destination / job / target.name))
             network_file = staged / "network-settings.json"
             original_network = NetworkSettings(source / network_file.name, None)
             if original_network.generated(original_network.saved):
@@ -3155,6 +3604,7 @@ def serve_manager(options, blender, cycles_device, on_ready):
             print(f"Team access setup: {exc}", flush=True)
     render_thread = threading.Thread(target=render_loop, args=(blender, cycles_device, pairing, server.blender_version,
                                                               shutdown, server.workstation), daemon=True)
+    server.render_thread = render_thread
     render_thread.start()
     print(f"queuetie is running at http://127.0.0.1:{server.server_port}", flush=True)
     previous_signal = None

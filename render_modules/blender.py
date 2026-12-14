@@ -1,5 +1,6 @@
 """Bundled Blender renderer. Entry points are shared by the manager and workers."""
 from functools import lru_cache
+from pathlib import Path
 import json
 import platform
 import subprocess
@@ -113,6 +114,20 @@ def device_options(device):
     return [], ["--", "--cycles-device", device]
 
 
+OUTPUT_CHECK = """
+import bpy
+trees = list(bpy.data.node_groups)
+for scene in bpy.data.scenes:
+    trees.append(getattr(scene, "compositing_node_group", None) or getattr(scene, "node_tree", None))
+if any(node.bl_idname == "CompositorNodeOutputFile" for tree in trees if tree for node in tree.nodes):
+    raise RuntimeError("Remove compositor File Output nodes from the submitted copy to protect existing passes.")
+"""
+
+
+def output_check_command(executable, project):
+    return inspection_command(executable, project, ["--python-exit-code", "1", "--python-expr", OUTPUT_CHECK])
+
+
 def render_startup_args(blender, scene, device):
     factory = [] if device and device.startswith("PREFERENCES:") else ["--factory-startup"]
     return [blender, "--background", "--disable-autoexec", *factory, str(scene)]
@@ -219,10 +234,13 @@ def destination_args(destination, output_format, frame, record):
 
 
 def task_destination_args(destination, output_format, frames, record):
+    plan = Path(record).with_suffix(".frames.json")
+    plan.write_text(json.dumps(list(frames)), encoding="utf-8")
     expression = (
+
         "import bpy, json; from pathlib import Path; r = bpy.context.scene.render; "
         f"r.filepath = {destination!r}; r.image_settings.file_format = {output_format!r}; r.use_file_extension = True; "
-        f"Path({str(record)!r}).write_text(json.dumps({{f: r.frame_path(frame=f) for f in {frames!r}}}), encoding='utf-8')"
+        f"Path({str(record)!r}).write_text(json.dumps({{f: r.frame_path(frame=f) for f in json.loads(Path({str(plan)!r}).read_text(encoding='utf-8'))}}), encoding='utf-8')"
     )
     return ["--python-exit-code", "1", "--python-expr", expression]
 

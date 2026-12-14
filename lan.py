@@ -41,6 +41,7 @@ UPLOAD_RETRY_SECONDS = 12
 WORKER_PROTOCOL = 2
 VERSION_PATTERN = re.compile(r"[0-9]+(?:\.[0-9]+){1,2}(?:[-+][A-Za-z0-9.-]+)?")
 DISCOVERY_PORT = 8767
+DESKTOP_QUERY = b"queuetie-discover-v2 "
 DISCOVERY_PREFIX = b"queuetie-discover-v1 "
 DISCOVERY_NETWORKS = tuple(ipaddress.IPv4Network(network) for network in
                            ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "127.0.0.0/8"))
@@ -60,15 +61,19 @@ def answer_discovery(listener, endpoint, shutdown):
                 if (private_discovery_peer(peer[0]) and
                         re.fullmatch(DISCOVERY_PREFIX + b"[a-f0-9]{32}", message)):
                     listener.sendto(message + b" " + endpoint.encode("ascii"), peer)
+                elif (private_discovery_peer(peer[0]) and
+                      re.fullmatch(DESKTOP_QUERY + b"[a-f0-9]{32}", message)):
+                    name = re.sub(r"[^a-zA-Z0-9 ._-]", "", socket.gethostname())[:63] or "Queue"
+                    listener.sendto(message + b" " + endpoint.encode("ascii") + b" " + name.encode("ascii"), peer)
             except socket.timeout:
                 continue
             except OSError:
                 break
 
 
-def discover_pairing_hosts(address="255.255.255.255", port=DISCOVERY_PORT):
-    """Return display-only suggestions. The launcher still requires a full pairing link."""
-    query = DISCOVERY_PREFIX + uuid4().hex.encode("ascii")
+def discover_pairing_hosts(address="255.255.255.255", port=DISCOVERY_PORT, *, desktop=False):
+    """Desktop peers use the private reply address, never an advertised redirect."""
+    query = (DESKTOP_QUERY if desktop else DISCOVERY_PREFIX) + uuid4().hex.encode("ascii")
     prefix = query + b" "
     results = set()
     deadline = time.monotonic() + 1
@@ -84,10 +89,17 @@ def discover_pairing_hosts(address="255.255.255.255", port=DISCOVERY_PORT):
             if not reply.startswith(prefix) or not private_discovery_peer(peer[0]):
                 continue
             location = reply[len(prefix):]
+            if desktop:
+                location, _, label = location.partition(b" ")
+                if not re.fullmatch(rb"[A-Za-z0-9 ._-]{1,63}", label):
+                    continue
             if re.fullmatch(rb"https://[A-Za-z0-9.-]{1,253}:[0-9]{1,5}/", location):
                 endpoint = location.decode("ascii")
                 if 1 <= int(endpoint.rsplit(":", 1)[1][:-1]) <= 65535:
-                    results.add(endpoint)
+                    if desktop:
+                        results.add((peer[0], int(endpoint.rsplit(":", 1)[1][:-1]), label.decode("ascii")))
+                    else:
+                        results.add(endpoint)
     return sorted(results)
 
 
@@ -236,6 +248,7 @@ class Assignment:
     ready: dict = field(default_factory=dict)
     destinations: dict = field(default_factory=dict)
     version: str = ""
+    preferred_worker: str | None = None
     deferred: bool = False
     lease_seconds: int = LEASE_SECONDS
     staged_frames: int = 0
@@ -302,6 +315,7 @@ class Broker:
                  "online": seen is not None and now - seen < LEASE_SECONDS,
                  "frame": busy[identity].frame if identity in busy else None,
                  "rendering": identity in busy,
+                 "job_id": busy[identity].scene.parent.name if identity in busy else None,
                  "task_size": len(busy[identity].batch) if identity in busy else 0,
                  "packed_only": identity in self.packed_workers,
                  "deferred_available": self.packed_workers.get(identity, False),
@@ -344,9 +358,10 @@ class Broker:
 
 
     def render_batch(self, scene, folder, frames, mode, active, on_frame, required_version, output_format, target,
-                     assets=None, *, token, destinations):
+                     assets=None, *, token, destinations, preferred_worker=None):
         assignment = Assignment(scene, folder, frames[0], mode, output_format, target=target, assets=assets,
-                                token=token, batch=tuple(frames), destinations=destinations, version=required_version)
+                                token=token, batch=tuple(frames), destinations=destinations, version=required_version,
+                                preferred_worker=preferred_worker)
         received = set()
         with self.lock:
             self.assignments[assignment.token] = (assignment, required_version)
@@ -468,7 +483,8 @@ class WorkerHandler(BaseHTTPRequestHandler):
                 if not busy and not draining:
                     for task, required in broker.assignments.values():
                         assets = task.assets or {}
-                        if (task.worker or (task.target and task.target not in (identity, f"pool:{pool}"))
+                        if (task.worker or (task.preferred_worker and task.preferred_worker != identity)
+                                or (task.target and task.target not in (identity, f"pool:{pool}"))
                                 or task.expires <= now
                                 or not supports_execution(metadata, required, task.output_format,
                                                           bool(task.batch), bool(task.assets),
