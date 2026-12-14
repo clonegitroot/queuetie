@@ -906,3 +906,9 @@ The supplied 0.4 log confirms an explicit compositor rejection. Added administra
 Job cards separate title, progress, state, and actions. Tasks, Output, and Render settings have separate disclosures. Copy folder path stays with the selectable path. Secondary actions retain their confirmations. No migration or manager API change.
 
 Six Node tests passed on macOS, including read-only job cards, primary action placement, path grouping, and task-size drafts. The in-app browser showed all five job states with fictional data. At 320, 900 and 1440 CSS pixels in light and dark appearances, the long title and Windows path fit the card. Keyboard dismissal restored visible focus to Job actions. The fixtures did not exercise live renders or real file delivery.
+
+### Smart full-frame allocations
+
+Smart now allocates all remaining frames in one weighted split. It can replan after a frame is published when a compatible worker joins and the estimated time saved exceeds scene reload cost. A performance replan uses recent frame timings, requires at least three new samples from a lane and needs a gain above both reload cost and 10% of the projected remaining time. Performance replans have a two-minute cooldown. Worker loss keeps short healthy tails running and can trigger earlier redistribution on larger jobs. Packed-only deferred delivery keeps its durable allocation. No schema or worker protocol migration.
+
+On macOS, 16 distinct targeted Python checks passed, covering the 1,000-frame late join, stale upload rejection, weighted performance replan, single-frame tail, worker loss, restart, live size changes, deferred uploads and real Blender delivery to a mapped path. Six dashboard tests passed. Physical farm performance and scene reload estimates remain unverified. Local changes only.

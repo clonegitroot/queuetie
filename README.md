@@ -2,45 +2,55 @@
 
 # queuetie
 
-**Send a shot to render. Keep your workstation free for the next one.**
+**Queue your renders. Put your spare computers to work.**
 
-queuetie is a local-first render manager for creatives. Queue renders from Blender or After Effects and put the Macs, Windows PCs, and Linux machines you already have to work. Available platforms and render options depend on the integration.
+queuetie is a local-first render manager for artists and small studios. Send a job from Blender, review test frames in the dashboard, and keep track of the render through delivery. Start on one computer and bring in more Macs, Windows PCs, or Linux machines as you need them.
 
-[Download](#download) · [Render your first shot](#get-started) · [Add computers](#working-together) · [Guides and integration](#documentation)
+[Features](#features) · [Download](#download) · [Render your first shot](#get-started) · [Add computers](#working-together)
 
-![queuetie board showing 14 fictional jobs across queued, rendering, review, done, and needs attention](docs/screenshots/queue-board.jpg)
+## Features
 
-*queuetie 0.2.14 board view with 14 fictional production jobs.*
+| What you want to do | How queuetie helps |
+| --- | --- |
+| **Send a render from Blender** | Queue a frame range from your open project. Review test frames before sending the full animation. |
+| **See what needs attention** | Check what’s rendering, why a job is waiting, and which machine has which frames. Find previews, output paths, and logs in the job card. |
+| **Put a spare computer to work** | Discover a host on your local network and pair from the dashboard. Lend rendering power while keeping your own queue and submissions local. |
+| **Share a long render across machines** | Smart task sizing uses recent render times. Compatible workers can join a job in progress, and free machines can start other eligible jobs. |
+| **Pick up after an interruption** | Retry the remaining frames from the queue and open or copy the output location from Job details. |
+
+![A fictional render queue showing jobs grouped by status](docs/screenshots/queue-board.jpg)
+
+*Queue board with fictional jobs. Open a job for task progress, render settings, and output.*
 
 ## Download
 
-**Before upgrading** back up the stopped queue and external outputs. Use new versioned filenames on storage supporting hard links. Existing deliveries are protected. Blender compositor File Output nodes currently block submission to the render pipeline. [Migration notes](docs/decisions/007-delivery-protection.md)
+The Queue dashboard groups job status, progress and primary actions. Open Job details for Tasks, Output and Render settings.
 
-The **0.4.2 release** includes a manager and worker launcher. See [Render integrations](#render-integrations) for setup and platform requirements.
+**Before upgrading** back up the stopped queue and external outputs. Use new versioned filenames on compatible storage. Existing deliveries are protected. For jobs that need Blender File Output nodes, review the pass paths before choosing the explicit retry option. [Migration notes](https://github.com/clonegitroot/queuetie/blob/v0.4.3/docs/decisions/007-delivery-protection.md)
+
+The **0.4.3 release** includes a manager and worker launcher. See [Render integrations](#render-integrations) for setup and platform requirements.
 
 | Platform | Download | Open queuetie |
 | --- | --- | --- |
-| macOS | [Disk image](https://github.com/clonegitroot/queuetie/releases/download/v0.4.2/queuetie-macos.dmg) | Drag queuetie to Applications |
-| Windows | [Setup](https://github.com/clonegitroot/queuetie/releases/download/v0.4.2/queuetie-windows-setup.exe) | Choose queuetie from Start |
-| Linux | [Debian/Ubuntu package](https://github.com/clonegitroot/queuetie/releases/download/v0.4.2/queuetie-linux.deb) · [Portable archive](https://github.com/clonegitroot/queuetie/releases/download/v0.4.2/queuetie-linux.tar.gz) | Open queuetie from the app menu or run `Start-Manager.sh` |
+| macOS | [Disk image](https://github.com/clonegitroot/queuetie/releases/download/v0.4.3/queuetie-macos.dmg) | Drag queuetie to Applications |
+| Windows | [Setup](https://github.com/clonegitroot/queuetie/releases/download/v0.4.3/queuetie-windows-setup.exe) | Choose queuetie from Start |
+| Linux | [Debian/Ubuntu package](https://github.com/clonegitroot/queuetie/releases/download/v0.4.3/queuetie-linux.deb) · [Portable archive](https://github.com/clonegitroot/queuetie/releases/download/v0.4.3/queuetie-linux.tar.gz) | Open queuetie from the app menu or run `Start-Manager.sh` |
 
-[Release notes and all downloads](https://github.com/clonegitroot/queuetie/releases/tag/v0.4.2) · [Standalone Blender extension](https://github.com/clonegitroot/queuetie/releases/download/v0.4.2/queuetie-0.4.2.zip)
+[Release notes and all downloads](https://github.com/clonegitroot/queuetie/releases/tag/v0.4.3) · [Standalone Blender extension](https://github.com/clonegitroot/queuetie/releases/download/v0.4.3/queuetie-0.4.3.zip)
 
 ### QNAP studio preview
 
-Use Container Station on an x86-64 QNAP such as the TS-1685. Studio runs the queue over authenticated HTTPS. Connected workstations can render directly into mapped project shares while the NAS manages delivery. Use the [0.3.4 base image and matching Compose file](https://github.com/clonegitroot/queuetie/releases/tag/v0.3.4), then install the 0.4.0 runtime from the dashboard and follow the [QNAP guide](deploy/qnap/README.md).
+Use Container Station to host the queue on an x86-64 QNAP such as the TS-1685. The preview includes a private HTTPS dashboard, persistent queue storage, and a separate folder for delivered renders. Download the [QNAP image](https://github.com/clonegitroot/queuetie/releases/download/v0.3.4/queuetie-studio-qnap-amd64-legacy.tar.gz) and [Compose file](https://github.com/clonegitroot/queuetie/releases/download/v0.3.4/compose.yaml), then follow the [QNAP guide](https://github.com/clonegitroot/queuetie/blob/release/0.4.3/deploy/qnap/README.md).
 
-The 0.3 desktop launcher and compatible studio managers can install runtime updates from **Settings → App updates → Check for updates**. Install the 0.3 desktop launcher once to enable this feature on an older installation. The platform installers also update native launchers and worker packages.
+The studio manager and supported desktop launchers can install runtime updates from **Settings → Updates → Check for updates**. Use the platform installer to update native launcher controls.
 
 **Queue backup and restore** copies a stopped queue to a new folder. Use the launcher on macOS and Windows or **queuetie Queue Backup** on Linux.
 
-**Smart task sizing** gives a sole render machine all remaining frames and weights multi-worker splits using recent frame times. Windows Auto mode uses the enabled Cycles devices from Blender Preferences when available.
-
-The macOS build is locally signed and unnotarized. Windows setup is unsigned. If you’re upgrading, stop the manager and back up your queue first. [Install and upgrade guide](https://github.com/clonegitroot/queuetie/blob/release/0.4.2/docs/USER_GUIDE.md)
+The macOS build is locally signed and unnotarized. Windows setup is unsigned. If you’re upgrading, stop the manager and back up your queue first. [Install and upgrade guide](https://github.com/clonegitroot/queuetie/blob/release/0.4.3/docs/USER_GUIDE.md)
 
 ## Get started
 
-Choose the integration for your creative app. For After Effects, follow the [pilot setup](https://github.com/clonegitroot/queuetie/blob/release/0.4.2/docs/AFTER_EFFECTS.md). For Blender 4.5 or later:
+Choose the integration for your creative app. For After Effects, follow the [pilot setup](https://github.com/clonegitroot/queuetie/blob/release/0.4.3/docs/AFTER_EFFECTS.md). For Blender 4.5 or later:
 
 1. **Start queuetie.** Open the dashboard and leave the manager running.
 2. **Install the Blender extension.** In Blender, go to **Preferences → Get Extensions → Install from Disk** and choose **Install in Blender.zip** from your suite. Enable **Allow Online Access**.
@@ -51,7 +61,7 @@ Choose the integration for your creative app. For After Effects, follow the [pil
 
 Use **List** for frame previews and job controls, or **Board** to see which shots are waiting, rendering, ready to review, done, or need attention.
 
-- **Handle a deadline change.** Edit priority or frames per task under **Render settings**. Active tasks finish before the new task size applies.
+- **Handle a deadline change.** Change priority directly on a job. Open **Render settings** to adjust frames per task. Active tasks finish before the new task size applies.
 - **Keep the frames you have.** Pause, resume, or retry a job while keeping verified frames. Blender full renders can deliver PNG or single-layer OpenEXR to the output path you chose in the scene.
 - **Render with missing links.** In Shared paths mode, enable **Ignore missing linked assets** when queuing a Blender render. Review test frames for missing textures or objects.
 - **Find a missing input.** In Blender, use **Check linked assets** to check local files and shared folders mapped on the manager. **Find in Scene** selects objects using the reported asset.
@@ -68,26 +78,26 @@ The **manager** hosts the queue. A **worker** is another computer that renders f
 2. On the second computer choose **Workers → Lend this computer** and select the host. Compare the characters in **Nearby workers** on the host. Approve only a match and enter the eight-digit passcode on the lending computer. Windows creates its own certificate automatically. **Pair worker** still works by link.
 3. For projects with external textures or libraries, map the same shared folder across operating systems under **Settings → Rendering & files → Shared asset folders**.
 
-Invite collaborators through **Settings → Team access** when they need to see or use the dashboard. [Pairing and shared folders](https://github.com/clonegitroot/queuetie/blob/release/0.4.2/docs/USER_GUIDE.md)
+Invite collaborators through **Settings → Team access** when they need to see or use the dashboard. [Pairing and shared folders](https://github.com/clonegitroot/queuetie/blob/release/0.4.3/docs/USER_GUIDE.md)
 
 ## Queue storage
 
-Open **Settings → Rendering & files → Queue storage** to choose how long queuetie keeps temporary files and finished jobs. Finished-job cleanup is off until you enable it. It removes the accepted job, its uploaded scene, and frames stored only in the queue. Files delivered to a separate output folder stay there.
+Open **Settings → Rendering & files → Advanced rendering → Queue storage** to choose how long queuetie keeps temporary files and finished jobs. Finished-job cleanup is off until you enable it. It removes the accepted job, its uploaded scene, and frames stored only in the queue. Files delivered to a separate output folder stay there.
 
-To use another drive, stop the manager and choose **Choose Queue Folder** on macOS or Windows. Select a complete stopped-queue copy to carry your jobs across. Linux and server setups can set `QUEUETIE_DATA`. [Storage and migration guide](https://github.com/clonegitroot/queuetie/blob/release/0.4.2/docs/USER_GUIDE.md#keep-your-queue-folder-manageable)
+To use another drive, stop the manager and choose **Choose Queue Folder** on macOS or Windows. Select a complete stopped-queue copy to carry your jobs across. Linux and server setups can set `QUEUETIE_DATA`. [Storage and migration guide](https://github.com/clonegitroot/queuetie/blob/release/0.4.3/docs/USER_GUIDE.md#keep-your-queue-folder-manageable)
 
 ## Render integrations
 
 - **Blender** supports test frames and full PNG or OpenEXR sequences. Install the extension from the suite or the standalone download.
-- **After Effects** has a PNG-sequence pilot for self-contained compositions with independently renderable frames. Run the supplied submission script from **File → Scripts → Run Script File** once the dedicated pilot queue is running. [After Effects setup and supported versions](https://github.com/clonegitroot/queuetie/blob/release/0.4.2/docs/AFTER_EFFECTS.md)
+- **After Effects** has a PNG-sequence pilot for self-contained compositions with independently renderable frames. Run the supplied submission script from **File → Scripts → Run Script File** once the dedicated pilot queue is running. [After Effects setup and supported versions](https://github.com/clonegitroot/queuetie/blob/release/0.4.3/docs/AFTER_EFFECTS.md)
 
-Building support for another application? Start with [the renderer adapter guide](https://github.com/clonegitroot/queuetie/blob/release/0.4.2/render_modules/README.md), the Color Bars example, and the reusable prompt for AI coding assistants.
+Building support for another application? Start with [the renderer adapter guide](https://github.com/clonegitroot/queuetie/blob/release/0.4.3/render_modules/README.md), the Color Bars example, and the reusable prompt for AI coding assistants.
 
 ## Documentation
 
-- [Using queuetie](https://github.com/clonegitroot/queuetie/blob/release/0.4.2/docs/USER_GUIDE.md) · [Troubleshooting](https://github.com/clonegitroot/queuetie/blob/release/0.4.2/docs/TROUBLESHOOTING.md) · [Report an issue](https://github.com/clonegitroot/queuetie/issues)
-- [Studio deployment](https://github.com/clonegitroot/queuetie/blob/release/0.4.2/deploy/studio/README.md) · [Architecture](https://github.com/clonegitroot/queuetie/blob/release/0.4.2/docs/ARCHITECTURE.md) · [Testing](https://github.com/clonegitroot/queuetie/blob/release/0.4.2/docs/TESTING.md)
-- [Current development source](https://github.com/clonegitroot/queuetie/tree/release/0.4.2) · [Roadmap](https://github.com/clonegitroot/queuetie/blob/release/0.4.2/docs/ROADMAP.md) · [Progress](https://github.com/clonegitroot/queuetie/blob/release/0.4.2/docs/PROGRESS.md)
+- [Using queuetie](https://github.com/clonegitroot/queuetie/blob/release/0.4.3/docs/USER_GUIDE.md) · [Troubleshooting](https://github.com/clonegitroot/queuetie/blob/release/0.4.3/docs/TROUBLESHOOTING.md) · [Report an issue](https://github.com/clonegitroot/queuetie/issues)
+- [Studio deployment](https://github.com/clonegitroot/queuetie/blob/release/0.4.3/deploy/studio/README.md) · [Architecture](https://github.com/clonegitroot/queuetie/blob/release/0.4.3/docs/ARCHITECTURE.md) · [Testing](https://github.com/clonegitroot/queuetie/blob/release/0.4.3/docs/TESTING.md)
+- [Current development source](https://github.com/clonegitroot/queuetie/tree/release/0.4.3) · [Roadmap](https://github.com/clonegitroot/queuetie/blob/release/0.4.3/docs/ROADMAP.md) · [Progress](https://github.com/clonegitroot/queuetie/blob/release/0.4.3/docs/PROGRESS.md)
 
 ## License
 

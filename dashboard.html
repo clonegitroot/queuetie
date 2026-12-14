@@ -1990,6 +1990,8 @@ function jobCard(job) {
     const sizeLabel = size => size === -1 ? 'Smart' : size === 0 ? 'Unlimited' : 'Fixed ' + size;
     overview.append(element('small', sizeLabel(job.active_batch_size) + ' active · ' +
       sizeLabel(job.batch_size) + ' requested for remaining frames'));
+  } else if (job.rebalancing && job.active_batch_size === -1) {
+    overview.append(element('small', 'Rebalancing after current frames'));
   }
   if (collapsed) return card;
   if (job.error) card.append(element('p', job.error, 'error'));
@@ -2244,7 +2246,7 @@ function jobCard(job) {
     if (job.state === 'Rendering') {
       batch.append(element('p', 'Size changes apply after current frames finish and may reload the scene.'));
       if (job.active_batch_size === -1) batch.append(element('small',
-        'On long jobs, eligible machines can pick up waiting frames as they finish each task. Assigned frames stay with their machine.'));
+        'Smart allocates all remaining frames and can rebalance after current frames finish.'));
     }
     if (job.state !== 'Rendering') batch.append(element('small', suggestion == null ? 'Learning from completed frames.' : 'Suggested frames per task: ' + suggestion));
     if (suggestion != null) {

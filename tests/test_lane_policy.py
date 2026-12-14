@@ -2,6 +2,8 @@
 from pathlib import Path
 import time
 import unittest
+from urllib.error import HTTPError
+from urllib.request import Request, urlopen
 import test_farm
 from render_modules.colorbars import render_image
 
@@ -72,41 +74,73 @@ class LanePolicy(unittest.TestCase):
         for worker in "abc":
             self.assertIsNone(self.claim(worker))
 
-    def test_smart_finisher_pulls_unleased_work(self):
+    def test_smart_allocates_all_frames_and_replans_for_three_joiners(self):
         f = self.farm
-        for worker in ("fast", "slow"):
-            self.claim(worker)
-        job = f.submit_bars(80)
+        self.claim("first")
+        job = f.submit_bars(1000)
+        initial = f.until(lambda: self.claim("first"))
+        self.assertEqual(initial["frames"], list(range(1, 1001)))
+        for worker in ("second", "third", "fourth"):
+            self.assertIsNone(self.claim(worker))
+        frame = initial["frames"][0]
+        expected = render_image(16, 16, frame)
+        f.worker_request(f"/frame/{initial['token']}/{frame}", expected, identity="first", batch=True)
+        tasks = [f.until(lambda: self.claim(worker)) for worker in ("first", "second", "third", "fourth")]
+        self.assertEqual(sorted(frame for task in tasks for frame in task["frames"]), list(range(2, 1001)))
+        self.assertEqual(f.request("/job-progress", id=job)["waiting"], [])
+        folder = Path(f.environment["QUEUETIE_DATA"]) / job
+        self.assertEqual((folder / "frame_0001.png").read_bytes(), expected)
+        with self.assertRaises(HTTPError) as stale:
+            f.worker_request(f"/frame/{initial['token']}/2", render_image(16, 16, 2),
+                             identity="first", batch=True)
+        self.assertEqual(stale.exception.code, 410)
+        f.request("/queue-action", "queue", id=job, action="pause")
+
+    def test_smart_leaves_single_frame_with_its_current_worker(self):
+        f = self.farm
+        self.claim("original")
+        first = f.submit_bars(1)
+        task = f.until(lambda: self.claim("original"))
+        second = f.submit_bars(1)
+        helper = f.until(lambda: self.claim("newcomer"))
+        self.assertEqual(helper["scene"], second)
+        self.assertEqual(f.job(first)["state"], "Rendering")
+        self.assertFalse(f.job(first)["rebalancing"])
+        for worker, assignment in (("original", task), ("newcomer", helper)):
+            frame = assignment["frames"][0]
+            f.worker_request(f"/frame/{assignment['token']}/{frame}",
+                             render_image(16, 16, frame), identity=worker, batch=True)
+        for job in (first, second):
+            f.until(lambda: f.job(job)["state"] == "Complete")
+
+    def test_smart_rebalances_full_ranges_after_measuring_different_speeds(self):
+        f = self.farm
+        self.claim("fast")
+        self.claim("slow")
+        job = f.submit_bars(100)
         fast = f.until(lambda: self.claim("fast"))
         slow = f.until(lambda: self.claim("slow"))
-        seen = set()
+        self.assertEqual(len(fast["frames"]) + len(slow["frames"]), 100)
+        self.assertEqual(f.request("/job-progress", id=job)["waiting"], [])
 
-        def deliver(worker, task):
-            for frame in task["frames"]:
-                self.assertNotIn(frame, seen)
-                f.worker_request(f"/frame/{task['token']}/{frame}", render_image(16, 16, frame),
-                                 identity=worker, batch=True)
-                seen.add(frame)
+        def send(task, frame, worker, seconds):
+            headers = {"Authorization": f"Bearer {f.key}", "X-Queuetie-Worker": worker,
+                       "X-Queuetie-Seconds": str(seconds)}
+            address = f"{f.worker_url}/frame/{task['token']}/{frame}"
+            with urlopen(Request(address, render_image(16, 16, frame), headers), timeout=5) as response:
+                self.assertEqual(response.status, 204)
 
-        deliver("fast", fast)
-        extra = f.until(lambda: self.claim("fast"))
-        self.assertTrue(set(extra["frames"]).isdisjoint(slow["frames"]))
-        f.worker_request("/heartbeat/" + slow["token"], identity="slow", batch=True)
-        deliver("slow", slow)
-        deliver("fast", extra)
-        deadline = time.monotonic() + 25
-        while len(seen) < 80:
-            self.assertLess(time.monotonic(), deadline)
-            for worker in ("fast", "slow"):
-                task = self.claim(worker)
-                if task:
-                    deliver(worker, task)
-            time.sleep(.05)
-        f.until(lambda: f.job(job)["state"] == "Complete")
-        self.assertEqual(seen, set(range(1, 81)))
-        folder = Path(f.environment["QUEUETIE_DATA"]) / job
-        for frame in seen:
-            self.assertEqual((folder / f"frame_{frame:04d}.png").read_bytes(), render_image(16, 16, frame))
+        for index in range(3):
+            send(slow, slow["frames"][index], "slow", 60)
+            send(fast, fast["frames"][index], "fast", 10)
+            f.until(lambda: len(f.job(job)["frames"]) >= (index + 1) * 2)
+        f.until(lambda: f.job(job)["rebalancing"])
+        send(slow, slow["frames"][3], "slow", 60)
+        new_fast = f.until(lambda: self.claim("fast"))
+        new_slow = f.until(lambda: self.claim("slow"))
+        self.assertEqual(len(new_fast["frames"]) + len(new_slow["frames"]), 93)
+        self.assertGreater(len(new_fast["frames"]), len(new_slow["frames"]) * 3)
+        f.request("/queue-action", "queue", id=job, action="pause")
 
     def test_resumed_local_joins_remote_smart_job(self):
         f = self.farm
@@ -137,25 +171,31 @@ class LanePolicy(unittest.TestCase):
             for frame in task["frames"]:
                 f.worker_request(f"/frame/{task['token']}/{frame}", render_image(16, 16, frame),
                                  identity=worker, batch=True)
-        extra = f.until(lambda: self.claim("b"))
+        f.until(lambda: f.job(job)["state"] == "Complete")
         self.assertIsNone(self.claim("a"))
-        self.assertEqual(extra["scene"], job)
-        self.assertEqual(min(extra["frames"]), 17)
-        f.request("/queue-action", "queue", id=job, action="pause")
 
 
 class SmartSizing(unittest.TestCase):
-    def test_large_startup_cost_limits_reloads(self):
-        from queuetie import SmartRemainder
-        remainder = SmartRemainder(list(range(936)), 2)
-        first = remainder.take(32, 72, 32)
-        second = remainder.take(32, 72, 32)
-        self.assertEqual(len(first), 468)
-        self.assertEqual(first + second, list(range(936)))
-        self.assertTrue(remainder.empty())
+    def test_performance_replan_requires_samples_and_a_meaningful_gain(self):
+        from queuetie import SmartAllocation
+        allocation = SmartAllocation([("fast", range(100)), ("slow", range(100))], started=0)
+        workers = {"fast", "slow"}
+        for now in range(1, 3):
+            allocation.frame_finished("fast", 1, now)
+            allocation.frame_finished("slow", 10, now * 10)
+        self.assertFalse(allocation.should_rebalance(20, -1000, workers))
+        allocation.frame_finished("fast", 1, 3)
+        allocation.frame_finished("slow", 10, 30)
+        self.assertTrue(allocation.should_rebalance(30, -1000, workers))
+        self.assertFalse(allocation.should_rebalance(30, 20, workers))
+        for now in range(4, 9):
+            allocation.frame_finished("slow", 1, 30 + now)
+        self.assertFalse(allocation.should_rebalance(40, -1000, workers))
 
-    def test_fast_lane_grows_and_slow_lane_shrinks(self):
-        from queuetie import SmartRemainder
-        remainder = SmartRemainder(list(range(936)), 2)
-        self.assertEqual(len(remainder.take(32, 32, 32)), 64)
-        self.assertEqual(len(remainder.take(32, 480, 480)), 8)
+    def test_reload_cost_and_single_frame_disallow_extra_worker(self):
+        from queuetie import SmartAllocation
+        allocation = SmartAllocation([("solo", range(6))], started=0)
+        allocation.frame_finished("solo", 1, 91)
+        self.assertFalse(allocation.should_add_workers(1))
+        tail = SmartAllocation([("solo", [1])], started=0)
+        self.assertFalse(tail.should_add_workers(1))

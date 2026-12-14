@@ -566,6 +566,8 @@ def process_local_task(job, frames, blender, device, stopped, shutdown):
                                       progress.seconds, blender, active, shutdown):
                 return
             next_index += 1
+            if allocation := job.get("_smart_allocation"):
+                allocation.frame_finished(None, progress.seconds, monotonic())
             yield_batch = next_index < len(batch) and not plan_current(job)
 
     with (folder / "render.log").open("ab", buffering=0) as log:
@@ -604,6 +606,8 @@ def process_remote_task(job, frames, blender, device, stopped, shutdown, broker,
     def accept(frame, assignment, seconds):
         nonlocal yield_batch, accepted
         accepted = publish_receipt(job_id, frame, attempt, assignment.receipt(frame, seconds), blender, active, shutdown)
+        if accepted and (allocation := job.get("_smart_allocation")):
+            allocation.frame_finished(worker_id, seconds, monotonic())
         yield_batch = accepted and not plan_current(job)
 
     assignment = broker.render_batch(scene, work, batch, job["mode"], active, accept, job["blender_version"],
@@ -617,7 +621,7 @@ def process_remote_task(job, frames, blender, device, stopped, shutdown, broker,
     if assignment.reported_error:
         raise ValueError(f"{assignment.worker_name} reported a batch renderer error "
                          f"(device {assignment.worker_device}). See that worker’s render log.")
-    if not target and job["_allow_local"]:
+    if not target and job["_allow_local"] and not job.get("_smart_allocation"):
         with LOCAL_RENDER:
             process_local_task(job, frames, blender, device, stopped, shutdown)
     else:
@@ -640,7 +644,7 @@ def smart_batches(job, missing, executors):
         history = [row["seconds"] for row in profiles if row["worker"] == name and row["device"] == device]
         current = [row["seconds"] for row in profiles
                    if row["worker"] == name and row["device"] == device and row["job_id"] == job["id"]]
-        samples = sorted((current or history)[:40])
+        samples = sorted(current[:5] or history[:40])
         speeds.append(1 / max(.01, samples[len(samples) // 2]) if samples else None)
     known = sorted(speed for speed in speeds if speed is not None)
     neutral = known[len(known) // 2] if known else 1
@@ -657,35 +661,76 @@ def smart_batches(job, missing, executors):
         offset = end
 
 
-class SmartRemainder:
-    """Only ungranted frames are shared. Never split a live worker lease."""
+class SmartAllocation:
+    """Track remaining frames and recent speeds for an active allocation."""
 
-    def __init__(self, frames, lanes):
-        self.frames = frames
-        self.lanes = lanes
-        self.offset = 0
+    def __init__(self, batches, started):
+        self.remaining = {identity: len(frames) for identity, frames in batches}
+        self.samples = {identity: [] for identity in self.remaining}
+        self.started = started
+        self.reload_seconds = {}
+        self.lost = set()
         self.lock = threading.Lock()
 
-    def empty(self):
+    def frame_finished(self, identity, seconds, now):
         with self.lock:
-            return self.offset >= len(self.frames)
+            self.remaining[identity] -= 1
+            if not seconds > 0:
+                return
+            samples = self.samples[identity]
+            if not samples:
+                self.reload_seconds[identity] = max(0, now - self.started - seconds)
+            samples.append(max(.01, seconds))
+            del samples[:-5]
 
-    def take(self, previous, elapsed, render_seconds=None):
-        # Aim for two minutes including launch and delivery. Limit growth on
-        # short samples and taper near the tail without spawning tiny batches.
-        target = round(120 * previous / max(.01, elapsed))
+    def remaining_count(self):
         with self.lock:
-            remaining = len(self.frames) - self.offset
-            size = max(4, min(target, previous * 2, remaining // self.lanes))
-            # When non-render time dominates, prefer one more substantial
-            # batch per lane. This is a cost proxy, not a pure load timer.
-            if render_seconds and elapsed - render_seconds >= max(10, render_seconds):
-                size = min(remaining, (len(self.frames) + self.lanes - 1) // self.lanes)
-            if remaining - size < 4:
-                size = remaining
-            start = self.offset
-            self.offset += size
-            return self.frames[start:self.offset]
+            return sum(self.remaining.values())
+
+    def worker_lost(self, identity):
+        with self.lock:
+            self.lost.add(identity)
+
+    def needs_loss_replan(self, available):
+        with self.lock:
+            lost = sum(self.remaining[identity] for identity in self.lost)
+            healthy = sum(self.remaining[identity] for identity in available
+                          if identity in self.remaining and identity not in self.lost)
+            # Finish a short healthy tail in place. Otherwise return the lost
+            # range to the queue at the surviving lanes' next safe boundary.
+            return lost > 0 and healthy > max(2, lost // 4)
+
+    def should_add_workers(self, count):
+        with self.lock:
+            remaining = sum(self.remaining.values())
+            if remaining <= 1:
+                return False
+            active = sum(frames > 0 for frames in self.remaining.values())
+            measured = sorted(sample for samples in self.samples.values() for sample in samples)
+            if not measured:
+                return True
+            seconds = measured[len(measured) // 2]
+            gain = remaining * seconds * (1 / max(1, active) - 1 / max(1, active + count))
+            return gain > max(self.reload_seconds.values(), default=0)
+
+    def should_rebalance(self, now, last_rebalance, available):
+        with self.lock:
+            lanes = [identity for identity in self.remaining if identity in available and identity not in self.lost]
+            if (now - last_rebalance < 120 or len(lanes) < 2
+                    or not any(len(self.samples[identity]) >= 3 for identity in lanes)):
+                return False
+            remaining = sum(self.remaining[identity] for identity in lanes)
+            if remaining < len(lanes):
+                return False
+            known = {identity: sorted(self.samples[identity])[len(self.samples[identity]) // 2]
+                     for identity in lanes if self.samples[identity]}
+            neutral = sorted(known.values())[len(known) // 2]
+            seconds = [known.get(identity, neutral) for identity in lanes]
+            current = max(self.remaining[identity] * cost for identity, cost in zip(lanes, seconds))
+            balanced = max(min(seconds), remaining / sum(1 / cost for cost in seconds))
+            reload = max(self.reload_seconds.values(), default=0)
+            gain = current - balanced
+            return gain > max(reload, current * .1)
 
 
 def process_tasks(job, blender, device, stopped, shutdown, broker, workers, local, missing):
@@ -711,47 +756,25 @@ def process_tasks(job, blender, device, stopped, shutdown, broker, workers, loca
             return
         executors = [(None, "Manager", device or "SCENE")] if local else []
         executors.extend((worker["id"], worker["name"], worker["device"]) for worker in workers[:16])
-        count = len(executors)
-        # Keep small jobs, warm solo renders and offline staging in one wave.
-        adaptive = (count > 1 and len(missing) >= 32 * count
-                    and not any(worker.get("packed_only") for worker in workers[:16]))
-        initial = min(len(missing) // 4, 32 * count) if adaptive else len(missing)
-        batches = list(smart_batches(job, missing[:initial], executors))
-        remainder = SmartRemainder(missing[initial:], len(batches))
+        batches = list(smart_batches(job, missing, executors))
+        if not batches:
+            return
+        allocation = SmartAllocation(batches, monotonic())
+        job["_smart_allocation"] = allocation
 
-        def smart_lane(identity, frames):
-            while frames and not stopped.is_set() and not shutdown.is_set() and plan_current(job):
-                started = monotonic()
-                if identity is None:
-                    local_task(frames)
-                    if job["_local_disabled"].is_set():
-                        return
-                else:
-                    remote_task(frames, identity)
-                if remainder.empty() or not plan_current(job):
-                    return
-                if identity is not None:
-                    eligible = compatible_workers(broker, job["blender_version"],
-                                                  "PNG" if job["mode"] == "test" else job["output_format"],
-                                                  job["worker_target"], True, asset_settings(ROOT / job["id"]))
-                    if not any(w["id"] == identity for w in eligible):
-                        return
-                elapsed = monotonic() - started
-                render_seconds = None
-                if elapsed >= 10:
-                    with database() as db:
-                        render_seconds = db.execute("""
-                            SELECT SUM(seconds) FROM frame_measurements
-                            WHERE job_id = ? AND frame IN (SELECT value FROM json_each(?))
-                        """, (job["id"], json.dumps(frames))).fetchone()[0]
-                frames = remainder.take(len(frames), elapsed, render_seconds)
+        def render_allocation(identity, frames):
+            if identity is None:
+                local_task(frames)
+                return
+            try:
+                remote_task(frames, identity)
+            except WorkerDisconnected:
+                allocation.worker_lost(identity)
+                raise
 
         with ThreadPoolExecutor(max_workers=len(batches)) as pool:
-            futures = [pool.submit(smart_lane, identity, frames) for identity, frames in batches]
-            finish_task_lanes(job, futures, stopped, local, remainder)
-        if not remainder.empty():
-            # All participants may have drained while their first tasks ran.
-            job["_resize_pending"].set()
+            futures = [pool.submit(render_allocation, identity, frames) for identity, frames in batches]
+            finish_task_lanes(job, futures, stopped, local)
         return
 
     # Keep fixed task boundaries for retries unless they would strand a machine.
@@ -1176,6 +1199,8 @@ def render_loop(blender, cycles_device, pairing, version, shutdown, workstation)
     local_device = None
     local_device_resolved = False
     running = {}
+    smart_rebalances = {}
+    smart_rebalance_lock = threading.Lock()
 
     def execute(job):
         pairing.active_sizes[job["id"]] = job["batch_size"]
@@ -1183,6 +1208,7 @@ def render_loop(blender, cycles_device, pairing, version, shutdown, workstation)
             render(job)
         finally:
             pairing.active_sizes.pop(job["id"], None)
+            pairing.replanning.pop(job["id"], None)
             pairing.active_jobs.discard(job["id"])
 
     def render(job):
@@ -1195,6 +1221,7 @@ def render_loop(blender, cycles_device, pairing, version, shutdown, workstation)
             broker = pairing.broker if pairing.listener else None
             stopped = threading.Event()
             job["_resize_pending"] = threading.Event()
+            pairing.replanning[job["id"]] = job["_resize_pending"]
             job["_local_disabled"] = threading.Event()
             job["_local_available"] = workstation.available
             resume_received_frames(job, blender, stopped, shutdown)
@@ -1226,17 +1253,41 @@ def render_loop(blender, cycles_device, pairing, version, shutdown, workstation)
             initial_capacity = min(16, len(workers))
 
             def capacity_grew():
-                if (job["_local_paused_at_start"] and workstation.available()
-                        and not LOCAL_RENDER.locked() and not any(w.get("packed_only") for w in workers)):
+                allocation = job.get("_smart_allocation")
+                if allocation and (allocation.remaining_count() <= 1
+                                   or any(w.get("packed_only") for w in workers)):
+                    return False
+                local_joined = (job["_local_paused_at_start"] and workstation.available()
+                                and not LOCAL_RENDER.locked() and not any(w.get("packed_only") for w in workers))
+                if local_joined and (allocation is None or allocation.should_add_workers(1)):
                     return True
-                if target == "local" or not pairing.listener or initial_capacity == 16:
+                if target == "local" or not pairing.listener:
                     return False
                 eligible = compatible_workers(pairing.broker, job["blender_version"], output_format,
                                               target, batched, assets)
                 with pairing.broker.lock:
                     busy_elsewhere = {task.worker for task, _ in pairing.broker.assignments.values()
                                       if task.scene.parent.name != job["id"] and not task.done}
-                return sum(w["id"] not in busy_elsewhere for w in eligible) > initial_capacity
+                available = {w["id"] for w in eligible if w["id"] not in busy_elsewhere}
+                if allocation is None:
+                    return initial_capacity < 16 and len(available) > initial_capacity
+                current = allocation.remaining.keys() - {None}
+                newcomers = len(available - current)
+                if initial_capacity < 16 and newcomers and allocation.should_add_workers(newcomers):
+                    return True
+                if local and workstation.available():
+                    available.add(None)
+                if allocation.needs_loss_replan(available):
+                    return True
+                now = monotonic()
+                # Serialize the cooldown so two concurrent frame commits cannot
+                # independently request a performance replan.
+                with smart_rebalance_lock:
+                    if allocation.should_rebalance(now, smart_rebalances.get(job["id"], -float("inf")), available):
+                        smart_rebalances[job["id"]] = now
+                        job["_resize_pending"].set()
+                        return True
+                return False
 
             job["_capacity_grew"] = capacity_grew
             outcome, error = "complete", ""
@@ -1255,6 +1306,8 @@ def render_loop(blender, cycles_device, pairing, version, shutdown, workstation)
                     futures.extend(pool.submit(process_frames, job, frames.get_nowait, blender, local_device,
                                                stopped, shutdown, broker) for _ in range(helpers))
                     finish_task_lanes(job, futures, stopped, local, frames)
+        except WorkerDisconnected as exc:
+            outcome, error = ("wait", "") if job["_resize_pending"].is_set() else ("retry", str(exc))
         except RetryableRenderError as exc:
             outcome, error = "retry", str(exc)
         except (OSError, ValueError, subprocess.SubprocessError, sqlite3.Error) as exc:
@@ -1289,6 +1342,9 @@ def render_loop(blender, cycles_device, pairing, version, shutdown, workstation)
                     queue_state.retry(db, job["id"], error, time())
                 else:
                     queue_state.transition(db, outcome, job["id"], value=error)
+                    if outcome in ("complete", "fail"):
+                        with smart_rebalance_lock:
+                            smart_rebalances.pop(job["id"], None)
             queue_storage.interrupt_attempts(db, job["id"])
 
     next_cleanup = 0
@@ -1312,6 +1368,11 @@ def render_loop(blender, cycles_device, pairing, version, shutdown, workstation)
             shutdown.wait(.1)
             continue
         local_free, reserved = capacity
+        if any(job.get("_smart_allocation") and not job["_resize_pending"].is_set()
+               and not plan_current(job) and job["_resize_pending"].is_set()
+               for job in running.values()):
+            shutdown.wait(.1)
+            continue
         snapshot = broker.snapshot() if broker else []
         available_workers = [w for w in snapshot if w["id"] not in reserved]
         reasons = {}
@@ -1741,6 +1802,7 @@ class Pairing:
         self.broker = Broker(self.update_lease)
         self.active_jobs = set()
         self.active_sizes = {}
+        self.replanning = {}
         self.wait_reasons = {}
         self.capacity_pending = False
         self.pending_finalizations = set()
@@ -2541,6 +2603,8 @@ class Handler(BaseHTTPRequestHandler):
                 folder = ROOT / job["id"]
                 if job["state"] == "Rendering":
                     job["assigned_machines"] = (["Manager"] if job["id"] in local_jobs else []) + owners.get(job["id"], [])
+                    replan = pairing.replanning.get(job["id"])
+                    job["rebalancing"] = bool(replan and replan.is_set())
                     job["active_batch_size"] = self.server.pairing.active_sizes.get(job["id"])
                     job["finalizing"] = job["id"] in self.server.pairing.pending_finalizations
                 if job["state"] == "Queued":
