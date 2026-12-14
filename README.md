@@ -2,15 +2,25 @@
 
 # queuetie
 
-**Send a shot to render. Keep your workstation free for the next one.**
+**Queue your renders. Put your spare computers to work.**
 
-queuetie is a local-first render manager for creatives. Queue renders from Blender or After Effects and put the Macs, Windows PCs, and Linux machines you already have to work. Available platforms and render options depend on the integration.
+queuetie is a local-first render manager for artists and small studios. Send a job from Blender, review test frames in the dashboard, and keep track of the render through delivery. Start on one computer and bring in more Macs, Windows PCs, or Linux machines as you need them.
 
-[Download](#download) · [Render your first shot](#get-started) · [Add computers](#working-together) · [Guides and integration](#documentation)
+[Features](#features) · [Download](#download) · [Render your first shot](#get-started) · [Add computers](#working-together)
 
-![queuetie board showing 14 fictional jobs across queued, rendering, review, done, and needs attention](docs/screenshots/queue-board.jpg)
+## Features
 
-*queuetie 0.2.14 board view with 14 fictional production jobs.*
+| What you want to do | How queuetie helps |
+| --- | --- |
+| **Send a render from Blender** | Queue a frame range from your open project. Review test frames before sending the full animation. |
+| **See what needs attention** | Check what’s rendering, why a job is waiting, and which machine has which frames. Find previews, output paths, and logs in the job card. |
+| **Put a spare computer to work** | Discover a host on your local network and pair from the dashboard. Lend rendering power while keeping your own queue and submissions local. |
+| **Share a long render across machines** | Smart task sizing uses recent render times. Compatible workers can join a job in progress, and free machines can start other eligible jobs. |
+| **Pick up after an interruption** | Retry the remaining frames from the queue and open or copy the output location from Job details. |
+
+![A fictional render queue showing jobs grouped by status](docs/screenshots/queue-board.jpg)
+
+*Queue board with fictional jobs. Open a job for task progress, render settings, and output.*
 
 ## Download
 
@@ -35,8 +45,6 @@ Use Container Station to host the queue on an x86-64 QNAP such as the TS-1685. T
 The studio manager and supported desktop launchers can install runtime updates from **Settings → Updates → Check for updates**. Use the platform installer to update native launcher controls.
 
 **Queue backup and restore** copies a stopped queue to a new folder. Use the launcher on macOS and Windows or **queuetie Queue Backup** on Linux.
-
-**Smart task sizing** gives a sole render machine all remaining frames and weights multi-worker splits using recent frame times. Windows Auto mode uses the enabled Cycles devices from Blender Preferences when available.
 
 The macOS build is locally signed and unnotarized. Windows setup is unsigned. If you’re upgrading, stop the manager and back up your queue first. [Install and upgrade guide](https://github.com/clonegitroot/queuetie/blob/release/0.4.2/docs/USER_GUIDE.md)
 
