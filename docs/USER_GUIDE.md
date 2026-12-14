@@ -11,7 +11,7 @@ queuetie is a local-first render manager for creatives. Run it on a workstation 
 
 ## Install the full suite
 
-Download [queuetie 0.4.3](https://github.com/clonegitroot/queuetie/releases/tag/v0.4.3). For an upgrade, stop the manager and back up your queue first.
+Download [queuetie 0.4.4](https://github.com/clonegitroot/queuetie/releases/tag/v0.4.4). For an upgrade, stop the manager and back up your queue first.
 
 Install Blender 4.5 or later. Each suite includes the desktop entry point,
 a LAN worker, and the same Blender extension. The packaged launchers use
@@ -19,11 +19,11 @@ Blender’s Python runtime.
 
 | Platform | Install | Open queuetie |
 | --- | --- | --- |
-| macOS | [DMG](https://github.com/clonegitroot/queuetie/releases/download/v0.4.3/queuetie-macos.dmg) | Drag **queuetie.app** into Applications |
-| Windows | [Setup EXE](https://github.com/clonegitroot/queuetie/releases/download/v0.4.3/queuetie-windows-setup.exe) | Choose **queuetie** from Start |
-| Linux | [Debian/Ubuntu package](https://github.com/clonegitroot/queuetie/releases/download/v0.4.3/queuetie-linux.deb) or [portable archive](https://github.com/clonegitroot/queuetie/releases/download/v0.4.3/queuetie-linux.tar.gz) | Choose **queuetie** from the app menu or run **./Start-Manager.sh** from the archive |
+| macOS | [DMG](https://github.com/clonegitroot/queuetie/releases/download/v0.4.4/queuetie-macos.dmg) | Drag **queuetie.app** into Applications |
+| Windows | [Setup EXE](https://github.com/clonegitroot/queuetie/releases/download/v0.4.4/queuetie-windows-setup.exe) | Choose **queuetie** from Start |
+| Linux | [Debian/Ubuntu package](https://github.com/clonegitroot/queuetie/releases/download/v0.4.4/queuetie-linux.deb) or [portable archive](https://github.com/clonegitroot/queuetie/releases/download/v0.4.4/queuetie-linux.tar.gz) | Choose **queuetie** from the app menu or run **./Start-Manager.sh** from the archive |
 
-In Blender, choose **Preferences → Get Extensions → Install from Disk** and select **Install in Blender.zip** from your suite. Enable Blender’s **Allow Online Access**. A [standalone copy of the extension](https://github.com/clonegitroot/queuetie/releases/download/v0.4.3/queuetie-0.4.3.zip) is also available.
+In Blender, choose **Preferences → Get Extensions → Install from Disk** and select **Install in Blender.zip** from your suite. Enable Blender’s **Allow Online Access**. A [standalone copy of the extension](https://github.com/clonegitroot/queuetie/releases/download/v0.4.4/queuetie-0.4.4.zip) is also available.
 
 The Mac app is ad hoc signed. The Windows installer is unsigned. If Blender is installed in a custom location, select its executable in the desktop app. The portable launchers also accept `QUEUETIE_BLENDER`.
 
@@ -61,7 +61,7 @@ Start with a simple saved scene so you can verify the workflow before submitting
 
 Use **Settings → Rendering & files → Frames per task** to set the default for new jobs. Choose **Render settings** on a job to override its default.
 
-- **Smart** allocates every remaining frame. One machine gets the whole range. Multiple machines split it by recent render speed, with equal shares until timing is available. If another worker can save enough time or render speeds change substantially, Smart can divide the unfinished frames again after current frames are published. Rebalancing can reload the scene. Deferred delivery assignments keep their existing behavior.
+- **Smart** allocates every remaining frame. One machine gets the whole range. Multiple machines split it by recent render speed, with equal shares until timing is available. If another worker can save enough time or render speeds change substantially, Smart can divide the unfinished frames again after current frames are published. A worker that finishes its range can help an active Smart job before starting a queued job of equal or lower priority. It moves on if the active job has one frame left or the expected gain is too small to justify reloading the scene. Deferred delivery assignments keep their existing behavior.
 - **Unlimited** gives one machine all remaining frames when it renders alone. With several machines, each gets an even share in one task.
 - **Fixed** sets a maximum. For example, 43 frames at 20 per task normally produce groups of 20, 20 and 3. With three available machines a new 43-frame job instead gets balanced groups of 14, 14 and 15. When there are more eligible machines than groups, the manager splits the remaining frames into smaller groups. Use 1 for individual frames.
 

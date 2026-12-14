@@ -912,3 +912,13 @@ Six Node tests passed on macOS, including read-only job cards, primary action pl
 Smart now allocates all remaining frames in one weighted split. It can replan after a frame is published when a compatible worker joins and the estimated time saved exceeds scene reload cost. A performance replan uses recent frame timings, requires at least three new samples from a lane and needs a gain above both reload cost and 10% of the projected remaining time. Performance replans have a two-minute cooldown. Worker loss keeps short healthy tails running and can trigger earlier redistribution on larger jobs. Packed-only deferred delivery keeps its durable allocation. No schema or worker protocol migration.
 
 On macOS, 16 distinct targeted Python checks passed, covering the 1,000-frame late join, stale upload rejection, weighted performance replan, single-frame tail, worker loss, restart, live size changes, deferred uploads and real Blender delivery to a mapped path. Six dashboard tests passed. Physical farm performance and scene reload estimates remain unverified. Local changes only.
+
+### 0.4.3 publication
+
+Stable v0.4.3 targets af8f599. All nine public packages matched the release manifest. 0.4.2 detected the stable update. The disposable desktop upgrade and rollback kept the published frame bytes and timestamp. The full local macOS suite passed 126 Python and six dashboard tests. Ubuntu farm, Linux installer, Windows launcher, and Windows installer CI passed. macOS CI timed out in the existing producer priority test. That case passed three local repetitions and a CI rerun was queued at publication. The bilingual Vibes listing and GitHub README were updated. No physical farm or new QNAP image was validated for this release.
+
+### Smart handoff to a finished worker
+
+The manager now considers a finished worker for an active Smart job before admitting a queued job of equal or lower priority. It reserves a compatible helper until a frame is published and rechecks the timing benefit and availability at the handoff. The predicted finish accounts for render speed and scene reload time. The existing replan retires the old assignment before issuing a new split. Single frames and uneconomical short tails stay with their owner. Deferred delivery keeps its durable allocation. No schema or worker protocol changes.
+
+On macOS, 19 targeted tests passed including the roughly 200-frame case after a recent speed replan, priority, helper timeout, stale upload rejection, published bytes, real Blender delivery and deferred reconnect. The seven focused handoff and sizing checks also passed after the final reservation changes, along with six dashboard tests. Physical farm timing remains unverified. Local changes only.
