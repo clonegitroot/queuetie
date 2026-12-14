@@ -886,3 +886,17 @@ Eight renderer contract tests passed on macOS with Python 3.12, including inject
 ## 2026-12-14 — 0.4 desktop LAN lending
 
 Workers can discover opt-in hosts, compare a certificate-bound challenge and redeem the host passcode through the existing workstation switching service. Windows uses native certificate generation. See decision 004 for compatibility and migration. Isolated macOS TLS discovery, wrong-code rejection, completion and replay checks passed. Physical LAN and Windows verification remain separate gates.
+
+### 0.4.0 stable release verification — 2026-12-14
+
+Published [v0.4.0](https://github.com/clonegitroot/queuetie/releases/tag/v0.4.0) from d4fc707. All nine public packages matched the local SHA-256 manifest. Blender Python with 0.3.5 detected the stable release, three platform downloads and the runtime update. The existing supervisor needs a full install to receive readiness-check changes.
+
+macOS Python 3.12 passed 120 tests including real Blender. Five Node tests passed. All five GitHub jobs passed after an unchanged macOS rerun. The producer priority test initially timed out at the final completion check and passed three more local repetitions. Keep the timing issue open for observation. Windows CI exercised native certificate creation and the installer. Disposable desktop and studio upgrade rehearsals covered rollback and the packaged runtime. The browser reached online lending with a simulated discovery result and two local processes. Separate loopback discovery and passcode tests passed. Physical LANs, long Windows lock contention and QTS hardware remain unverified. No new container image was shipped.
+
+### 2026-12-14 — Pending delivery and inspection compatibility fixes
+
+Windows unsupported-link fallback and narrowed Blender compositor checks are local, unreleased changes. Decision 007 documents recovery and compatibility. No database migration. On macOS, 11 isolated tests passed including simulated WinError, collision protection, five crash points, retained-frame retry and real mapped Blender delivery. Blender 5.2.3 also passed unused, nested and muted File Output checks. Native Windows share behavior and the reported project's log remain unverified.
+
+### 2026-12-14 — Pending per-job Blender compatibility option
+
+The supplied 0.4 log confirms an explicit compositor rejection. Added administrator-confirmed retry for legacy and current node errors. Schema 4 adds jobs.allow_file_outputs automatically, default off. On macOS, 12 isolated Python checks passed including simulated File Output refusal, successful opt-in retry, isolation from a second submission and legacy upgrade. Five dashboard tests passed. Real multi-pass delivery on Windows remains unverified. No release or live queue changes.

@@ -1996,6 +1996,7 @@ function jobCard(job) {
   }
   if (collapsed) return card;
   if (job.error) card.append(element('p', job.error, 'error'));
+  if (job.allow_file_outputs) card.append(element('small', 'Blender writes extra passes directly. Existing passes may be replaced.'));
   if (showPreviews && job.frames.length) {
     const strip = element('div', '', 'frames');
     strip.dataset.job = job.id;
@@ -2133,6 +2134,15 @@ function jobCard(job) {
     }
   }
   if (job.state === 'Complete') actions.append(actionButton('Accept render', status, () => change('accept')));
+  if (job.state === 'Failed' && role === 'admin' && !job.allow_file_outputs &&
+      /^(Blender File Output node |Blender output check failed\.)/.test(job.error || '')) {
+    actions.append(actionButton('Retry with File Output nodes', status, async () => {
+      if (await confirmAction('Allow direct Blender writes?',
+          'For this job and its retries, Blender can overwrite extra passes on each render computer. Check the node paths and back up existing passes first. Keep pass paths separate from the main output.', true)) {
+        return change('resume-file-outputs');
+      }
+    }));
+  }
   if (job.state === 'Failed') actions.append(actionButton('Retry remaining frames', status, () => change('resume'), 'primary'));
   if (activeStates.includes(job.state)) {
     for (const [label, target] of [['Mark finished','Finished'], ['Abort','Aborted']]) {

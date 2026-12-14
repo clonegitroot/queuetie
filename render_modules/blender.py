@@ -116,12 +116,32 @@ def device_options(device):
 
 OUTPUT_CHECK = """
 import bpy
-trees = list(bpy.data.node_groups)
-for scene in bpy.data.scenes:
-    trees.append(getattr(scene, "compositing_node_group", None) or getattr(scene, "node_tree", None))
-if any(node.bl_idname == "CompositorNodeOutputFile" for tree in trees if tree for node in tree.nodes):
-    raise RuntimeError("Remove compositor File Output nodes from the submitted copy to protect existing passes.")
+scene = bpy.context.scene
+root = getattr(scene, "compositing_node_group", None) or getattr(scene, "node_tree", None)
+trees = [root] if getattr(scene.render, "use_compositing", True) else []
+visited = set()
+while trees:
+    tree = trees.pop()
+    if not tree or tree.as_pointer() in visited:
+        continue
+    visited.add(tree.as_pointer())
+    for node in tree.nodes:
+        if node.mute:
+            continue
+        if node.bl_idname == "CompositorNodeOutputFile":
+            print("QUEUETIE_FILE_OUTPUT:", tree.name, "/", node.name, flush=True)
+            raise RuntimeError("Unmanaged compositor output")
+        if node.type == "GROUP":
+            trees.append(node.node_tree)
 """
+
+
+def output_check_error(log, error):
+    for line in reversed(log.splitlines()):
+        if line.startswith("QUEUETIE_FILE_OUTPUT:"):
+            name = line.partition(":")[2].strip()[:160]
+            return f"Blender File Output node {name} could overwrite passes. Check the pass paths before allowing direct writes, or mute the node in a copy."
+    return f"Blender could not inspect the project ({error}). Check render.log for the Blender error."
 
 
 def output_check_command(executable, project):

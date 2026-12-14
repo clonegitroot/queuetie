@@ -2,7 +2,7 @@
 
 ## 0.4 changes
 
-Use a new versioned output path for each revision. Existing filenames block delivery. Preserve the earlier files and submit a copy with a new output path. Use storage supporting hard links. Blender projects containing compositor File Output nodes require a separate saved copy without those nodes. Keep the original project intact.
+Use a new versioned output path for each revision. Existing filenames block delivery. Preserve the earlier files and submit a copy with a new output path. The published 0.4.0 build requires hard links and checks all compositor groups. The pending compatibility fix supports Windows drives reporting unsupported links and checks the active compositor, including nested groups. If an active File Output node is identified, mute it in a separate saved copy only if you do not need those passes. Keep the original project intact.
 
 Accept render starts the retention period. Mark finished closes partial work without authorizing automatic removal. Previously finished jobs remain until manually reviewed and removed. Back up the entire stopped queue and external output folders before upgrading. Disable automatic cleanup before reverting to older software.
 
@@ -11,7 +11,7 @@ queuetie is a local-first render manager for creatives. Run it on a workstation 
 
 ## Install the full suite
 
-Download [queuetie 0.4.0](https://github.com/clonegitroot/queuetie/releases/tag/v0.4.0). For an upgrade, stop the manager and back up your queue first.
+Download [queuetie 0.4.1](https://github.com/clonegitroot/queuetie/releases/tag/v0.4.1). For an upgrade, stop the manager and back up your queue first.
 
 Install Blender 4.5 or later. Each suite includes the desktop entry point,
 a LAN worker, and the same Blender extension. The packaged launchers use
@@ -19,11 +19,11 @@ Blender’s Python runtime.
 
 | Platform | Install | Open queuetie |
 | --- | --- | --- |
-| macOS | [DMG](https://github.com/clonegitroot/queuetie/releases/download/v0.4.0/queuetie-macos.dmg) | Drag **queuetie.app** into Applications |
-| Windows | [Setup EXE](https://github.com/clonegitroot/queuetie/releases/download/v0.4.0/queuetie-windows-setup.exe) | Choose **queuetie** from Start |
-| Linux | [Debian/Ubuntu package](https://github.com/clonegitroot/queuetie/releases/download/v0.4.0/queuetie-linux.deb) or [portable archive](https://github.com/clonegitroot/queuetie/releases/download/v0.4.0/queuetie-linux.tar.gz) | Choose **queuetie** from the app menu or run **./Start-Manager.sh** from the archive |
+| macOS | [DMG](https://github.com/clonegitroot/queuetie/releases/download/v0.4.1/queuetie-macos.dmg) | Drag **queuetie.app** into Applications |
+| Windows | [Setup EXE](https://github.com/clonegitroot/queuetie/releases/download/v0.4.1/queuetie-windows-setup.exe) | Choose **queuetie** from Start |
+| Linux | [Debian/Ubuntu package](https://github.com/clonegitroot/queuetie/releases/download/v0.4.1/queuetie-linux.deb) or [portable archive](https://github.com/clonegitroot/queuetie/releases/download/v0.4.1/queuetie-linux.tar.gz) | Choose **queuetie** from the app menu or run **./Start-Manager.sh** from the archive |
 
-In Blender, choose **Preferences → Get Extensions → Install from Disk** and select **Install in Blender.zip** from your suite. Enable Blender’s **Allow Online Access**. A [standalone copy of the extension](https://github.com/clonegitroot/queuetie/releases/download/v0.4.0/queuetie-0.4.0.zip) is also available.
+In Blender, choose **Preferences → Get Extensions → Install from Disk** and select **Install in Blender.zip** from your suite. Enable Blender’s **Allow Online Access**. A [standalone copy of the extension](https://github.com/clonegitroot/queuetie/releases/download/v0.4.1/queuetie-0.4.1.zip) is also available.
 
 The Mac app is ad hoc signed. The Windows installer is unsigned. If Blender is installed in a custom location, select its executable in the desktop app. The portable launchers also accept `QUEUETIE_BLENDER`.
 
@@ -409,3 +409,7 @@ If acceptance reports a missing frame, check the manager's storage and restore i
 ### Checking a waiting job
 
 Look at the queue row for the latest scheduling reason or the names of assigned machines. Open Workers to see which job a busy worker has claimed. A capacity message can appear before the next scheduling scan checks individual workers. Unsaved task size edits survive automatic row refreshes in this tab. Choose Save before reloading or closing the page.
+
+### Retrying jobs with Blender passes
+
+For a job blocked by the Blender File Output check, try **Retry remaining frames** first to check the active compositor. If you need the extra passes, verify each worker can access the correct paths, separate them from main frames and back up existing passes. As queue administrator, choose **Retry with File Output nodes** and confirm. Blender writes those files directly for this job and subsequent retries. They can be overwritten and queuetie cannot recover them.

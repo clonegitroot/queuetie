@@ -1209,15 +1209,20 @@ def render_loop(blender, cycles_device, pairing, version, shutdown, workstation)
             workers = job["_workers"]
             missing = unrendered_frames(job, job_frames(job))
             check_outputs = getattr(renderer, "output_check_command", None)
-            if missing and check_outputs and (local or workers):
+            if missing and check_outputs and not job["allow_file_outputs"] and (local or workers):
                 scene = ROOT / job["id"] / renderer.PROJECT_FILENAME
-                with (scene.parent / "render.log").open("ab") as log:
+                with (scene.parent / "render.log").open("a+b") as log:
+                    log.seek(0, os.SEEK_END)
+                    start = log.tell()
                     try:
                         run_blender(check_outputs(blender, scene), log,
                                     lambda: job_active(job["id"], stopped, shutdown),
                                     shutdown, missing[0], timeout=120)
                     except ValueError as exc:
-                        raise ValueError("Blender output check failed. Check the log and remove any File Output nodes from a project copy.") from exc
+                        log.seek(0, os.SEEK_END)
+                        log.seek(max(start, log.tell() - 16384))
+                        detail = renderer.output_check_error(log.read().decode("utf-8", "replace"), exc)
+                        raise ValueError(detail) from exc
             initial_capacity = min(16, len(workers))
 
             def capacity_grew():
@@ -1466,12 +1471,18 @@ def stage_frame_publication(folder, frame, attempt, output, preview, target, mea
 
 
 def install_frame_publication(stage, target):
-    # Atomic create-only install. Never fall back to a replacing rename.
+    # Windows rename is create-only. POSIX rename would overwrite a racing file.
     try:
-        os.link(stage, target)
+        try:
+            os.link(stage, target)
+        except OSError as exc:
+            if sys.platform != "win32" or getattr(exc, "winerror", None) not in (1, 50):
+                raise
+            os.rename(stage, target)
+        else:
+            stage.unlink()
     except FileExistsError as exc:
         raise ValueError(f"Output already exists: {target}. Keep the original and submit to a new versioned path.") from exc
-    stage.unlink()
     sync_folder(target.parent)
 
 
@@ -3289,7 +3300,21 @@ class Handler(BaseHTTPRequestHandler):
         identifier = params.get("id", [""])[0]
         action = params.get("action", [""])[0]
         with database() as db:
-            if action in ("pause", "resume", "accept"):
+            if action == "resume-file-outputs":
+                if self.user()[1] != "admin":
+                    self.respond(403, {"error": "Only the queue administrator can allow direct Blender writes."})
+                    return
+                db.execute("BEGIN IMMEDIATE")
+                changed = db.execute("""
+                    UPDATE jobs SET allow_file_outputs = 1
+                    WHERE id = ? AND state = 'Failed' AND allow_file_outputs = 0
+                    AND (error LIKE 'Blender File Output node %' OR error LIKE 'Blender output check failed.%')
+                """, (identifier,)).rowcount
+                if changed:
+                    changed = queue_state.transition(db, "resume", identifier)
+                    if not changed:
+                        db.rollback()
+            elif action in ("pause", "resume", "accept"):
                 if action == "accept":
                     review = db.execute("SELECT * FROM jobs WHERE id=? AND state='Complete'", (identifier,)).fetchone()
                     if review:
