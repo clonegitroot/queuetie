@@ -900,3 +900,9 @@ Windows unsupported-link fallback and narrowed Blender compositor checks are loc
 ### 2026-12-14 — Pending per-job Blender compatibility option
 
 The supplied 0.4 log confirms an explicit compositor rejection. Added administrator-confirmed retry for legacy and current node errors. Schema 4 adds jobs.allow_file_outputs automatically, default off. On macOS, 12 isolated Python checks passed including simulated File Output refusal, successful opt-in retry, isolation from a second submission and legacy upgrade. Five dashboard tests passed. Real multi-pass delivery on Windows remains unverified. No release or live queue changes.
+
+### Queue job card hierarchy
+
+Job cards separate title, progress, state, and actions. Tasks, Output, and Render settings have separate disclosures. Copy folder path stays with the selectable path. Secondary actions retain their confirmations. No migration or manager API change.
+
+Six Node tests passed on macOS, including read-only job cards, primary action placement, path grouping, and task-size drafts. The in-app browser showed all five job states with fictional data. At 320, 900 and 1440 CSS pixels in light and dark appearances, the long title and Windows path fit the card. Keyboard dismissal restored visible focus to Job actions. The fixtures did not exercise live renders or real file delivery.

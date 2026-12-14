@@ -106,3 +106,37 @@ test('task size drafts survive row refreshes and clear after saving only that jo
   await restored.onsubmit({preventDefault() {}});
   assert.equal(make('a').children[1].value, 4);
 });
+
+test('job cards group output controls and separate primary actions from secondary actions', () => {
+  const uiElement = (tag, text, className) => Object.assign(element(tag, text), {
+    className, prepend(...children) { this.children.unshift(...children); },
+    cloneNode() { return uiElement(tag, text, className); }
+  });
+  const context = vm.createContext({
+    element: uiElement, collapsedJobs: new Set(), showPreviews: true, canOpenFolder: true,
+    role: 'admin', canManageJobs() { return this.role !== 'viewer'; },
+    activeStates: ['Queued', 'Rendering', 'Paused'], workerOptions: [], studioRendering: null,
+    batchControl: () => uiElement('form'), addReorderControl() {}
+  });
+  vm.runInContext('function canManageJobs() { return role !== "viewer"; }', context);
+  vm.runInContext(dashboard.slice(dashboard.indexOf('function actionButton('), dashboard.indexOf('function canManageJobs(')), context);
+  vm.runInContext(dashboard.slice(dashboard.indexOf('function jobCard('), dashboard.indexOf("document.addEventListener('click', event => {\n  for (const menu of queue")), context);
+  const model = {id:'job', name:'01_Long_Underscore_Title', total:20, frames:['frame_0001.png'],
+    output_folder:String.raw`F:\\Projects\\Long_Output_Folder`, has_log:true};
+  const find = (root, predicate) => predicate(root) ? root
+    : root.children.map(child => find(child, predicate)).find(Boolean);
+  for (const [state, label] of [['Rendering','Pause'], ['Queued','Pause'], ['Paused','Resume'],
+    ['Failed','Retry remaining frames'], ['Complete','Accept render']]) {
+    const card = context.jobCard({...model, state});
+    const row = find(card, node => node.className === 'job-output-row');
+    assert.deepEqual(row.children.map(node => node.textContent), [model.output_folder, 'Copy folder path']);
+    const controls = find(card, node => node.className === 'job-controls');
+    assert.deepEqual(controls.children.map(node => node.textContent), [label]);
+    assert.ok(find(card, node => node.className === 'job-actions'));
+  }
+  context.role = 'viewer';
+  const viewerCard = context.jobCard({...model, state:'Rendering'});
+  assert.equal(find(viewerCard, node => node.className === 'job-controls').children.length, 0);
+  assert.equal(find(viewerCard, node => node.className === 'job-actions').hidden, true);
+  assert.ok(find(viewerCard, node => node.textContent === 'Copy folder path'));
+});

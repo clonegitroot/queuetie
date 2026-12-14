@@ -135,8 +135,6 @@ article, .empty { margin-bottom: 7px; }
 .workstation-mode small { display: block; }
 .queue-switcher { display: flex; align-items: center; gap: 7px; min-width: 0; }
 .queue-switcher select { max-width: min(210px, 44vw); min-height: 32px; font-size: .86rem; }
-.job-panel-switch { display: flex; gap: 5px; border-bottom: 1px solid var(--line); margin-bottom: 6px; }
-.job-panel-switch button[aria-pressed="true"] { color: var(--accent); background: var(--accent-wash); }
 #queue-switch-status { padding: 6px 0; }
 #queue-switch-status:empty { display: none; }
 #saved-queues { display: grid; gap: 5px; margin: 5px 0 0; padding: 0; list-style: none; }
@@ -177,40 +175,39 @@ details[open] > summary { margin-bottom: 7px; }
 #queue-order-status:empty { margin: 0; }
 #queue-order-status { margin-bottom: 8px; }
 
-.job-stats { display: flex; flex-wrap: wrap; align-items: center; gap: 7px 12px; padding-left: 32px; font-variant-numeric: tabular-nums; }
-.job-stats progress { width: 88px; }
-.job-toolbar { display: flex; align-items: baseline; gap: 7px 12px; flex-wrap: wrap; }
-.job-toolbar > .actions:empty, .job-card > .error:empty { display: none; }
-.job-toolbar > .job-details[open] { flex: 1 1 100%; border-top: 1px solid var(--line); padding-top: 9px; }
-.job-toolbar > .job-details { font-size: .9rem; }
-.job-output { display: block; margin-top: 8px; }
+.job-card { container-type: inline-size; min-width: 0; }
+.job-heading h3 { overflow-wrap: anywhere; }
+.job-stats { display: flex; flex-wrap: wrap; align-items: center; gap: 5px 10px; font-variant-numeric: tabular-nums; }
+.job-overview progress { display: block; width: 100%; max-width: 28rem; }
+.job-toolbar { display: grid; gap: 10px; margin-top: 10px; }
+.job-controls, .job-diagnostics, .job-action-list { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.job-controls:empty, .job-card > .error:empty { display: none; }
+.job-details { border-top: 1px solid var(--line); padding-top: 9px; font-size: .9rem; }
+.job-details > details { margin-top: 8px; }
+.job-output-row { display: flex; flex-wrap: wrap; align-items: start; gap: 8px 12px; margin: 8px 0; }
+.job-output { flex: 1 1 12rem; min-width: 0; overflow-wrap: anywhere; user-select: text; }
+.job-action-list { padding-top: 6px; }
 .frame-ranges { max-height: 140px; overflow: auto; overflow-wrap: anywhere; }
-.frames { display: flex; gap: 5px; overflow: auto; padding: 2px 3px 4px; }
-.frames button { flex: none; padding: 0; border: 0; background: transparent; }
+.frames { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 55px), 1fr)); gap: 6px; }
+.frames button { min-width: 0; padding: 0; border: 0; background: transparent; }
 .frames button:hover:not(:disabled) { background: var(--accent-wash); }
-.frames img { display: block; width: 64px; height: 37px; object-fit: contain; background: #141414; border-radius: 4px; }
-.frames small { display: block; font-size: .73rem; }
-.job-previews { display: flex; align-items: center; gap: 5px; min-width: 0; }
-.job-previews .frames { min-width: 0; }
-.more-frames { flex: none; font-size: .8rem; }
+.frames img { display: block; width: 100%; height: 40px; object-fit: contain; background: #141414; border-radius: 4px; }
+.frames small { display: block; font-size: .73rem; overflow-wrap: anywhere; }
+.job-previews { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 8px; }
+.job-previews .frames { width: min(100%, 190px); }
+.job-previews details { min-width: 0; }
+@container (max-width: 390px) {
+  .job-output-row { display: grid; grid-template-columns: minmax(0, 1fr); justify-items: start; }
+  .job-priority { flex-basis: 100%; }
+}
 .board { display: grid; grid-template-columns: repeat(5, minmax(210px, 1fr)); gap: 8px; overflow-x: auto; padding-bottom: 9px; }
 .board-column { background: var(--raised); border: 1px solid var(--line); border-radius: 12px; padding: 8px; min-height: 110px; }
 .board-column > h2 { margin-bottom: 8px; font-size: .89rem; }
 .board article { padding: 8px; }
-.board .job-heading .state[data-state="Queued"] { display: none; }
 dialog { background: var(--panel); color: inherit; max-width: min(94vw, 1100px); border: 1px solid var(--line); border-radius: 14px; padding: 16px; }
 dialog::backdrop { background: #181914c9; }
 dialog img { max-width: 100%; max-height: 76vh; display: block; margin: 10px auto 0; }
 [hidden] { display: none !important; }
-@media (min-width: 1090px) {
-  #queue > article { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; align-items: center; gap: 6px 12px; }
-  #queue > article > .job-overview { grid-column: 1; grid-row: 1; }
-  #queue > article > .job-previews { grid-column: 3; grid-row: 1; max-width: 270px; }
-  #queue > article > .job-toolbar { grid-column: 2; grid-row: 1; }
-  #queue > article > .job-toolbar:has(.job-details[open]) { grid-column: 1 / -1; grid-row: 2; }
-  #queue > article > .error { grid-column: 1 / -1; }
-  #queue > article > .job-toolbar > .actions, #queue > article > .job-toolbar > .job-details { margin-top: 0; }
-}
 @media (max-width: 750px) {
   .workers-layout, .settings-grid { grid-template-columns: minmax(0, 1fr); }
   .worker-sidebar { grid-row: 1; }
@@ -1806,18 +1803,18 @@ function frameRanges(frames) {
 function jobProgress(job) {
   const panel = element('details');
   const summary = element('p', '', 'muted');
-  const pending = element('details');
+  const pending = element('section');
   const waiting = element('div', '', 'frame-ranges');
-  pending.append(element('summary', 'Waiting frames'), waiting);
+  pending.append(element('h4', 'Waiting frames'), waiting);
   const machines = element('ul', '', 'worker-list');
   const taskPanel = element('details');
-  const taskSummary = element('summary', 'Frame tasks');
+  const taskSummary = element('summary', 'Frame breakdown');
   const taskList = element('ul', '', 'worker-list frame-ranges');
   const moreTasks = element('button', 'Show more tasks');
   moreTasks.type = 'button';
-  taskPanel.append(taskSummary, taskList, moreTasks);
+  taskPanel.append(taskSummary, pending, taskList, moreTasks);
   taskPanel.hidden = true;
-  panel.append(element('summary', 'Task progress'), summary, taskPanel, pending, machines);
+  panel.append(element('summary', 'Tasks'), summary, machines, taskPanel);
   let timer;
   async function update() {
     if (!panel.open || !panel.isConnected) return;
@@ -1825,10 +1822,10 @@ function jobProgress(job) {
       const result = await request('/job-progress', null, {id:job.id});
       if (!panel.open || !panel.isConnected) return;
       const active = result.machines.reduce((total, worker) => total + (worker.active?.length || 0), 0);
-      summary.textContent = result.completed + ' of ' + result.total + ' complete · ' + active + ' assigned · ' + result.waiting.length + ' waiting';
+      summary.textContent = active + ' assigned · ' + result.waiting.length + ' waiting';
       waiting.textContent = frameRanges(result.waiting) || 'No waiting frames.';
       const tasks = result.tasks || [];
-      taskPanel.hidden = !tasks.length;
+      taskPanel.hidden = !tasks.length && !result.waiting.length;
       const limit = taskListLimits.get(job.id) || 100;
       moreTasks.hidden = tasks.length <= limit;
       taskList.replaceChildren(...tasks.slice(0, limit).map(task => {
@@ -1950,7 +1947,7 @@ function addReorderControl(card, heading, job) {
   };
 }
 
-const jobPanels = new Map();
+
 function jobCard(job) {
   const card = element('article', '', 'job-card');
   card.dataset.job = job.id;
@@ -1968,7 +1965,7 @@ function jobCard(job) {
     renderJobs(true);
     queue.querySelector('[data-job="' + job.id + '"] .job-fold')?.focus();
   };
-  heading.append(fold, element('h3', job.name + (job.mode === 'test' ? ' · Test frames' : '')), state);
+  heading.append(fold, element('h3', job.name + (job.mode === 'test' ? ' · Test frames' : '')));
   const progress = element('progress');
   progress.max = job.total;
   progress.value = job.frames.length;
@@ -1979,8 +1976,8 @@ function jobCard(job) {
   card.append(overview);
   const stats = element('div', '', 'job-stats');
   const format = job.mode === 'test' ? 'PNG' : job.output_format === 'OPEN_EXR' ? 'OpenEXR' : (job.output_format || 'PNG');
-  stats.append(element('small', job.frames.length + ' / ' + job.total + ' frames' + (collapsed ? '' : ' · ' + format)), progress);
-  overview.append(stats);
+  stats.append(state, element('small', job.frames.length + ' / ' + job.total + ' frames' + (collapsed ? '' : ' · ' + format)));
+  overview.append(stats, progress);
   if (job.waiting_for) overview.append(element('small', job.waiting_for));
   if (job.assigned_machines?.length) {
     const machines = job.assigned_machines;
@@ -1997,83 +1994,109 @@ function jobCard(job) {
   if (collapsed) return card;
   if (job.error) card.append(element('p', job.error, 'error'));
   if (job.allow_file_outputs) card.append(element('small', 'Blender writes extra passes directly. Existing passes may be replaced.'));
-  if (showPreviews && job.frames.length) {
-    const strip = element('div', '', 'frames');
-    strip.dataset.job = job.id;
-    const limit = galleryLimits.get(job.id) || 3;
-    for (const filename of job.frames.slice(Math.max(0, job.frames.length - limit))) {
-      const button = element('button');
-      const label = 'Frame ' + Number(filename.slice(6, -4));
-      const thumbnail = element('img');
-      thumbnail.src = '/thumbs/' + job.id + '/' + filename;
-      thumbnail.alt = '';
-      thumbnail.loading = 'lazy';
-      button.append(thumbnail, element('small', label));
-      button.onclick = () => showFrame(job, filename);
-      strip.append(button);
-    }
-    const previews = element('div', '', 'job-previews');
-    previews.append(strip);
-    card.append(previews);
-    if (job.frames.length > limit) {
-      const more = element('button', 'More', 'more-frames');
-      more.setAttribute('aria-label', 'More frames');
-      more.onclick = () => {
-        galleryLimits.set(job.id, limit + 12);
-        renderJobs(true);
-      };
-      previews.append(more);
-    }
-  }
   const status = element('p', '', 'error');
   status.setAttribute('role', 'status');
-  const actions = element('div', '', 'actions');
-  const jobDetails = element('details', '', 'job-details');
-  jobDetails.append(element('summary', 'Job details'));
-  const secondary = element('section');
-  const advanced = element('div', '', 'actions');
-  secondary.append(jobProgress(job), advanced);
-  const settings = element('section');
-  const options = element('div', '', 'actions');
-  settings.append(options);
+  const actions = element('div', '', 'job-controls');
+  const menu = element('details', '', 'job-actions');
+  const advanced = element('div', '', 'job-action-list');
+  menu.append(element('summary', 'Job actions'), advanced);
+  menu.onkeydown = event => {
+    if (event.key === 'Escape' && menu.open) {
+      event.preventDefault();
+      menu.open = false;
+      menu.querySelector('summary').focus();
+    }
+  };
+  menu.onfocusout = event => {
+    if (event.relatedTarget && !menu.contains(event.relatedTarget)) menu.open = false;
+  };
   const toolbar = element('div', '', 'job-toolbar');
-  toolbar.append(actions);
-  let showJobPanel;
-  const canEdit = canManageJobs() && [...activeStates, 'Failed'].includes(job.state);
-  if (canEdit) {
-    const switcher = element('div', '', 'job-panel-switch');
-    const overviewButton = element('button', 'Overview');
-    const settingsButton = element('button', 'Render settings');
-    showJobPanel = editing => {
-      secondary.hidden = editing;
-      settings.hidden = !editing;
-      overviewButton.setAttribute('aria-pressed', String(!editing));
-      settingsButton.setAttribute('aria-pressed', String(editing));
-    };
-    overviewButton.onclick = () => { jobPanels.delete(job.id); showJobPanel(false); };
-    settingsButton.onclick = () => { jobPanels.set(job.id, true); showJobPanel(true); };
-    switcher.append(overviewButton, settingsButton);
-    jobDetails.append(switcher, secondary, settings);
-    showJobPanel(jobPanels.has(job.id));
-  } else jobDetails.append(secondary);
-  toolbar.append(jobDetails);
-  if (job.frames.length && job.output_folder && canOpenFolder && canManageJobs()) {
-    actions.append(actionButton('Open output folder', status, () => request('/open-output','folder',{id:job.id})));
-  }
-  if (!showPreviews && job.frames.length) {
-    const preview = element('button', 'Preview latest frame');
-    preview.onclick = () => showFrame(job, job.frames.at(-1));
-    advanced.append(preview);
-  }
+  const jobDetails = element('details', '', 'job-details');
+  const output = element('details');
+  const settings = element('details');
+  const options = element('div', '', 'actions');
+  output.append(element('summary', 'Output'));
+  settings.append(element('summary', 'Render settings'), options);
+  jobDetails.append(element('summary', 'Job details'), jobProgress(job), output);
+  if (canManageJobs() && [...activeStates, 'Failed'].includes(job.state)) jobDetails.append(settings);
+  toolbar.append(actions, menu, jobDetails);
   if (job.output_folder) {
-    secondary.append(element('code', job.output_folder, 'job-output'));
-    advanced.append(actionButton('Copy folder path', status, () => navigator.clipboard.writeText(job.output_folder)));
-  }
+    const row = element('div', '', 'job-output-row');
+    const copy = element('button', 'Copy folder path');
+    copy.type = 'button';
+    copy.onclick = async () => {
+      try {
+        await navigator.clipboard.writeText(job.output_folder);
+        status.textContent = 'Folder path copied.';
+      } catch {
+        status.textContent = 'Select the folder path and copy it manually.';
+      }
+    };
+    row.append(element('code', job.output_folder, 'job-output'), copy);
+    output.append(row);
+    if (job.frames.length && canOpenFolder && canManageJobs()) {
+      output.append(actionButton('Open output folder', status, () => request('/open-output','folder',{id:job.id})));
+    }
+  } else output.append(element('p', 'No output folder reported.'));
   if (job.has_log) {
+    const diagnostics = element('div', '', 'job-diagnostics');
+    diagnostics.append(element('strong', 'Diagnostics'));
     const log = element('a', 'Render log');
     log.href = '/files/' + job.id + '/render.log';
     log.target = '_blank';
-    advanced.append(log);
+    log.rel = 'noopener';
+    diagnostics.append(log);
+    output.append(diagnostics);
+    if (job.error) card.append(log.cloneNode(true));
+  }
+  if (job.frames.length) {
+    const previews = element('div', '', 'job-previews');
+    const frameButtons = files => {
+      const strip = element('div', '', 'frames');
+      for (const filename of files) {
+        const label = 'Frame ' + Number(filename.slice(6, -4));
+        const button = element('button');
+        const image = element('img');
+        image.src = '/thumbs/' + job.id + '/' + filename;
+        image.alt = '';
+        image.loading = 'lazy';
+        button.type = 'button';
+        button.append(image, element('small', label));
+        button.onclick = () => showFrame(job, filename);
+        strip.append(button);
+      }
+      return strip;
+    };
+    if (showPreviews) previews.append(frameButtons(job.frames.slice(-3)));
+    const gallery = element('details');
+    const galleryContent = element('div');
+    gallery.append(element('summary', 'Rendered frames'), galleryContent);
+    function populateGallery() {
+      const limit = galleryLimits.get(job.id) || 24;
+      galleryContent.replaceChildren(frameButtons(job.frames.slice(-limit).reverse()));
+      if (limit < job.frames.length) {
+        const more = element('button', 'Show more frames');
+        more.type = 'button';
+        more.onclick = () => {
+          galleryLimits.set(job.id, limit + 24);
+          populateGallery();
+          galleryContent.querySelector('button').focus();
+        };
+        galleryContent.append(more);
+      }
+    }
+    gallery.ontoggle = () => {
+      if (gallery.open && !galleryContent.children.length) populateGallery();
+    };
+    output.append(gallery);
+    const view = element('button', 'View frames');
+    view.type = 'button';
+    view.onclick = () => {
+      jobDetails.open = output.open = gallery.open = true;
+      gallery.querySelector('summary').focus();
+    };
+    previews.append(view);
+    card.append(previews);
   }
   const change = (action, value) => request('/queue-action', 'queue', {id: job.id, action, value: value ?? ''});
   if (role !== 'viewer' && activeStates.includes(job.state)) {
@@ -2089,14 +2112,19 @@ function jobCard(job) {
       try { await change('priority', select.value); select.blur(); await refreshJobs(true); }
       catch (error) { select.value = job.priority; status.textContent = error.message; }
     };
-    actions.prepend(select);
+    if (job.state === 'Queued') {
+      const priority = element('div', '', 'job-priority');
+      priority.append(select);
+      stats.append(priority);
+    } else advanced.append(select);
   }
   if (!canManageJobs()) {
-    secondary.append(jobActivity(job));
+    menu.hidden = !advanced.children.length;
+    output.append(jobActivity(job));
     card.append(toolbar, status);
     return card;
   }
-  if (['Queued', 'Rendering'].includes(job.state)) actions.append(actionButton('Pause', status, () => change('pause')));
+  if (['Queued', 'Rendering'].includes(job.state)) actions.append(actionButton('Pause', status, () => change('pause'), 'primary'));
   if (job.state === 'Paused') actions.append(actionButton('Resume', status, () => change('resume'), 'primary'));
   if (['Queued', 'Rendering', 'Paused', 'Failed'].includes(job.state)) {
     const assign = element('select');
@@ -2125,18 +2153,18 @@ function jobCard(job) {
     worker.append(assign);
     options.append(worker);
     if (job.state === 'Rendering' && job.next_worker != null) {
-      actions.append(element('small', 'Reassigning after current frames'));
-      actions.append(actionButton('Reassign now', status, async () => {
+      settings.append(element('small', 'Reassigning after current frames'));
+      settings.append(actionButton('Reassign now', status, async () => {
         if (await confirmAction('Reassign now', 'Stop the current frames and reassign the remaining work?')) {
           return change('assign', job.next_worker || 'auto');
         }
       }));
     }
   }
-  if (job.state === 'Complete') actions.append(actionButton('Accept render', status, () => change('accept')));
+  if (job.state === 'Complete') (job.mode === 'test' ? advanced : actions).append(actionButton('Accept render', status, () => change('accept'), 'primary'));
   if (job.state === 'Failed' && role === 'admin' && !job.allow_file_outputs &&
       /^(Blender File Output node |Blender output check failed\.)/.test(job.error || '')) {
-    actions.append(actionButton('Retry with File Output nodes', status, async () => {
+    advanced.append(actionButton('Retry with File Output nodes', status, async () => {
       if (await confirmAction('Allow direct Blender writes?',
           'For this job and its retries, Blender can overwrite extra passes on each render computer. Check the node paths and back up existing passes first. Keep pass paths separate from the main output.', true)) {
         return change('resume-file-outputs');
@@ -2186,10 +2214,9 @@ function jobCard(job) {
   requeue.append(submit);
   if (completedTest && job.state === 'Complete') {
     const promote = element('button', 'Queue full render', 'primary');
-    promote.onclick = () => {
-      jobDetails.open = true;
-      jobPanels.delete(job.id);
-      showJobPanel?.(false);
+    promote.onclick = event => {
+      event.stopPropagation();
+      menu.open = true;
       details.open = true;
       inputs[0].focus();
     };
@@ -2225,10 +2252,16 @@ function jobCard(job) {
     }
     settings.append(batch);
   }
-  secondary.append(details, jobActivity(job));
+  advanced.append(details);
+  output.append(jobActivity(job));
   card.append(toolbar, status);
   return card;
 }
+document.addEventListener('click', event => {
+  for (const menu of queue.querySelectorAll('.job-actions[open]')) {
+    if (!menu.contains(event.target)) menu.open = false;
+  }
+});
 function compareQueuePosition(a, b) {
   return (a.queue_position ?? a.sequence) - (b.queue_position ?? b.sequence) || a.sequence - b.sequence;
 }
@@ -2262,14 +2295,13 @@ function renderJobs(force = false) {
     button.setAttribute('aria-pressed', String(selected));
   }
   if (!force && queue.contains(document.activeElement) &&
-      document.activeElement.matches('select, input, summary')) return;
+      document.activeElement.matches('button, select, input, summary, a')) return;
   previous = current;
   const matches = (jobsByFilter[filter] || all)
     .filter(job => job.name.toLowerCase().includes(search));
   const visible = matches.slice(0, visibleLimit);
   document.querySelector('#panel-queue > .toolbar').hidden = !jobs.length;
   firstRender.hidden = jobs.length > 0 || rendererID !== 'blender' || !canManageJobs();
-  const scroll = new Map([...queue.querySelectorAll('.frames')].map(strip => [strip.dataset.job, strip.scrollLeft]));
   const opened = new Map([...queue.querySelectorAll('article')].map(card => [card.dataset.job,
     [...card.querySelectorAll('details')].filter(item => item.open).map(item => item.querySelector('summary').textContent)]));
   if (layout === 'board' && visible.length) {
@@ -2297,7 +2329,6 @@ function renderJobs(force = false) {
     more.onclick = () => { visibleLimit += 20; renderJobs(true); };
     queue.append(more);
   }
-  for (const strip of queue.querySelectorAll('.frames')) strip.scrollLeft = scroll.get(strip.dataset.job) || 0;
   for (const card of queue.querySelectorAll('article')) {
     for (const item of card.querySelectorAll('details')) {
       item.open = (opened.get(card.dataset.job) || []).includes(item.querySelector('summary').textContent);
