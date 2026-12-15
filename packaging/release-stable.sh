@@ -72,7 +72,7 @@ fi
 
 # An existing tag must resolve to the exact candidate. Keep a draft until every
 # asset has been uploaded and downloaded successfully.
-remote_tag="$(gh api "repos/$repository/git/ref/tags/$tag" --jq .object.sha 2>/dev/null || true)"
+remote_tag="$(git -C "$source_root" ls-remote --refs "https://github.com/$repository.git" "refs/tags/$tag" | cut -f1)"
 if [[ -z "$remote_tag" ]]; then
     gh api "repos/$repository/git/refs" -f ref="refs/tags/$tag" -f sha="$commit" >/dev/null
 elif [[ "$remote_tag" != "$commit" ]]; then

@@ -993,3 +993,19 @@ scrollbars and desktop and short/narrow viewports. Switching filters kept the
 toolbar and footer in place, including keyboard activation. The local Python
 suite ran 131 tests with one Blender test skipped there and passed separately
 with real Blender. All seven dashboard tests passed.
+
+### 0.4.6 stable publication
+
+Published [v0.4.6](https://github.com/clonegitroot/queuetie/releases/tag/v0.4.6)
+from `18467c551311179cfa10be6f38973ad180aada44`. All five
+[validation jobs](https://github.com/clonegitroot/queuetie/actions/runs/49506138846)
+passed. The nine packages matched downloaded checksums. The macOS image and
+bundle signature verified and Windows used the installer tested on that exact
+CI revision. The running 0.4.5 desktop supervisor rejected a broken candidate,
+then installed the packaged 0.4.6 runtime in a disposable queue and preserved
+the existing frame bytes and timestamp. The 0.4.5 updater detected the stable
+release, its three platform downloads and the digest-qualified runtime.
+
+The live English and German Vibes refresh remains open. IONOS rejected the
+available SSH authentication and the authorized control socket was absent.
+No website changes were made.
