@@ -8,6 +8,26 @@
 6. Run the github-to-vibes workflow with that release’s approved README and media. Back up the live WordPress site before changes. Update English and German content in place and verify Vibes visibility. Use public-safe project copy while downloads require GitHub access.
 
 
+## Stable release command
+
+From the reviewed Git checkout, push the source branch once so **Validate**
+runs for the candidate commit. On macOS, use the same private state directory
+and release notes for both commands:
+
+```sh
+packaging/release-stable.sh prepare HEAD /path/to/release-state /path/to/notes.md
+packaging/release-stable.sh publish HEAD /path/to/release-state /path/to/notes.md
+```
+
+The first command validates synchronized versions, downloads the exact
+commit’s Windows launcher and tested installer from CI, builds the other
+packages once, and records their checksums. Rehearse the updater with the
+prepared runtime before publishing. The second command reuses the same
+verified files, uploads missing draft assets, downloads them for checksum
+verification, and then marks the release stable. Rerunning it after an
+interruption reuses the completed build and partial upload. Verify the live
+updater and refresh both Vibes locales separately.
+
 ## Online manager runtime updates
 
 Generate `queuetie-studio-update.zip` in the isolated release checkout with

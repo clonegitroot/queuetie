@@ -923,6 +923,10 @@ The manager now considers a finished worker for an active Smart job before admit
 
 On macOS, 19 targeted tests passed including the roughly 200-frame case after a recent speed replan, priority, helper timeout, stale upload rejection, published bytes, real Blender delivery and deferred reconnect. The seven focused handoff and sizing checks also passed after the final reservation changes, along with six dashboard tests. Physical farm timing remains unverified. Local changes only.
 
+### 0.4.4 publication
+
+Stable v0.4.4 targets 5d6db80. All nine public packages matched the release manifest. 0.4.3 detected the stable update, and the disposable runtime upgrade and rollback preserved the rendered frame. The full local macOS suite passed 130 Python and six dashboard tests. Ubuntu farm, Linux installer, Windows launcher, and Windows installer CI passed. macOS CI repeated the existing producer priority timeout and was queued for rerun at publication. The GitHub README and both Vibes locales were updated. No physical farm or new QNAP image was validated for this release.
+
 ## 2026-12-15 — Sortable dashboard Board and List
 
 Board and List remember independent sorts. Display sorting leaves dispatch
@@ -950,3 +954,36 @@ Dashboard JavaScript syntax and Python compilation passed.
 Physical phone touch and screen-reader testing, visual dark-mode verification,
 and scroll preservation across a changing live render remain open. Local source
 change only.
+
+### 0.4.5 stable publication
+
+Published [v0.4.5](https://github.com/clonegitroot/queuetie/releases/tag/v0.4.5)
+from `3db213838a586339e47c98ea622c68bf85bdc8a5`. All nine public packages
+matched the release manifest. The 0.4.4 updater detected the stable release,
+all three platform downloads, and the digest-qualified studio runtime. The
+disposable desktop supervisor rejected a broken candidate, installed the exact
+0.4.5 runtime, and preserved the published frame bytes and timestamp.
+
+All five [GitHub validation jobs](https://github.com/clonegitroot/queuetie/actions/runs/49488377582)
+passed. The local macOS arm64 farm suite passed 57 tests, with the skipped
+Blender case passing in a separate real Blender run. The seven dashboard tests,
+macOS disk image and bundle verification, and cross-platform archive content
+checks passed. The GitHub README and both live Vibes locales were updated. The
+project stayed published in Vibes and its Work visibility was preserved.
+The remaining local Python regression suites passed 73 tests.
+
+## 2026-12-15 — Dashboard viewport and release workflow, open
+
+The dashboard uses a viewport-height shell with its own List, Workers,
+Settings and Board scrolling regions. Narrow Board layouts retain all five
+columns and offer a status selector that jumps horizontally. Finishing and
+attention filters keep column headings visible. Appearance is a browser-local
+System, Light or Dark preference. There is no queue or worker protocol migration.
+
+The stable release helper uses the exact candidate's validation run and
+Windows artifacts. It builds from a Git archive, preserves completed packages
+with checksums, and downloads all draft assets for verification before
+publishing. Tag pushes no longer start a second validation run.
+
+Keep this milestone open until the packaged updater, both live Vibes locales,
+and release asset read-back have been verified.

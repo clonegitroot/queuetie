@@ -23,8 +23,7 @@
   background: var(--canvas);
   color: var(--text);
 }
-@media (prefers-color-scheme: dark) {
-  :root {
+:root[data-appearance="dark"] { color-scheme: dark;
     --canvas: #151712;
     --panel: #1d201a;
     --raised: #262a22;
@@ -39,7 +38,7 @@
     --danger: #ffabb0;
     --shadow: 0 2px 8px #0002;
   }
-}
+:root[data-appearance="light"] { color-scheme: light; }
 * { box-sizing: border-box; }
 body { max-width: 1540px; margin: auto; padding: 0 clamp(16px, 4vw, 56px) 48px; }
 h1, h2, h3, p { margin: 0; }
@@ -162,15 +161,13 @@ progress { width: 100%; height: 5px; accent-color: var(--accent); display: block
 :is([data-state="Failed"], [data-state="Aborted"], [data-state="Attention"]) {
   --state-text: #8a2c39; --state-bg: #fae7ea;
 }
-@media (prefers-color-scheme: dark) {
-  [data-state="Rendering"] { --state-text: #b7d8ff; --state-bg: #203851; }
-  [data-state="Complete"] { --state-text: #e0c5ff; --state-bg: #3b2b4e; }
-  [data-state="Finished"] { --state-text: #b7e7c4; --state-bg: #233d2c; }
-  [data-state="Paused"] { --state-text: #ffda95; --state-bg: #473719; }
-  :is([data-state="Failed"], [data-state="Aborted"], [data-state="Attention"]) {
+  :root[data-appearance="dark"] [data-state="Rendering"] { --state-text: #b7d8ff; --state-bg: #203851; }
+  :root[data-appearance="dark"] [data-state="Complete"] { --state-text: #e0c5ff; --state-bg: #3b2b4e; }
+  :root[data-appearance="dark"] [data-state="Finished"] { --state-text: #b7e7c4; --state-bg: #233d2c; }
+  :root[data-appearance="dark"] [data-state="Paused"] { --state-text: #ffda95; --state-bg: #473719; }
+  :root[data-appearance="dark"] :is([data-state="Failed"], [data-state="Aborted"], [data-state="Attention"]) {
     --state-text: #ffbec6; --state-bg: #4a2a32;
   }
-}
 .error { color: var(--warm); overflow-wrap: anywhere; margin-top: 5px; }
 .danger { color: var(--danger); }
 .actions { margin: 7px 0 0; }
@@ -234,10 +231,10 @@ article.job-card-compact { padding-block: 4px; }
 .job-card-compact h3 { flex: 1; }
 @media (max-width: 750px) {
   #board-status-field:not([hidden]) { display: flex; }
-  #panel-queue > .toolbar :is(button, input, select), #queue .job-fold,
+  .queue-chrome > .toolbar :is(button, input, select), #queue .job-fold,
   #queue .jobs-more { min-height: 44px; }
   #queue .job-fold { min-width: 44px; }
-  #panel-queue > .toolbar .controls { flex-basis: 100%; }
+  .queue-chrome > .toolbar .controls { flex-basis: 100%; }
   #job-search { width: 100%; }
   .board { grid-template-columns: minmax(0, 1fr); overflow: visible; }
   .board-column { max-height: none; }
@@ -309,9 +306,48 @@ dialog img { max-width: 100%; max-height: 76vh; display: block; margin: 10px aut
   .setup-sidebar { display: none; }
   .setup-main { padding-block: 15px; }
 }
+
+html, body { height: 100%; overflow: clip; }
+body { height: 100dvh; display: flex; flex-direction: column; padding-bottom: 0; }
+body > header, #queue-switch-status, .dashboard-footer { flex: none; }
+body > main { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+body > main > section { flex: 1; min-height: 0; overflow: auto; scrollbar-gutter: stable; }
+#panel-queue { display: flex; flex-direction: column; overflow: hidden; scrollbar-gutter: auto; }
+.queue-chrome { flex: none; }
+.queue-overview button { padding: 2px 6px; min-height: 28px; }
+.queue-overview button[aria-pressed="true"] { background: var(--accent-wash); border-color: var(--accent); }
+#job-sort { width: 12.5rem; }
+#queue { flex: 1; min-height: 0; overflow: auto; scrollbar-gutter: stable; }
+#queue:has(> .board) { overflow: hidden; scrollbar-gutter: auto; }
+.board { height: 100%; min-height: 0; overflow-y: hidden; }
+.board-column { min-height: 0; max-height: none; }
+.board-entries { flex: 1; min-height: 0; overflow: auto; scrollbar-gutter: stable; }
+.dashboard-footer { padding-block: 6px; border-top: 1px solid var(--line); color: var(--muted); font-size: .82rem; }
+dialog { max-height: 94dvh; overflow: auto; }
+@media (max-width: 750px) {
+  .board { grid-template-columns: repeat(5, minmax(210px, 72%)); overflow: auto hidden; scroll-snap-type: x proximity; }
+  .board-column:not(.board-selected) { display: flex; }
+  .board-column { scroll-snap-align: start; }
+  .board-entries { overflow: auto; }
+  .worker-sidebar { grid-row: auto; }
+  #board-status-field[hidden] { display: flex !important; visibility: hidden; }
+}
+@media (max-height: 640px) {
+  .queue-chrome { max-height: 69%; overflow: auto; scrollbar-gutter: stable; }
+  .page-heading { margin-block: 8px; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  @keyframes dashboard-enter { from { opacity: 0; translate: 0 4px; } to { opacity: 1; translate: 0 0; } }
+  body > main > section:not([hidden]), dialog[open] { animation: dashboard-enter .3s ease-out; }
+  @supports (interpolate-size: allow-keywords) and selector(details::details-content) {
+    details { interpolate-size: allow-keywords; }
+    details::details-content { overflow: clip; block-size: 0; opacity: 0; transition: block-size .3s ease, opacity .25s ease, content-visibility .3s allow-discrete; }
+    details[open]::details-content { block-size: auto; opacity: 1; }
+  }
+}
 </style>
 <header><div class="brand"><span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i></span>queuetie</div>
-<nav class="tabs" aria-label="Dashboard sections"><button data-panel="queue">Queue</button><button data-panel="workers">Workers</button><button data-panel="settings">Settings</button></nav>
+<nav class="tabs" aria-label="Dashboard sections"><button data-panel="queue" title="See jobs and review rendered frames">Queue</button><button data-panel="workers" title="See computers and manage render participation">Workers</button><button data-panel="settings" title="Configure this queue, computer and browser">Settings</button></nav>
 <label class="queue-switcher" id="queue-switcher" hidden><small>Queue</small><select id="queue-select" aria-label="Queue connection"></select></label>
 <span id="connection" class="connection" role="status">Connecting…</span></header>
 <p id="queue-switch-status" role="status"></p>
@@ -344,29 +380,29 @@ dialog img { max-width: 100%; max-height: 76vh; display: block; margin: 10px aut
 <p id="studio-update-status" role="status"></p>
 <div id="update-links" class="actions"></div></dialog>
 <main>
-<section id="panel-queue" aria-labelledby="queue-title">
+<section id="panel-queue" aria-labelledby="queue-title"><div class="queue-chrome">
 <div class="page-heading"><h1 id="queue-title">Render queue</h1></div>
 <dl class="queue-overview" id="queue-overview" aria-label="Queue at a glance" hidden>
-  <div><dt>Rendering</dt><dd id="rendering-count">0</dd></div>
-  <div><dt>Waiting to start</dt><dd id="queued-count">0</dd></div>
-  <div><dt>Ready to review</dt><dd id="review-count">0</dd></div>
-  <div><dt>Need attention</dt><dd id="attention-count">0</dd></div>
+  <div><dt><button type="button" data-stage-filter="rendering">Rendering</button></dt><dd id="rendering-count">0</dd></div>
+  <div><dt><button type="button" data-stage-filter="queued">Queued</button></dt><dd id="queued-count">0</dd></div>
+  <div><dt><button type="button" data-stage-filter="review">Ready to review</button></dt><dd id="review-count">0</dd></div>
+  <div><dt><button type="button" data-stage-filter="attention">Needs attention</button></dt><dd id="attention-count">0</dd></div>
   <div id="ready-workers" hidden><dt>Remote workers ready</dt><dd id="ready-worker-count">0</dd></div>
 </dl>
 <div class="toolbar"><nav class="filters" aria-label="Job filters">
-<button data-filter="active">Active jobs</button><button data-filter="attention">Needs attention</button><button data-filter="history">History</button><button data-filter="all">All jobs</button></nav>
+<button data-filter="active">Active jobs</button><button data-filter="attention">Needs attention</button><button data-filter="history">History</button><button data-filter="done">Done</button><button data-filter="all">All jobs</button></nav>
 <div class="controls"><input id="job-search" type="search" aria-label="Search jobs" placeholder="Search jobs">
-<label class="queue-select">Sort by <select id="job-sort"></select></label>
+<label class="queue-select">Sort by <select id="job-sort" title="Change display order without changing render priority"></select></label>
 <nav class="view-toggle" aria-label="Queue layout"><button data-layout="list">List</button><button data-layout="board">Board</button></nav>
-<label id="board-status-field" class="queue-select" hidden>Status column <select id="board-status"></select></label></div></div>
+<label id="board-status-field" class="queue-select" hidden>Status column <select id="board-status" title="Jump to a Board column"></select></label></div></div>
 <section class="empty" id="first-render" aria-labelledby="first-render-title" hidden>
 <h2 id="first-render-title">Render your first shot</h2>
 <p>Set up Blender and send a few frames to this queue.</p>
 <div class="actions"><button type="button" class="primary" id="start-setup">Open setup wizard</button></div>
 </section>
-<p id="queue-refresh-status" role="status" hidden></p><p id="queue-order-status" role="status"></p><div id="queue"></div></section>
+<p id="queue-refresh-status" role="status" hidden></p><p id="queue-order-status" role="status"></p></div><div id="queue" role="region" aria-label="Queue results" tabindex="0"></div></section>
 <section id="panel-workers" aria-labelledby="workers-title" hidden>
-  <div class="page-heading"><div><h1 id="workers-title">Rendering computers</h1><p>See which computers can help render this queue.</p></div></div>
+  <div class="page-heading"><div><h1 id="workers-title">Workers</h1></div></div>
   <div class="workers-layout">
     <div class="workers">
       <h2>Computers on this queue</h2>
@@ -389,7 +425,7 @@ dialog img { max-width: 100%; max-height: 76vh; display: block; margin: 10px aut
       <section class="connection-card" id="pairing-card" aria-labelledby="pair-title" hidden>
         <h2 id="pair-title">Add a computer</h2>
         <p>On the other computer choose <strong>Workers → Lend this computer</strong>. Or share a private pairing link.</p>
-        <div class="actions"><button class="primary" type="button" id="pair-worker">Pair worker</button></div>
+        <div class="actions"><button class="primary" type="button" id="pair-worker" title="Create a pairing link for another computer">Pair worker</button></div>
         <p id="pair-status" role="status" hidden></p>
         <input id="pair-link" aria-label="Worker pairing link" readonly hidden>
         <details id="nearby-pairing">
@@ -549,6 +585,7 @@ dialog img { max-width: 100%; max-height: 76vh; display: block; margin: 10px aut
     <h2 class="settings-scope">This browser</h2>
     <section class="settings-card settings-section">
       <h3>Appearance</h3>
+      <label>Color scheme <select id="appearance"><option value="system">System</option><option value="light">Light</option><option value="dark">Dark</option></select></label>
       <label><input id="show-previews" type="checkbox"> Show frame previews in the queue</label>
     </section>
   </div>
@@ -560,6 +597,7 @@ dialog img { max-width: 100%; max-height: 76vh; display: block; margin: 10px aut
     </section>
   </div>
 </section></main>
+<footer class="dashboard-footer" id="dashboard-footer">queuetie</footer>
 <dialog id="setup-wizard" aria-labelledby="setup-title">
   <div class="setup-shell">
     <aside class="setup-sidebar" aria-label="Setup progress">
@@ -652,7 +690,7 @@ dialog img { max-width: 100%; max-height: 76vh; display: block; margin: 10px aut
             <small id="setup-prompt-status" role="status"></small>
           </div>
         </details>
-        <details><summary>Already have a studio queue?</summary>
+        <details><summary>Join an existing studio queue</summary>
           <p>Ask your administrator for a team invite or the studio dashboard address.</p>
           <button type="button" id="setup-join">Join with an invite</button>
         </details>
@@ -904,7 +942,7 @@ nearbyForm.onsubmit = async event => {
 const firstRender = document.querySelector('#first-render');
 const filters = [...document.querySelectorAll('[data-filter]')];
 const activeStates = ['Queued', 'Rendering', 'Paused'];
-const filterNames = {active:'Active jobs', attention:'Needs attention', history:'History', all:'All jobs'};
+const filterNames = {active:'Active jobs', attention:'Needs attention', history:'History', done:'Done', all:'All jobs'};
 function preference(key, fallback) {
   try { return localStorage.getItem('queuetie-' + key) || fallback; }
   catch { return fallback; }
@@ -912,6 +950,17 @@ function preference(key, fallback) {
 function remember(key, value) {
   try { localStorage.setItem('queuetie-' + key, value); } catch { }
 }
+const appearance = document.querySelector('#appearance');
+const systemAppearance = matchMedia('(prefers-color-scheme: dark)');
+function applyAppearance() {
+  document.documentElement.dataset.appearance = appearance.value === 'system'
+    ? (systemAppearance.matches ? 'dark' : 'light') : appearance.value;
+}
+const savedAppearance = preference('appearance', 'system');
+appearance.value = ['system', 'light', 'dark'].includes(savedAppearance) ? savedAppearance : 'system';
+appearance.onchange = () => { remember('appearance', appearance.value); applyAppearance(); };
+systemAppearance.addEventListener('change', applyAppearance);
+applyAppearance();
 let filter = preference('filter', 'all');
 let layout = preference('layout', 'list');
 let showPreviews = preference('previews', 'yes') === 'yes';
@@ -923,9 +972,9 @@ const boardLimits = new Map();
 const boardColumns = [
   ['Queued', 'Queued', ['Queued']],
   ['Rendering', 'Rendering', ['Rendering']],
-  ['Complete', 'Review', ['Complete']],
+  ['Complete', 'Ready to review', ['Complete']],
   ['Finished', 'Done', ['Finished']],
-  ['Attention', 'Needs Attention', ['Paused', 'Failed', 'Canceled', 'Aborted']],
+  ['Attention', 'Needs attention', ['Paused', 'Failed', 'Canceled', 'Aborted']],
 ];
 const boardStatus = document.querySelector('#board-status');
 const sortSelect = document.querySelector('#job-sort');
@@ -959,7 +1008,7 @@ sortSelect.onchange = () => {
 };
 boardStatus.onchange = () => {
   boardSelection = boardStatus.value;
-  renderJobs(true);
+  jumpToBoardColumn();
 };
 mobileBoard.addEventListener('change', () => renderJobs(true));
 let activePanel = 'queue';
@@ -2400,7 +2449,19 @@ function boardGroup(job) {
   if (job.state === 'Queued' && job.error) return 'Attention';
   return boardColumns.find(([, , states]) => states.includes(job.state))?.[0];
 }
-function renderBoard(matches) {
+function jumpToBoardColumn() {
+  const board = queue.querySelector('.board');
+  const column = board?.querySelector('[data-stage="' + boardSelection + '"]');
+  if (!column) return;
+  const frame = board.getBoundingClientRect();
+  const bounds = column.getBoundingClientRect();
+  if (bounds.left >= frame.left - 1 && bounds.right <= frame.right + 1) return;
+  board.scrollTo({
+    left: board.scrollLeft + bounds.left - frame.left,
+    behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth',
+  });
+}
+function renderBoard(matches, stableBoard = null, filteredJobs = null) {
   const horizontalOffset = queue.querySelector('.board')?.scrollLeft ?? 0;
   const board = element('div', '', 'board');
   const offsets = new Map([...queue.querySelectorAll('.board-entries')].map(entries =>
@@ -2416,18 +2477,23 @@ function renderBoard(matches) {
   for (const [key, label] of boardColumns) {
     const cards = grouped.get(key);
     const column = element('section', '', 'board-column');
-    column.classList.toggle('board-selected', boardSelection === key);
-    const title = element('h2', label + ' · ' + cards.length);
+    column.dataset.stage = key;
+    const excluded = (filter === 'attention' && key !== 'Attention')
+      || (filter === 'done' && key !== 'Finished')
+      || (filter === 'rendering' && key !== 'Rendering')
+      || (filter === 'queued' && key !== 'Queued')
+      || (filter === 'review' && key !== 'Complete');
+    const title = element('h2', excluded ? label : label + ' · ' + cards.length);
     title.dataset.state = key;
     title.id = 'board-heading-' + key;
     const entries = element('div', '', 'board-entries');
     entries.dataset.column = key;
     entries.setAttribute('role', 'region');
     entries.setAttribute('aria-labelledby', title.id);
-    if (!mobileBoard.matches && cards.length) entries.tabIndex = 0;
+    if (cards.length) entries.tabIndex = 0;
     let limit = boardLimits.get(key) ?? jobsPageSize;
     entries.append(...cards.slice(0, limit).map(jobCard));
-    if (!cards.length) entries.append(element('p', 'No jobs', 'muted'));
+    if (!cards.length) entries.append(element('p', excluded ? 'Filtered out' : search ? 'No matching jobs' : 'No jobs', 'muted'));
     const more = element('button', 'Show more', 'jobs-more');
     more.type = 'button';
     more.setAttribute('aria-label', 'Show more ' + label + ' jobs');
@@ -2443,13 +2509,30 @@ function renderBoard(matches) {
       more.hidden = limit >= cards.length;
       if (focus) next[0]?.querySelector('.job-fold')?.focus();
     }
-    more.onclick = () => showMore(true);
-    entries.onscroll = () => {
-      if (!draggedJob && document.activeElement !== more && entries.isConnected && !mobileBoard.matches &&
-          entries.scrollTop + entries.clientHeight >= entries.scrollHeight - 80) showMore(false);
+    more.onclick = event => showMore(Boolean(event.detail || event.isTrusted));
+    entries.onscroll = event => {
+      const region = event.currentTarget;
+      if (!draggedJob && document.activeElement !== more && region.isConnected && !mobileBoard.matches &&
+          region.scrollTop + region.clientHeight >= region.scrollHeight - 80) showMore(false);
     };
     column.append(title, entries);
     board.append(column);
+  }
+  if (stableBoard) {
+    // Keep headings, scroll regions and visible cards mounted during a filter.
+    for (const column of stableBoard.children) {
+      const replacement = board.querySelector('[data-stage="' + column.dataset.stage + '"]');
+      const heading = column.firstElementChild;
+      if (heading.textContent !== replacement.firstElementChild.textContent) {
+        heading.textContent = replacement.firstElementChild.textContent;
+      }
+      const entries = column.lastElementChild;
+      const next = replacement.lastElementChild;
+      updateFilteredCards(entries, next, next.lastElementChild, filteredJobs);
+      entries.tabIndex = next.tabIndex;
+      entries.onscroll = next.onscroll;
+    }
+    return () => {};
   }
   queue.replaceChildren(board);
   return () => {
@@ -2460,7 +2543,54 @@ function renderBoard(matches) {
     }
   };
 }
-function renderJobs(force = false, revealJob = null) {
+const exitingCards = new WeakMap();
+function updateFilteredCards(container, next, trailing, filteredJobs) {
+  // Job nodes remain in place when they match both the old and new filter.
+  const current = new Map([...container.children].filter(card => card.dataset.job)
+    .map(card => [card.dataset.job, card]));
+  const motion = !matchMedia('(prefers-reduced-motion: reduce)').matches;
+  for (const child of [...container.children]) {
+    if (!child.dataset.job) child.remove();
+  }
+  let entered = 0;
+  let before = container.firstElementChild;
+  for (const fresh of [...next.children]) {
+    const id = fresh.dataset.job;
+    if (!id) continue;
+    const card = current.get(id) || fresh;
+    const exit = exitingCards.get(card);
+    if (exit) {
+      exitingCards.delete(card);
+      exit.cancel();
+      card.inert = false;
+    }
+    while (before?.inert) before = before.nextElementSibling;
+    if (card !== before) container.insertBefore(card, before);
+    before = card.nextElementSibling;
+    if (motion && (!current.has(id) || exit)) card.animate(
+      [{opacity:0,translate:'0 4px'}, {opacity:1,translate:'0 0'}],
+      {duration:280, delay:Math.min(entered++ * 24, 120), easing:'ease-out', fill:'backwards'}
+    );
+    current.delete(id);
+  }
+  for (const card of current.values()) {
+    if (exitingCards.has(card)) continue;
+    if (!motion || !filteredJobs.has(card.dataset.job)) { card.remove(); continue; }
+    card.inert = true;
+    const animation = card.animate([{opacity:1}, {opacity:0}], {duration:215, fill:'forwards'});
+    exitingCards.set(card, animation);
+    animation.onfinish = () => {
+      if (exitingCards.get(card) !== animation) return;
+      exitingCards.delete(card);
+      card.remove();
+    };
+  }
+  for (const child of [...next.children]) {
+    if (!child.dataset.job && child !== trailing) container.append(child);
+  }
+  if (trailing) container.append(trailing);
+}
+function renderJobs(force = false, revealJob = null, filtering = false) {
   if (draggedJob || (!force && (reorderPending || confirmDialog.open))) return;
   const active = jobs.filter(job => activeStates.includes(job.state));
   const history = jobs.filter(job => !activeStates.includes(job.state));
@@ -2470,7 +2600,13 @@ function renderJobs(force = false, revealJob = null) {
   const needsAttention = job => job.state === 'Failed' || job.state === 'Paused'
     || (job.state === 'Queued' && Boolean(job.error));
   const attention = all.filter(needsAttention);
-  const jobsByFilter = {active, attention, history, all};
+  const jobsByFilter = {
+    active, attention, history, all,
+    done: history.filter(job => job.state === 'Finished'),
+    rendering: active.filter(job => job.state === 'Rendering'),
+    queued: active.filter(job => job.state === 'Queued' && !job.error),
+    review: history.filter(job => job.state === 'Complete'),
+  };
   const current = JSON.stringify([filter, jobs, workerOptions, role, rendererID, search, layout, showPreviews, canOpenFolder, visibleLimit, jobSort, boardSelection]);
   if (!force && previous === current) return;
   document.querySelector('#queue-overview').hidden = !jobs.length;
@@ -2484,6 +2620,7 @@ function renderJobs(force = false, revealJob = null) {
     button.setAttribute('aria-pressed', String(key === filter));
     button.textContent = filterNames[key] + ' ' + jobsByFilter[key].length;
   }
+  for (const button of document.querySelectorAll('[data-stage-filter]')) button.setAttribute('aria-pressed', String(button.dataset.stageFilter === filter));
   for (const button of layouts) {
     const selected = button.dataset.layout === layout;
     button.classList.toggle('active', selected);
@@ -2505,20 +2642,25 @@ function renderJobs(force = false, revealJob = null) {
     }
   }
   const visible = matches.slice(0, visibleLimit);
-  document.querySelector('#panel-queue > .toolbar').hidden = !jobs.length;
+  document.querySelector('.queue-chrome > .toolbar').hidden = !jobs.length;
   firstRender.hidden = jobs.length > 0 || rendererID !== 'blender' || !canManageJobs();
   const opened = new Map([...queue.querySelectorAll('article')].map(card => [card.dataset.job,
     [...card.querySelectorAll('details')].filter(item => item.open).map(item => item.querySelector('summary').textContent)]));
   let restoreBoardScroll;
   if (layout === 'board' && jobs.length) {
-    restoreBoardScroll = renderBoard(matches);
+    restoreBoardScroll = renderBoard(matches, filtering ? queue.querySelector('.board') : null, new Set(jobs.map(job => String(job.id))));
   } else {
     const emptyMessage = jobs.length ? 'No jobs in this view.'
       : rendererID === 'after-effects' && canManageJobs() ? 'In After Effects, run the queuetie submission script from File → Scripts.'
       : rendererID && rendererID !== 'blender' && canManageJobs() ? 'Submit a project with submit.py.'
       : 'No jobs yet.';
-    queue.replaceChildren(...(visible.length ? visible.map(jobCard)
-      : firstRender.hidden && rendererID ? [element('p', emptyMessage, 'empty')] : []));
+    const cards = visible.length ? visible.map(jobCard)
+      : firstRender.hidden && rendererID ? [element('p', emptyMessage, 'empty')] : [];
+    if (filtering) {
+      const next = element('div');
+      next.append(...cards);
+      updateFilteredCards(queue, next, null, new Set(jobs.map(job => String(job.id))));
+    } else queue.replaceChildren(...cards);
   }
   if (layout !== 'board' && matches.length > visible.length) {
     const more = element('button', 'Show more jobs', 'jobs-more');
@@ -3052,11 +3194,22 @@ setupWorkerForm.onsubmit = event => {
 document.querySelector('#start-setup').onclick = () => launchSetup(true);
 document.querySelector('#reopen-setup').onclick = () => launchSetup(true);
 function showQueueName(name) {
-  document.querySelector('#queue-title').textContent = name || 'Render queue';
+  document.querySelector('#queue-title').textContent = 'Render queue';
+  document.querySelector('#dashboard-footer').textContent = 'queuetie · ' + (name || 'Local queue');
   document.title = 'queuetie · ' + (name || 'Render queue');
 }
 
-for (const button of filters) button.onclick = () => { filter = button.dataset.filter; resetJobPages(); remember('filter', filter); renderJobs(true); };
+const filterColumns = {attention:'Attention', done:'Finished', rendering:'Rendering', queued:'Queued', review:'Complete'};
+function selectJobFilter(next) {
+  filter = next === filter ? 'all' : next;
+  if (filterColumns[filter]) boardSelection = filterColumns[filter];
+  resetJobPages();
+  remember('filter', filter);
+  renderJobs(true, null, true);
+  if (layout === 'board' && filterColumns[filter]) jumpToBoardColumn();
+}
+for (const button of filters) button.onclick = () => selectJobFilter(button.dataset.filter);
+for (const button of document.querySelectorAll('[data-stage-filter]')) button.onclick = () => selectJobFilter(button.dataset.stageFilter);
 renderJobs(true);
 document.querySelector('#copy-worker-diagnostics').onclick = async () => {
   const field = document.querySelector('#worker-diagnostics-report');
@@ -3112,9 +3265,6 @@ async function poll() {
     if (!studioRenderingSaving && studioRevision === studioRenderingRevision) showStudioRendering(status.studio_rendering);
     showQueueName(status.queue_name);
     document.querySelector('#reopen-setup').hidden = rendererID !== 'blender' || !canManageJobs();
-    if (!nearbySnapshot && role === "admin") {
-      document.querySelector('#nearby-pairing').open = true;
-    }
     showNearby(status.nearby_workers);
     canOpenFolder = !!status.can_open_folder;
     pairingCard.hidden = role !== 'admin';
