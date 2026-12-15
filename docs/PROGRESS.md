@@ -1,5 +1,19 @@
 # Progress
 
+## 2026-12-15 — Windows online updater file replacement
+
+Close the synced temporary JSON file before atomically replacing update status or marker files. Keep the existing formats and queue storage. Initial failures now record the underlying filesystem error in the manager log. Windows Setup remains linked in the update dialog, and the guide and release checklist explain the one-time manual upgrade from affected Windows versions.
+
+On macOS, the metadata replacement test passed, including failure cleanup and preservation of the previous JSON. The disposable desktop supervisor test passed an upgrade and forced rollback with rendered frame preservation. Windows CI now invokes the metadata test. Its Windows result, the packaged Windows upgrade and rollback rehearsal, and publication remain open.
+
+## 2026-12-15 — Failed job finish and card controls
+
+Authorized users can mark failed jobs finished from Job details. Done keeps the original error, logs, and partial frames. The existing finish timestamp and manual-finish retention rules apply. No migration.
+
+Collapsed cards open when clicked or tapped, and a 44 px chevron handles keyboard expansion and collapse. Card transitions respect Reduce Motion. Job action disclosures now have their own row in the dialog.
+
+On macOS, seven dashboard tests, seven storage tests, and two disposable farm tests passed. The farm checks covered failed jobs with zero and partial frames, paused jobs, viewer permissions, and identical partial frame bytes and timestamp after restart. Inline JavaScript syntax passed. Browser checks at desktop and narrow widths, physical touch, and publication remain open.
+
 ## 2026-12-15 — Dashboard render progress and timing
 
 Restored frame progress on active renders and expanded cards with frames. The dashboard uses more of the viewport, Board cards use smaller text, and entries and disclosures have longer fades with Reduce Motion respected.

@@ -22,7 +22,7 @@ TRANSITIONS = {
         state = 'Queued', error = '', next_worker = NULL, retry_count = 0, retry_at = 0
     """),
     "accept": Transition(("Complete",), "state = 'Finished', error = '', next_worker = NULL"),
-    "finish": Transition(ACTIVE, "state = 'Finished'"),
+    "finish": Transition((*ACTIVE, "Failed"), "state = 'Finished'"),
     "abort": Transition(ACTIVE, "state = 'Aborted'"),
     "cancel": Transition(ACTIVE, "state = 'Canceled'"),
     "assign": Transition((*ACTIVE, "Failed"), """

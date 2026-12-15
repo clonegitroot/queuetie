@@ -180,7 +180,17 @@ details[open] > summary { margin-bottom: 7px; }
 .range input { width: 7em; }
 .job-overview { display: grid; gap: 4px; min-width: 0; }
 .job-heading { justify-content: flex-start; flex-wrap: nowrap; }
-.job-fold { padding: 0 4px; min-width: 24px; min-height: 24px; background: transparent; border-color: transparent; }
+.job-fold {
+  display:grid; place-items:center; flex:0 0 44px; inline-size:44px; block-size:44px;
+  padding:0; background:transparent; border-color:transparent; color:var(--muted);
+}
+.job-fold:is(:hover, :focus-visible) { background:var(--accent-wash); color:var(--text); }
+.job-fold-chevron {
+  inline-size:9px; block-size:9px; border:solid currentColor; border-width:2px 2px 0 0;
+  transform:rotate(45deg);
+}
+.job-fold[aria-expanded="true"] .job-fold-chevron { transform:rotate(135deg); }
+.job-card-collapsed { cursor:pointer; }
 .job-heading h3 { min-width: 0; }
 .job-reorder { cursor: grab; touch-action: none; user-select: none; padding: 0 5px; min-height: 24px; border-color: transparent; color: var(--muted); }
 .job-reorder:active { cursor: grabbing; }
@@ -233,7 +243,6 @@ article.job-card-compact { padding-block: 4px; }
   #board-status-field:not([hidden]) { display: flex; }
   .queue-chrome > .toolbar :is(button, input, select), #queue .job-fold,
   #queue .jobs-more { min-height: 44px; }
-  #queue .job-fold { min-width: 44px; }
   .queue-chrome > .toolbar .controls { flex-basis: 100%; }
   #job-search { width: 100%; }
   .board { grid-template-columns: minmax(0, 1fr); overflow: visible; }
@@ -438,7 +447,7 @@ h3 { font-size: 16px; }
 .board-entries { padding:2px; }
 .job-card, .settings-card, .connection-card, .workers { box-shadow:none; border-radius:var(--panel-radius); padding:var(--panel-padding); }
 .board .job-card { padding:10px; margin-bottom:8px; }
-.job-heading { justify-content:flex-start; margin-block:3px; gap:6px; }
+.job-heading { justify-content:flex-start; margin:0; gap:6px; }
 .job-heading .job-fold { order:1; margin-inline-start:auto; }
 .job-stats { justify-content:flex-start; }
 .job-card progress { margin-top:8px; height:8px; }
@@ -574,6 +583,7 @@ button.danger { color:var(--danger); border-color:var(--danger); background:var(
 #job-dialog .job-details > details { border-top:1px solid var(--line); margin-top:10px; padding-top:10px; }
 #job-dialog .job-details > .job-note { margin:8px 0; }
 #job-dialog .job-actions > summary { color:var(--text); }
+#job-dialog .job-action-list > details { flex-basis:100%; min-width:0; }
 #job-dialog .job-recovery { margin:8px 0; }
 #priority-picker {
   position:fixed; z-index:20; inset:auto; margin:0; width:min(190px,calc(100vw - 16px));
@@ -2171,7 +2181,8 @@ updateButton.onclick = async () => {
       updateLinks.append(link);
     };
     for (const [platform, link] of Object.entries(result.downloads || {})) {
-      addLink('Download for ' + platform, link);
+      const windowsSetup = link.endsWith('/queuetie-windows-setup.exe');
+      addLink(windowsSetup ? 'Download Windows Setup' : 'Download for ' + platform, link);
     }
     addLink('GitHub Releases', result.release);
   } catch (error) {
@@ -2584,7 +2595,10 @@ function jobCard(job) {
   state.dataset.state = job.state;
   const collapsed = collapsedJobs.has(job.id) || (job.state === 'Finished' && !expandedJobs.has(job.id));
   const compact = collapsed && job.state === 'Finished';
-  const fold = element('button', collapsed ? '▸' : '▾', 'job-fold');
+  const fold = element('button', '', 'job-fold');
+  const chevron = element('span', '', 'job-fold-chevron');
+  chevron.setAttribute('aria-hidden', 'true');
+  fold.append(chevron);
   fold.type = 'button';
   fold.setAttribute('aria-expanded', String(!collapsed));
   fold.setAttribute('aria-label', (collapsed ? 'Expand ' : 'Collapse ') + job.name);
@@ -2599,13 +2613,20 @@ function jobCard(job) {
     rememberJobFolds();
     replaceFoldedCard(card, jobs.find(item => item.id === job.id) || job, !collapsed);
   };
+  if (collapsed) {
+    card.classList.add('job-card-collapsed');
+    card.onclick = event => {
+      if (event.defaultPrevented || event.target.closest('button, a, input, select, textarea, label, summary, [contenteditable]')) return;
+      fold.click();
+    };
+  }
   heading.append(fold, element('h3', job.name + (job.mode === 'test' ? ' · Test frames' : '')));
   if (compact) {
     card.classList.add('job-card-compact');
     card.append(state, heading);
     return card;
   }
-  const missingAsset = /\bmissing (?:linked )?assets?\b/i.test(job.error || '');
+  const missingAsset = job.state !== 'Finished' && /\bmissing (?:linked )?assets?\b/i.test(job.error || '');
   const progress = element('progress');
   progress.hidden = !job.frames.length && !['Rendering', 'Paused'].includes(job.state);
   progress.max = job.total;
@@ -2621,7 +2642,7 @@ function jobCard(job) {
   if (job.frames.length || !progress.hidden) stats.append(element('small', frameCount + ' · ' + format));
   if (stats.children.length) overview.append(stats);
   overview.append(progress);
-  if (job.error) overview.append(element('p', job.error, 'job-note'));
+  if (job.error && job.state !== 'Finished') overview.append(element('p', job.error, 'job-note'));
   else if (job.waiting_for) overview.append(element('p', job.waiting_for, 'job-note'));
   if (job.assigned_machines?.length) {
     const machines = job.assigned_machines;
@@ -2666,7 +2687,9 @@ function jobCard(job) {
   jobDetails.append(state.cloneNode(true));
   jobDetails.append(jobTiming(job));
   if (job.waiting_for && !job.error) jobDetails.append(element('p', job.waiting_for, 'job-note'));
-  if (job.error && !missingAsset) jobDetails.append(element('p', job.error, 'job-note'));
+  if (job.error && !missingAsset) {
+    jobDetails.append(element('p', (job.state === 'Finished' ? 'Previous issue · ' : '') + job.error, 'job-note'));
+  }
   const tasks = jobProgress(job);
   const showJobDetails = event => showJobInspector(job, event.currentTarget, card, jobDetails, status);
   const markInspectorEntry = (button, entry) => {
@@ -2845,17 +2868,25 @@ function jobCard(job) {
   if (job.state === 'Failed') {
     (missingAsset ? advanced : actions).append(actionButton('Retry remaining frames', status, () => change('resume'), missingAsset ? '' : 'primary'));
   }
+  if (activeStates.includes(job.state) || job.state === 'Failed') {
+    advanced.append(actionButton('Mark finished', status, async () => {
+      const failed = job.state === 'Failed';
+      const frames = job.frames.length + ' of ' + job.total + ' frames delivered.';
+      const message = failed
+        ? frames + ' Move this job to Done for reference? Automatic cleanup will skip it.'
+        : 'Stop this job? ' + frames + ' Automatic cleanup will skip it.';
+      if (!await confirmAction(failed ? 'Mark finished' : 'Stop and mark finished', message)) return;
+      await request('/stop', 'stop', {id:job.id, state:'Finished'});
+      if (jobInspection?.id === job.id) jobDialog.close();
+    }));
+  }
   if (activeStates.includes(job.state)) {
-    for (const [label, target] of [['Mark finished','Finished'], ['Abort','Aborted']]) {
-      const stop = async () => {
-        if (target === 'Finished' && !await confirmAction('Stop and mark finished',
-          'Stop this job with ' + job.frames.length + ' of ' + job.total + ' frames delivered? Automatic cleanup will skip it.')) return;
-        if (target === 'Aborted' && !await confirmAction('Abort job',
-          'Stop rendering ' + job.name + '? Already delivered frames are kept.', true)) return;
-        return request('/stop', 'stop', {id: job.id, state: target});
-      };
-      advanced.append(actionButton(label, status, stop, target === 'Aborted' ? 'danger' : ''));
-    }
+    advanced.append(actionButton('Abort', status, async () => {
+      if (await confirmAction('Abort job',
+          'Stop rendering ' + job.name + '? Already delivered frames are kept.', true)) {
+        return request('/stop', 'stop', {id:job.id, state:'Aborted'});
+      }
+    }, 'danger'));
   }
   if (job.state !== 'Rendering') {
     advanced.append(actionButton('Delete job', status, async () => {
@@ -3068,7 +3099,11 @@ function replaceFoldedCard(card, job, collapsing) {
   card.replaceWith(next);
   const target = next.getBoundingClientRect().height;
   next.querySelector('.job-fold').focus({preventScroll:true});
-  if (reducedMotion.matches || Math.abs(target - from) < 1) return;
+  if (reducedMotion.matches) return;
+  const angles = collapsing ? [135, 45] : [45, 135];
+  next.querySelector('.job-fold-chevron').animate(angles.map(angle => ({transform:`rotate(${angle}deg)`})),
+    {duration:dashboardMotion.duration, easing:dashboardMotion.easing});
+  if (Math.abs(target - from) < 1) return;
 
   // Fade the outgoing face of the card while its available space closes.
   let ghost;

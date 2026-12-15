@@ -535,9 +535,26 @@ class FarmTest(unittest.TestCase):
         marked = self.submit("Manually finished")
         legacy = self.submit("Legacy finish")
         aborted = self.submit("Aborted")
+        failed_empty = self.submit("Failed with no frames")
+        failed_partial = self.submit("Failed with partial frames")
+        data_root = Path(self.environment["QUEUETIE_DATA"])
+        frame = data_root / failed_partial / "frame_0001.png"
+        frame.write_bytes(b"fixture frame contents")
+        snapshot = frame.read_bytes(), frame.stat().st_mtime_ns
+        with closing(sqlite3.connect(data_root / "queue.sqlite")) as db, db:
+            db.executemany("UPDATE jobs SET state='Failed', error='Missing linked asset' WHERE id=?",
+                           [(failed_empty,), (failed_partial,)])
         self.assertIsNone(self.job(marked)["finished_at"])
+        self.request("/queue-action", "queue", id=marked, action="pause")
         self.request("/stop", "stop", id=marked, state="Finished")
         self.request("/stop", "stop", id=aborted, state="Aborted")
+        with self.assertRaises(HTTPError) as rejected:
+            self.request("/stop", "stop", id=failed_partial, state="Aborted")
+        self.assertEqual(rejected.exception.code, 409)
+        rejected.exception.close()
+        self.assertEqual(self.job(failed_partial)["state"], "Failed")
+        for failed in (failed_empty, failed_partial):
+            self.request("/stop", "stop", id=failed, state="Finished")
         timestamp = self.job(marked)["finished_at"]
         self.assertGreater(timestamp, 0)
         self.assertIsNone(self.job(marked)["accepted_at"])
@@ -551,6 +568,13 @@ class FarmTest(unittest.TestCase):
         self.manager = self.start_manager()
         self.assertEqual(self.job(marked)["finished_at"], timestamp)
         self.assertIsNone(self.job(legacy)["finished_at"])
+        for failed in (failed_empty, failed_partial):
+            job = self.job(failed)
+            self.assertEqual((job["state"], job["error"]), ("Finished", "Missing linked asset"))
+            self.assertGreater(job["finished_at"], 0)
+            self.assertIsNone(job["accepted_at"])
+        self.assertEqual(self.job(failed_partial)["frames"], [frame.name])
+        self.assertEqual((frame.read_bytes(), frame.stat().st_mtime_ns), snapshot)
 
     def test_retention_expires_accepted_jobs_and_preserves_delivery(self):
         self.start_bars_batch()
@@ -1886,6 +1910,10 @@ queuetie.main()
             self.assertEqual(response.status, 204)
         self.gateway_headers["X-Queuetie-Role"] = "viewer"
         self.assertEqual(self.request("/workers")["role"], "viewer")
+        with self.assertRaises(HTTPError) as forbidden:
+            self.request("/stop", "stop", id="fixture", state="Finished")
+        self.assertEqual(forbidden.exception.code, 403)
+        forbidden.exception.close()
         with self.assertRaises(HTTPError) as forbidden:
             self.request("/scratch", "scratch", days=1, clean=1)
         self.assertEqual(forbidden.exception.code, 403)

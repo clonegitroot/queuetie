@@ -32,14 +32,17 @@ def read_json(path, default=None):
 
 
 def save_json(path, data):
-    with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent, delete=False) as handle:
-        temp = Path(handle.name)
-        try:
+    temp = None
+    try:
+        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent, delete=False) as handle:
+            temp = Path(handle.name)
             json.dump(data, handle)
             handle.flush()
             os.fsync(handle.fileno())
-            temp.replace(path)
-        finally:
+        # Windows needs the temporary file closed before it can be renamed.
+        temp.replace(path)
+    finally:
+        if temp is not None:
             temp.unlink(missing_ok=True)
     if os.name != "nt":
         directory = os.open(path.parent, os.O_RDONLY)

@@ -2928,8 +2928,9 @@ class Handler(BaseHTTPRequestHandler):
             try:
                 status(root, "downloading", version=version)
                 threading.Thread(target=stage_studio_update, args=(self.server, root, version), daemon=True).start()
-            except (OSError, RuntimeError):
+            except (OSError, RuntimeError) as exc:
                 self.server.studio_update_lock.release()
+                print(f"Could not write manager update status: {exc}", file=sys.stderr, flush=True)
                 self.respond(500, {"error": "The manager update folder is unavailable."})
                 return
             self.respond(202, {"state": "downloading", "version": version})
@@ -3356,7 +3357,7 @@ class Handler(BaseHTTPRequestHandler):
             if updated:
                 self.respond(200, {"state": state})
             else:
-                self.respond(409, {"error": "This job is no longer queued or rendering"})
+                self.respond(409, {"error": "This job’s current state no longer allows that action."})
             return
         if url.path == "/requeue" and self.valid_host() and (self.headers.get("X-Queuetie-Action") or self.headers.get("X-Queuety-Action")) == "requeue":
             self.requeue(parse_qs(url.query))

@@ -181,8 +181,6 @@ Open **Workers → Render performance** to see completed-frame timings by worker
 
 ## Monitor a busy queue
 
-Render cards show completed frames as a progress bar. Open **Job details** to see render start, end, and elapsed duration. The duration includes pauses and retries after the first dispatch, and ends when the job is ready to review. Older jobs may have blank timing fields.
-
 Choose **Needs attention** to find paused and failed jobs and queued jobs
 with a reported blocker. The board groups those jobs in the same column.
 Use the priority selector on an active job to move it ahead of lower-priority
@@ -250,6 +248,11 @@ candidate fails to start. Queue data stays in the selected queue folder.
 
 A one-time manual installation of the 0.3 launcher enables this feature
 on older desktop installations. The dashboard updates the manager runtime.
+If Windows shows **The manager update folder is unavailable**, let the
+current render finish, quit queuetie from the notification area, and back
+up the stopped queue. Download **Windows Setup** from the update dialog
+or [GitHub Releases](https://github.com/clonegitroot/queuetie/releases),
+install it over the existing installation, and reopen the same queue.
 Use the platform installer for changes to native launcher or worker-only
 packages, Blender, and already-installed Blender extensions. Use the
 Container Station image for changes to a studio's supervisor or gateway.

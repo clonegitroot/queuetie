@@ -144,9 +144,19 @@ test('job cards group output controls and separate primary actions from secondar
   assert.equal(find(failed, node => node.className === 'job-note').textContent, 'Missing linked asset · concrete_basecolor.exr');
   assert.ok(find(find(failed, node => node.className === 'job-controls'), node => node.textContent === 'See what’s missing'));
   assert.ok(find(find(failed, node => node.className === 'job-actions'), node => node.textContent === 'Retry remaining frames'));
+  assert.ok(find(failed, node => node.textContent === 'Mark finished'));
+  assert.equal(find(failed, node => node.textContent === 'Abort'), undefined);
+  assert.equal(failed.onclick, undefined);
   const done = {...model, state:'Finished', frames:Array(20).fill('frame.png'),
     render_started_at:1000, render_ended_at:4724};
-  assert.equal(find(context.jobCard(done), node => node.tag === 'progress'), undefined);
+  const collapsed = context.jobCard(done);
+  assert.equal(find(collapsed, node => node.tag === 'progress'), undefined);
+  let clicked = 0;
+  find(collapsed, node => node.className === 'job-fold').click = () => clicked++;
+  collapsed.onclick({target:{closest:() => true}});
+  assert.equal(clicked, 0);
+  collapsed.onclick({target:{closest:() => null}});
+  assert.equal(clicked, 1);
   context.expandedJobs.add(done.id);
   const expanded = context.jobCard(done);
   const progress = find(expanded, node => node.tag === 'progress');
@@ -161,11 +171,16 @@ test('job cards group output controls and separate primary actions from secondar
   const startingProgress = find(starting, node => node.tag === 'progress');
   assert.equal(startingProgress.hidden, false);
   assert.equal(startingProgress.value, 0);
+  const historical = context.jobCard({...done, error:'Missing linked asset'});
+  assert.ok(find(historical, node => node.textContent === 'Previous issue · Missing linked asset'));
+  assert.ok(find(historical, node => node.textContent === 'Job details'));
+  assert.equal(find(historical, node => node.textContent === 'See what’s missing'), undefined);
   context.role = 'viewer';
   const viewerCard = context.jobCard({...model, state:'Rendering'});
   assert.equal(find(viewerCard, node => node.className === 'job-controls').children.length, 0);
   assert.equal(find(viewerCard, node => node.className === 'job-actions').hidden, true);
   assert.equal(find(viewerCard, node => node.className === 'job-priority'), undefined);
+  assert.equal(find(context.jobCard({...model, state:'Failed'}), node => node.textContent === 'Mark finished'), undefined);
   assert.ok(find(viewerCard, node => node.textContent === 'Copy folder path'));
 });
 

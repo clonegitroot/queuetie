@@ -30,6 +30,11 @@ updater and refresh both Vibes locales separately.
 
 ## Online manager runtime updates
 
+For the first stable release containing the Windows updater file replacement
+fix, tell users who see **The manager update folder is unavailable** to back
+up their stopped queue and run the fixed Windows Setup once. They can then
+reopen their existing queue and use the online updater for later releases.
+
 Generate `queuetie-studio-update.zip` in the isolated release checkout with
 `python3 packaging/package-studio-update.py`. Include it in the checksums and
 publish it as a stable release asset only after verifying the upgrade and

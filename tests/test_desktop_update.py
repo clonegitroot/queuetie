@@ -13,9 +13,38 @@ import tempfile
 import time
 import unittest
 from urllib.request import Request, urlopen
+from unittest.mock import patch
 from zipfile import ZipFile
 
 ROOT = Path(__file__).resolve().parents[1]
+
+
+class UpdateMetadataTest(unittest.TestCase):
+    def test_writes_and_replaces_status_and_markers(self):
+        sys.path.insert(0, str(ROOT))
+        self.addCleanup(sys.path.remove, str(ROOT))
+        from studio_update import read_json, save_json, status
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for name in ("status.json", "pending.json", "active.json"):
+                with self.subTest(name=name):
+                    path = root / name
+                    if name == "status.json":
+                        status(root, "downloading", version="0.4.8")
+                        status(root, "installed", version="0.4.9")
+                        expected = {"state": "installed", "version": "0.4.9"}
+                    else:
+                        save_json(path, {"version": "0.4.8"})
+                        expected = {"version": "0.4.9"}
+                        save_json(path, expected)
+                    self.assertEqual(read_json(path), expected)
+                    with patch.object(Path, "replace", side_effect=PermissionError("fixture")):
+                        with self.assertRaises(PermissionError):
+                            save_json(path, {"version": "0.4.10"})
+                    self.assertEqual(read_json(path), expected)
+                    path.unlink()
+                    self.assertEqual(list(root.iterdir()), [])
 
 
 class DesktopUpdateTest(unittest.TestCase):
