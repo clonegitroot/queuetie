@@ -55,6 +55,7 @@ def migrate(db, renderer_id, *, allow_untagged_jobs=True):
     db.execute("""CREATE INDEX IF NOT EXISTS running_manager_attempts ON attempts(job_id)
                   WHERE state='Running' AND executor='Manager'""")
     add_columns(db, "jobs", (("accepted_at", "REAL"), ("allow_file_outputs", "INTEGER NOT NULL DEFAULT 0")))
+    add_columns(db, "jobs", (("render_started_at", "REAL"), ("render_ended_at", "REAL")))
     add_columns(db, "render_settings", (("queue_name", "TEXT NOT NULL DEFAULT ''"),))
     saved_renderer = db.execute("SELECT renderer_id FROM render_settings WHERE id = 1").fetchone()[0]
     if saved_renderer and saved_renderer != renderer_id:

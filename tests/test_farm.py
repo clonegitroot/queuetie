@@ -557,8 +557,12 @@ class FarmTest(unittest.TestCase):
         destination = self.root / "delivery" / "render-####.png"
         finished = self.submit_bars(1, str(destination))
         self.until(lambda: self.job(finished)["state"] == "Complete")
+        rendered = self.job(finished)
+        self.assertGreater(rendered["render_started_at"], 0)
+        self.assertGreaterEqual(rendered["render_ended_at"], rendered["render_started_at"])
         self.request("/queue-action", "queue", id=finished, action="accept")
         accepted = self.job(finished)
+        self.assertEqual(accepted["render_ended_at"], rendered["render_ended_at"])
         self.assertGreater(accepted["finished_at"], 0)
         self.assertEqual(accepted["finished_at"], accepted["accepted_at"])
         review = self.submit_bars(1)

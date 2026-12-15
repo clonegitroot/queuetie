@@ -181,6 +181,8 @@ Open **Workers → Render performance** to see completed-frame timings by worker
 
 ## Monitor a busy queue
 
+Render cards show completed frames as a progress bar. Open **Job details** to see render start, end, and elapsed duration. The duration includes pauses and retries after the first dispatch, and ends when the job is ready to review. Older jobs may have blank timing fields.
+
 Choose **Needs attention** to find paused and failed jobs and queued jobs
 with a reported blocker. The board groups those jobs in the same column.
 Use the priority selector on an active job to move it ahead of lower-priority

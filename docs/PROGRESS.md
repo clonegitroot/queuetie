@@ -1,5 +1,13 @@
 # Progress
 
+## 2026-12-15 — Dashboard render progress and timing
+
+Restored frame progress on active renders and expanded cards with frames. The dashboard uses more of the viewport, Board cards use smaller text, and entries and disclosures have longer fades with Reduce Motion respected.
+
+Existing queues gain two nullable render timestamps on open. Timing starts at first recorded dispatch and ends when the manager moves the render to Ready to review. Elapsed duration includes pauses and retries after that start. Historical timestamps are left blank where unavailable. Acceptance and finish-date sorting still use the existing finish fields.
+
+Verified on macOS with seven dashboard tests, seven storage tests, two disposable farm tests, and an inline JavaScript syntax check. Browser visual acceptance and packaging remain open.
+
 ## 2026-12-13 — 0.4.0 development · A, delivery protection, open
 
 Implemented create-only frame installation with journal recovery, acceptance-based retention and a manager-side Blender File Output check. See [decision 007](decisions/007-delivery-protection.md). Schema 4 adds nullable jobs.accepted_at on open. No legacy acceptance inferred. Drain and back up the stopped queue and external deliveries. Disable retention before rollback. No publication or deployment.

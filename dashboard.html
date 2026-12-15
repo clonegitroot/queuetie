@@ -359,11 +359,11 @@ dialog { max-height: 94dvh; overflow: auto; }
   --panel-radius: 12px;
   --panel-padding: 15px;
   --dialog-padding: 22px;
-  --motion-duration: 280ms;
-  --motion-exit: 160ms;
+  --motion-duration: 340ms;
+  --motion-exit: 210ms;
   --motion-step: 24ms;
   --motion-offset: 4px;
-  --motion-easing: cubic-bezier(.22,.74,.28,1);
+  --motion-easing: cubic-bezier(.25,.55,.3,1);
 }
 @media (prefers-reduced-motion: no-preference) {
   @keyframes dashboard-enter {
@@ -400,7 +400,7 @@ dialog { max-height: 94dvh; overflow: auto; }
 }
 body { max-width: none; padding: 0; }
 body > header { width: 100%; min-height: 72px; background: var(--dashboard-header); justify-content: center; gap: 0; }
-.dashboard-top, body > main, .dashboard-footer, #queue-switch-status { width: 100%; max-width: 1220px; margin-inline: auto; padding-inline: 28px; }
+.dashboard-top, body > main, .dashboard-footer, #queue-switch-status { width: 100%; max-width: 1800px; margin-inline: auto; padding-inline: clamp(16px, 2.5vw, 40px); }
 .dashboard-top { display:flex; flex-wrap:wrap; align-items:center; gap: 9px 26px; padding-block: 12px; }
 .dashboard-top .tabs { flex: 1; margin: 0; }
 .brand { font-size: 23px; font-weight: 780; letter-spacing: -.08em; }
@@ -465,7 +465,7 @@ h3 { font-size: 16px; }
   .toolbar .controls:last-child { justify-content:flex-start; }
   #job-search { flex:1; width:auto; min-width:0; }
   #board-status-field:not([hidden]) { display:flex; }
-  .board { grid-template-columns:repeat(5,minmax(205px,65%)); overflow:auto hidden; scroll-snap-type:x proximity; }
+  .board { grid-template-columns:repeat(5,minmax(205px,72%)); overflow:auto hidden; scroll-snap-type:x proximity; }
   .board-column { scroll-snap-align:start; }
 }
 @media (max-height: 600px) {
@@ -525,6 +525,12 @@ a.quiet { padding:8px 12px; border-radius:8px; text-decoration:none; }
 #workers .worker-state { justify-self:start; width:max-content; max-width:100%; padding:2px 8px; border-radius:20px; font-size:12px; font-weight:680; letter-spacing:.015em; color:var(--state-text,var(--muted)); background:var(--state-bg,var(--raised)); }
 article .state { display:inline-block; justify-self:start; align-self:flex-start; width:max-content; max-width:100%; vertical-align:top; line-height:1.5; letter-spacing:.015em; }
 .board-column > h2 { width:100%; }
+.board .job-heading h3 { font-size:14px; line-height:1.35; }
+.board .job-card :is(.job-stats, .job-note, .job-toolbar button) { font-size:13px; }
+.board .job-stats small { font-size:inherit; }
+.job-timing { display:grid; grid-template-columns:auto minmax(0,1fr); gap:4px 12px; margin:10px 0; font-size:13px; }
+.job-timing dt { color:var(--muted); }
+.job-timing dd { margin:0; font-variant-numeric:tabular-nums; }
 .board-entries > .muted { padding:0 2px; font-size:13px; }
 #queue > .job-card { margin-bottom:8px; }
 .job-toolbar { gap:8px; }
@@ -2548,6 +2554,28 @@ function priorityButton(job) {
   return button;
 }
 
+function jobTiming(job) {
+  const timing = element('dl', '', 'job-timing');
+  const {render_started_at: start, render_ended_at: end} = job;
+  const timestamp = seconds => Number.isFinite(seconds) ? new Date(seconds * 1000).toLocaleString() : '—';
+  let duration = '—';
+  if (Number.isFinite(start) && Number.isFinite(end) && end >= start) {
+    const seconds = Math.floor(end - start);
+    const hours = Math.floor(seconds / 3600);
+    const minutes = Math.floor(seconds / 60) % 60;
+    duration = [hours && hours + ' h', (hours || minutes) && minutes + ' min', seconds % 60 + ' s']
+      .filter(Boolean).join(' ');
+  }
+  for (const [label, value] of [
+    ['Render started', timestamp(start)],
+    ['Render ended', timestamp(end)],
+    ['Elapsed duration', duration],
+  ]) {
+    timing.append(element('dt', label), element('dd', value));
+  }
+  return timing;
+}
+
 function jobCard(job) {
   const card = element('article', '', 'job-card');
   card.dataset.job = job.id;
@@ -2579,7 +2607,7 @@ function jobCard(job) {
   }
   const missingAsset = /\bmissing (?:linked )?assets?\b/i.test(job.error || '');
   const progress = element('progress');
-  progress.hidden = !['Rendering', 'Paused'].includes(job.state);
+  progress.hidden = !job.frames.length && !['Rendering', 'Paused'].includes(job.state);
   progress.max = job.total;
   progress.value = job.frames.length;
   progress.setAttribute('aria-label', 'Frames rendered');
@@ -2636,6 +2664,7 @@ function jobCard(job) {
   output.append(element('summary', 'Output'));
   settings.append(element('summary', 'Render settings'), options);
   jobDetails.append(state.cloneNode(true));
+  jobDetails.append(jobTiming(job));
   if (job.waiting_for && !job.error) jobDetails.append(element('p', job.waiting_for, 'job-note'));
   if (job.error && !missingAsset) jobDetails.append(element('p', job.error, 'job-note'));
   const tasks = jobProgress(job);
@@ -3105,7 +3134,7 @@ function updateFilteredCards(container, next, trailing, filteredJobs) {
     const height = card.getBoundingClientRect().height;
     const animation = card.animate([
       {opacity:1, height:height + 'px', overflow:'hidden', offset:0},
-      {opacity:0, height:height + 'px', overflow:'hidden', offset:0.62},
+      {opacity:0.12, height:height * 0.8 + 'px', overflow:'hidden', offset:0.55},
       {opacity:0, height:'0px', paddingBlock:'0px', marginBlock:'0px', borderBlockWidth:'0px', overflow:'hidden', offset:1},
     ], {duration:dashboardMotion.duration, fill:'forwards', easing:dashboardMotion.easing});
     exitingCards.set(card, animation);

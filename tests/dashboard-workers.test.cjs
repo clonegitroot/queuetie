@@ -144,10 +144,23 @@ test('job cards group output controls and separate primary actions from secondar
   assert.equal(find(failed, node => node.className === 'job-note').textContent, 'Missing linked asset · concrete_basecolor.exr');
   assert.ok(find(find(failed, node => node.className === 'job-controls'), node => node.textContent === 'See what’s missing'));
   assert.ok(find(find(failed, node => node.className === 'job-actions'), node => node.textContent === 'Retry remaining frames'));
-  const done = {...model, state:'Finished'};
+  const done = {...model, state:'Finished', frames:Array(20).fill('frame.png'),
+    render_started_at:1000, render_ended_at:4724};
   assert.equal(find(context.jobCard(done), node => node.tag === 'progress'), undefined);
   context.expandedJobs.add(done.id);
-  assert.ok(find(context.jobCard(done), node => node.tag === 'progress'));
+  const expanded = context.jobCard(done);
+  const progress = find(expanded, node => node.tag === 'progress');
+  assert.equal(progress.hidden, false);
+  assert.equal(progress.value, 20);
+  assert.equal(progress.max, 20);
+  const timing = find(expanded, node => node.className === 'job-timing');
+  assert.deepEqual(timing.children.filter(node => node.tag === 'dt').map(node => node.textContent),
+    ['Render started', 'Render ended', 'Elapsed duration']);
+  assert.equal(timing.children.at(-1).textContent, '1 h 2 min 4 s');
+  const starting = context.jobCard({...model, state:'Rendering', frames:[]});
+  const startingProgress = find(starting, node => node.tag === 'progress');
+  assert.equal(startingProgress.hidden, false);
+  assert.equal(startingProgress.value, 0);
   context.role = 'viewer';
   const viewerCard = context.jobCard({...model, state:'Rendering'});
   assert.equal(find(viewerCard, node => node.className === 'job-controls').children.length, 0);

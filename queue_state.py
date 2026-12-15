@@ -1,6 +1,7 @@
 """Manager-owned job transitions and queue order."""
 
 from dataclasses import dataclass
+from time import time
 
 
 QUEUE_ORDER = "priority DESC, COALESCE(queue_position, rowid), rowid"
@@ -15,7 +16,7 @@ class Transition:
 
 ACTIVE = ("Queued", "Rendering", "Paused")
 TRANSITIONS = {
-    "start": Transition(("Queued",), "state = 'Rendering', error = ''"),
+    "start": Transition(("Queued",), "state = 'Rendering', error = '', render_started_at = COALESCE(render_started_at, :now)"),
     "pause": Transition(("Queued", "Rendering"), "state = 'Paused', error = '', next_worker = NULL"),
     "resume": Transition(("Paused", "Failed"), """
         state = 'Queued', error = '', next_worker = NULL, retry_count = 0, retry_at = 0
@@ -32,7 +33,7 @@ TRANSITIONS = {
     "apply_assignment": Transition(("Rendering",), """
         state = 'Queued', error = '', worker_target = next_worker, next_worker = NULL, retry_count = 0, retry_at = 0
     """, pending_assignment=True),
-    "complete": Transition(("Rendering",), "state = 'Complete', error = ''"),
+    "complete": Transition(("Rendering",), "state = 'Complete', error = '', render_ended_at = :now"),
     "wait": Transition(("Rendering",), "state = 'Queued', error = :value"),
     "fail": Transition(("Rendering",), "state = 'Failed', error = :value"),
     "recover": Transition(("Rendering",), """
@@ -51,6 +52,8 @@ def transition(db, action, job_id=None, *, value=None):
     params = {f"source{index}": state for index, state in enumerate(rule.sources)}
     sources = ", ".join(f":{name}" for name in params)
     params.update(id=job_id, value=value)
+    if action in ("start", "complete"):
+        params["now"] = time()
     where = f"state IN ({sources})"
     if job_id is not None:
         where += " AND id = :id"
