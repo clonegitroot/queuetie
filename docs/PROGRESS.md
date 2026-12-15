@@ -922,3 +922,31 @@ Stable v0.4.3 targets af8f599. All nine public packages matched the release mani
 The manager now considers a finished worker for an active Smart job before admitting a queued job of equal or lower priority. It reserves a compatible helper until a frame is published and rechecks the timing benefit and availability at the handoff. The predicted finish accounts for render speed and scene reload time. The existing replan retires the old assignment before issuing a new split. Single frames and uneconomical short tails stay with their owner. Deferred delivery keeps its durable allocation. No schema or worker protocol changes.
 
 On macOS, 19 targeted tests passed including the roughly 200-frame case after a recent speed replan, priority, helper timeout, stale upload rejection, published bytes, real Blender delivery and deferred reconnect. The seven focused handoff and sizing checks also passed after the final reservation changes, along with six dashboard tests. Physical farm timing remains unverified. Local changes only.
+
+## 2026-12-15 — Sortable dashboard Board and List
+
+Board and List remember independent sorts. Display sorting leaves dispatch
+ordering and same-priority manual moves with the manager. Desktop Board columns
+scroll independently and load 20 cards at a time. At widths up to 750 CSS
+pixels, the status selector displays one column with normal page scrolling and
+a Show more control. Done cards open on demand and remember explicit choices.
+
+There is no schema migration. The additive `/jobs.finished_at` projection uses
+the existing acceptance timestamp or a successful manual finish event stored
+in the existing activity table. Older manually finished jobs with no timestamp
+sort last in both date directions. Manual finishes remain outside the
+acceptance-based retention policy.
+
+Verified on macOS 27.3 arm64 with Python 3.12 and the in-app browser. The
+disposable 61-job queue exercised the desktop height cap and keyboard-driven
+scroll loading, 320-pixel portrait and 667-pixel landscape layouts, separate
+sort preferences, zero-result counts, mobile pagination, and opening Done job
+actions and a frame preview. All seven dashboard tests and three focused farm
+tests passed, including repeated-stop rejection, date persistence across
+restart, legacy unknown dates, accepted-job retention, and queue reordering.
+The light and dark status color pairs calculated to at least 5.73:1 contrast.
+Dashboard JavaScript syntax and Python compilation passed.
+
+Physical phone touch and screen-reader testing, visual dark-mode verification,
+and scroll preservation across a changing live render remain open. Local source
+change only.

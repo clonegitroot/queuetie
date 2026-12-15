@@ -2748,7 +2748,17 @@ class Handler(BaseHTTPRequestHandler):
             return
         if path == "/jobs":
             with database() as db:
-                jobs = [dict(row) for row in db.execute("SELECT rowid AS sequence, * FROM jobs ORDER BY rowid DESC")]
+                jobs = [dict(row) for row in db.execute("""
+                    SELECT jobs.rowid AS sequence, jobs.*,
+                           CASE WHEN jobs.state = 'Finished'
+                                THEN COALESCE(jobs.accepted_at, stopped.occurred) END AS finished_at
+                    FROM jobs
+                    LEFT JOIN (
+                        SELECT job_id, MAX(occurred) AS occurred FROM activity
+                        WHERE route = 'Marked finished' GROUP BY job_id
+                    ) AS stopped ON stopped.job_id = jobs.id
+                    ORDER BY jobs.rowid DESC
+                """)]
                 local_jobs = {row[0] for row in db.execute(
                     "SELECT job_id FROM attempts WHERE state='Running' AND executor='Manager'")}
             pairing = self.server.pairing
@@ -3340,6 +3350,9 @@ class Handler(BaseHTTPRequestHandler):
                 return
             with database() as db:
                 updated = queue_state.transition(db, "finish" if state == "Finished" else "abort", identifier)
+                if updated and state == "Finished":
+                    db.execute("INSERT INTO activity VALUES (?, ?, ?, ?)",
+                               (user[0], "Marked finished", identifier, time()))
             if updated:
                 self.respond(200, {"state": state})
             else:

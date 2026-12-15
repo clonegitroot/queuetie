@@ -530,12 +530,37 @@ class FarmTest(unittest.TestCase):
         self.assertIn("already exists", self.job(job)["error"])
         self.assertEqual((target.read_bytes(), target.stat().st_mtime_ns), (b"previous delivery", stamp))
 
+    def test_finished_dates_keep_manual_finishes_out_of_retention(self):
+        self.request("/workstation?action=pause", "workstation")
+        marked = self.submit("Manually finished")
+        legacy = self.submit("Legacy finish")
+        aborted = self.submit("Aborted")
+        self.assertIsNone(self.job(marked)["finished_at"])
+        self.request("/stop", "stop", id=marked, state="Finished")
+        self.request("/stop", "stop", id=aborted, state="Aborted")
+        timestamp = self.job(marked)["finished_at"]
+        self.assertGreater(timestamp, 0)
+        self.assertIsNone(self.job(marked)["accepted_at"])
+        self.assertIsNone(self.job(aborted)["finished_at"])
+        with self.assertRaises(HTTPError) as repeated:
+            self.request("/stop", "stop", id=marked, state="Finished")
+        self.assertEqual(repeated.exception.code, 409)
+        with closing(sqlite3.connect(Path(self.environment["QUEUETIE_DATA"]) / "queue.sqlite")) as db, db:
+            db.execute("UPDATE jobs SET state='Finished' WHERE id=?", (legacy,))
+        self.stop_process(self.manager)
+        self.manager = self.start_manager()
+        self.assertEqual(self.job(marked)["finished_at"], timestamp)
+        self.assertIsNone(self.job(legacy)["finished_at"])
+
     def test_retention_expires_accepted_jobs_and_preserves_delivery(self):
         self.start_bars_batch()
         destination = self.root / "delivery" / "render-####.png"
         finished = self.submit_bars(1, str(destination))
         self.until(lambda: self.job(finished)["state"] == "Complete")
         self.request("/queue-action", "queue", id=finished, action="accept")
+        accepted = self.job(finished)
+        self.assertGreater(accepted["finished_at"], 0)
+        self.assertEqual(accepted["finished_at"], accepted["accepted_at"])
         review = self.submit_bars(1)
         self.until(lambda: self.job(review)["state"] == "Complete")
         self.assertEqual(self.request("/render-settings")["finished_days"], 0)

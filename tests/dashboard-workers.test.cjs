@@ -109,11 +109,11 @@ test('task size drafts survive row refreshes and clear after saving only that jo
 
 test('job cards group output controls and separate primary actions from secondary actions', () => {
   const uiElement = (tag, text, className) => Object.assign(element(tag, text), {
-    className, prepend(...children) { this.children.unshift(...children); },
+    className, classList: {add() {}}, prepend(...children) { this.children.unshift(...children); },
     cloneNode() { return uiElement(tag, text, className); }
   });
   const context = vm.createContext({
-    element: uiElement, collapsedJobs: new Set(), showPreviews: true, canOpenFolder: true,
+    element: uiElement, jobSort: 'queue', collapsedJobs: new Set(), expandedJobs: new Set(), showPreviews: true, canOpenFolder: true,
     role: 'admin', canManageJobs() { return this.role !== 'viewer'; },
     activeStates: ['Queued', 'Rendering', 'Paused'], workerOptions: [], studioRendering: null,
     batchControl: () => uiElement('form'), addReorderControl() {}
@@ -134,9 +134,33 @@ test('job cards group output controls and separate primary actions from secondar
     assert.deepEqual(controls.children.map(node => node.textContent), [label]);
     assert.ok(find(card, node => node.className === 'job-actions'));
   }
+  const done = {...model, state:'Finished'};
+  assert.equal(find(context.jobCard(done), node => node.tag === 'progress'), undefined);
+  context.expandedJobs.add(done.id);
+  assert.ok(find(context.jobCard(done), node => node.tag === 'progress'));
   context.role = 'viewer';
   const viewerCard = context.jobCard({...model, state:'Rendering'});
   assert.equal(find(viewerCard, node => node.className === 'job-controls').children.length, 0);
   assert.equal(find(viewerCard, node => node.className === 'job-actions').hidden, true);
   assert.ok(find(viewerCard, node => node.textContent === 'Copy folder path'));
+});
+
+test('display sorting orders jobs without mutating queue order', () => {
+  const context = vm.createContext({});
+  vm.runInContext(dashboard.slice(dashboard.indexOf('const jobNameOrder'), dashboard.indexOf('function boardGroup')), context);
+  const jobs = [
+    {name:'Shot 2', sequence:2, state:'Finished'},
+    {name:'Shot 10', sequence:1, state:'Queued'},
+    {name:'Shot 1', sequence:3, state:'Finished', finished_at:120},
+    {name:'Shot 3', sequence:4, state:'Finished', finished_at:100},
+  ];
+  for (const [sort, expected] of Object.entries({
+    queue:[2,1,3,4], 'name-asc':[3,2,4,1], 'name-desc':[1,4,2,3],
+    'submitted-asc':[1,2,3,4], 'submitted-desc':[4,3,2,1],
+    'finished-asc':[4,3,2,1], 'finished-desc':[3,4,2,1],
+    'done-first':[4,3,2,1], 'done-last':[1,4,3,2],
+  })) {
+    assert.deepEqual(Array.from(context.sortJobMatches(jobs, sort), job => job.sequence), expected, sort);
+  }
+  assert.deepEqual(jobs.map(job => job.sequence), [2,1,3,4]);
 });

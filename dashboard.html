@@ -87,7 +87,9 @@ nav { display: flex; flex-wrap: wrap; gap: 3px; }
 .queue-overview dt { order: 2; color: var(--muted); }
 .queue-overview dd { margin: 0; font-size: 1.53rem; font-weight: 660; font-variant-numeric: tabular-nums; }
 .toolbar { padding: 5px; background: var(--panel); border: 1px solid var(--line); border-radius: 11px; margin-bottom: 11px; }
-.toolbar .controls { gap: 5px; flex-wrap: nowrap; }
+.toolbar .controls { gap: 5px 10px; flex-wrap: wrap; min-width: 0; }
+.queue-select { display: flex; flex-wrap: wrap; gap: 4px 8px; align-items: center; }
+#board-status-field { display: none; }
 .view-toggle { border-left: 1px solid var(--line); padding-left: 4px; }
 article, .settings-card, .workers, .empty, .connection-card {
   background: var(--panel); border: 1px solid var(--line); border-radius: 13px; padding: 13px 15px; box-shadow: var(--shadow);
@@ -148,9 +150,27 @@ article, .empty { margin-bottom: 7px; }
 #network-fields details label + label { margin-top: 7px; }
 #network-message { margin-top: 8px; }
 progress { width: 100%; height: 5px; accent-color: var(--accent); display: block; }
-.state { color: var(--muted); background: var(--raised); font-size: .77rem; white-space: nowrap; border-radius: 999px; padding: 3px 8px; }
-.state[data-state="Rendering"], .state[data-state="Complete"] { background: var(--accent-wash); color: var(--accent); }
-.state[data-state="Failed"], .state[data-state="Aborted"] { color: var(--warm); background: var(--warm-wash); }
+.state, .board-column > h2 {
+  color: var(--state-text, var(--muted));
+  background: var(--state-bg, var(--raised));
+}
+.state { font-size: .77rem; white-space: nowrap; border-radius: 999px; padding: 3px 8px; }
+[data-state="Rendering"] { --state-text: #174b84; --state-bg: #e4efff; }
+[data-state="Complete"] { --state-text: #5c347d; --state-bg: #f0e7fa; }
+[data-state="Finished"] { --state-text: #235b38; --state-bg: #e1f3e7; }
+[data-state="Paused"] { --state-text: #79500e; --state-bg: #fff0cf; }
+:is([data-state="Failed"], [data-state="Aborted"], [data-state="Attention"]) {
+  --state-text: #8a2c39; --state-bg: #fae7ea;
+}
+@media (prefers-color-scheme: dark) {
+  [data-state="Rendering"] { --state-text: #b7d8ff; --state-bg: #203851; }
+  [data-state="Complete"] { --state-text: #e0c5ff; --state-bg: #3b2b4e; }
+  [data-state="Finished"] { --state-text: #b7e7c4; --state-bg: #233d2c; }
+  [data-state="Paused"] { --state-text: #ffda95; --state-bg: #473719; }
+  :is([data-state="Failed"], [data-state="Aborted"], [data-state="Attention"]) {
+    --state-text: #ffbec6; --state-bg: #4a2a32;
+  }
+}
 .error { color: var(--warm); overflow-wrap: anywhere; margin-top: 5px; }
 .danger { color: var(--danger); }
 .actions { margin: 7px 0 0; }
@@ -201,9 +221,29 @@ details[open] > summary { margin-bottom: 7px; }
   .job-priority { flex-basis: 100%; }
 }
 .board { display: grid; grid-template-columns: repeat(5, minmax(210px, 1fr)); gap: 8px; overflow-x: auto; padding-bottom: 9px; }
-.board-column { background: var(--raised); border: 1px solid var(--line); border-radius: 12px; padding: 8px; min-height: 110px; }
-.board-column > h2 { margin-bottom: 8px; font-size: .89rem; }
+.board-column {
+  display: flex; flex-direction: column; min-width: 0; max-height: 60vh;
+  background: var(--raised); border: 1px solid var(--line); border-radius: 12px; padding: 6px;
+}
+.board-column > h2 { margin-bottom: 4px; padding: 6px 8px; border-radius: 7px; font-size: .89rem; }
+.board-entries { min-height: 0; overflow-y: auto; padding: 4px; }
+.board-entries > .muted { padding: 4px; }
+.board-entries:focus-visible { outline-offset: -2px; }
 .board article { padding: 8px; }
+article.job-card-compact { padding-block: 4px; }
+.job-card-compact h3 { flex: 1; }
+@media (max-width: 750px) {
+  #board-status-field:not([hidden]) { display: flex; }
+  #panel-queue > .toolbar :is(button, input, select), #queue .job-fold,
+  #queue .jobs-more { min-height: 44px; }
+  #queue .job-fold { min-width: 44px; }
+  #panel-queue > .toolbar .controls { flex-basis: 100%; }
+  #job-search { width: 100%; }
+  .board { grid-template-columns: minmax(0, 1fr); overflow: visible; }
+  .board-column { max-height: none; }
+  .board-column:not(.board-selected) { display: none; }
+  .board-entries { overflow: visible; }
+}
 dialog { background: var(--panel); color: inherit; max-width: min(94vw, 1100px); border: 1px solid var(--line); border-radius: 14px; padding: 16px; }
 dialog::backdrop { background: #181914c9; }
 dialog img { max-width: 100%; max-height: 76vh; display: block; margin: 10px auto 0; }
@@ -316,7 +356,9 @@ dialog img { max-width: 100%; max-height: 76vh; display: block; margin: 10px aut
 <div class="toolbar"><nav class="filters" aria-label="Job filters">
 <button data-filter="active">Active jobs</button><button data-filter="attention">Needs attention</button><button data-filter="history">History</button><button data-filter="all">All jobs</button></nav>
 <div class="controls"><input id="job-search" type="search" aria-label="Search jobs" placeholder="Search jobs">
-<nav class="view-toggle" aria-label="Queue layout"><button data-layout="list">List</button><button data-layout="board">Board</button></nav></div></div>
+<label class="queue-select">Sort by <select id="job-sort"></select></label>
+<nav class="view-toggle" aria-label="Queue layout"><button data-layout="list">List</button><button data-layout="board">Board</button></nav>
+<label id="board-status-field" class="queue-select" hidden>Status column <select id="board-status"></select></label></div></div>
 <section class="empty" id="first-render" aria-labelledby="first-render-title" hidden>
 <h2 id="first-render-title">Render your first shot</h2>
 <p>Set up Blender and send a few frames to this queue.</p>
@@ -875,7 +917,51 @@ let layout = preference('layout', 'list');
 let showPreviews = preference('previews', 'yes') === 'yes';
 let canOpenFolder = false;
 let search = '';
-let visibleLimit = 20;
+const jobsPageSize = 20;
+let visibleLimit = jobsPageSize;
+const boardLimits = new Map();
+const boardColumns = [
+  ['Queued', 'Queued', ['Queued']],
+  ['Rendering', 'Rendering', ['Rendering']],
+  ['Complete', 'Review', ['Complete']],
+  ['Finished', 'Done', ['Finished']],
+  ['Attention', 'Needs Attention', ['Paused', 'Failed', 'Canceled', 'Aborted']],
+];
+const boardStatus = document.querySelector('#board-status');
+const sortSelect = document.querySelector('#job-sort');
+const sortOptions = [
+  ['queue', 'Queue order'], ['name-asc', 'Name A–Z'], ['name-desc', 'Name Z–A'],
+  ['submitted-desc', 'Newest submitted'], ['submitted-asc', 'Oldest submitted'],
+  ['finished-desc', 'Newest finished'], ['finished-asc', 'Oldest finished'],
+];
+const listSortOptions = [...sortOptions, ['done-first', 'Done first'], ['done-last', 'Done last']];
+let boardSelection = 'Queued';
+const mobileBoard = matchMedia('(max-width: 750px)');
+let jobSort;
+function updateSortControl() {
+  const options = layout === 'board' ? sortOptions : listSortOptions;
+  const saved = preference('job-sort-' + layout, 'queue');
+  jobSort = options.some(([value]) => value === saved) ? saved : 'queue';
+  sortSelect.replaceChildren(...options.map(([value, name]) => new Option(name, value)));
+  sortSelect.value = jobSort;
+}
+function resetJobPages() {
+  visibleLimit = jobsPageSize;
+  boardLimits.clear();
+  for (const entries of document.querySelectorAll('.board-entries')) entries.scrollTop = 0;
+}
+updateSortControl();
+sortSelect.onchange = () => {
+  jobSort = sortSelect.value;
+  remember('job-sort-' + layout, jobSort);
+  resetJobPages();
+  renderJobs(true);
+};
+boardStatus.onchange = () => {
+  boardSelection = boardStatus.value;
+  renderJobs(true);
+};
+mobileBoard.addEventListener('change', () => renderJobs(true));
 let activePanel = 'queue';
 const tabs = [...document.querySelectorAll('[data-panel]')];
 const layouts = [...document.querySelectorAll('[data-layout]')];
@@ -895,6 +981,7 @@ tabs.forEach(tab => tab.onclick = () => {
 layouts.forEach(button => button.onclick = () => {
   layout = button.dataset.layout;
   remember('layout', layout);
+  updateSortControl();
   renderJobs(true);
 });
 const previewToggle = document.querySelector('#show-previews');
@@ -906,7 +993,7 @@ previewToggle.onchange = () => {
 };
 document.querySelector('#job-search').oninput = event => {
   search = event.target.value.trim().toLowerCase();
-  visibleLimit = 20;
+  resetJobPages();
   renderJobs(true);
 };
 selectPanel(location.hash === '#workers' ? 'workers' : 'queue');
@@ -970,6 +1057,12 @@ const galleryLimits = new Map();
 const taskListLimits = new Map();
 let collapsedJobs = new Set();
 try { collapsedJobs = new Set(JSON.parse(preference('collapsed-jobs', '[]'))); } catch {}
+let expandedJobs = new Set();
+try { expandedJobs = new Set(JSON.parse(preference('expanded-jobs', '[]'))); } catch {}
+function rememberJobFolds() {
+  remember('collapsed-jobs', JSON.stringify([...collapsedJobs]));
+  remember('expanded-jobs', JSON.stringify([...expandedJobs]));
+}
 
 function element(tag, value = '', className = '') {
   const node = document.createElement(tag);
@@ -1954,23 +2047,36 @@ function jobCard(job) {
   const heading = element('div', '', 'line job-heading');
   const state = element('span', {Complete:'Ready to review', Finished:'Done', Failed:'Needs attention'}[job.state] ?? job.state, 'state');
   state.dataset.state = job.state;
-  const collapsed = collapsedJobs.has(job.id);
+  const collapsed = collapsedJobs.has(job.id) || (job.state === 'Finished' && !expandedJobs.has(job.id));
+  const compact = collapsed && job.state === 'Finished';
   const fold = element('button', collapsed ? '▸' : '▾', 'job-fold');
   fold.type = 'button';
   fold.setAttribute('aria-expanded', String(!collapsed));
   fold.setAttribute('aria-label', (collapsed ? 'Expand ' : 'Collapse ') + job.name);
   fold.onclick = () => {
-    if (collapsed) collapsedJobs.delete(job.id); else collapsedJobs.add(job.id);
-    remember('collapsed-jobs', JSON.stringify([...collapsedJobs]));
+    if (collapsed) {
+      collapsedJobs.delete(job.id);
+      if (job.state === 'Finished') expandedJobs.add(job.id);
+    } else {
+      collapsedJobs.add(job.id);
+      expandedJobs.delete(job.id);
+    }
+    rememberJobFolds();
     renderJobs(true);
     queue.querySelector('[data-job="' + job.id + '"] .job-fold')?.focus();
   };
   heading.append(fold, element('h3', job.name + (job.mode === 'test' ? ' · Test frames' : '')));
+  if (compact) {
+    card.classList.add('job-card-compact');
+    heading.append(state);
+    card.append(heading);
+    return card;
+  }
   const progress = element('progress');
   progress.max = job.total;
   progress.value = job.frames.length;
   progress.setAttribute('aria-label', 'Frames rendered');
-  if (canManageJobs() && job.state === 'Queued') addReorderControl(card, heading, job);
+  if (jobSort === 'queue' && canManageJobs() && job.state === 'Queued') addReorderControl(card, heading, job);
   const overview = element('div', '', 'job-overview');
   overview.append(heading);
   card.append(overview);
@@ -2192,7 +2298,8 @@ function jobCard(job) {
         'Delete this job, its uploaded scene, logs, and queue history? Files delivered to an external output folder will be kept.', true)) return;
       await request('/delete-job', 'delete', {id:job.id});
       collapsedJobs.delete(job.id);
-      remember('collapsed-jobs', JSON.stringify([...collapsedJobs]));
+      expandedJobs.delete(job.id);
+      rememberJobFolds();
     }, 'danger'));
   }
   const completedTest = job.mode === 'test' && !activeStates.includes(job.state);
@@ -2267,7 +2374,93 @@ document.addEventListener('click', event => {
 function compareQueuePosition(a, b) {
   return (a.queue_position ?? a.sequence) - (b.queue_position ?? b.sequence) || a.sequence - b.sequence;
 }
-function renderJobs(force = false) {
+const jobNameOrder = new Intl.Collator(undefined, {numeric:true, sensitivity:'base'});
+function sortJobMatches(matches, sort) {
+  if (sort === 'queue') return matches;
+  const direction = sort.endsWith('-desc') ? -1 : 1;
+  const done = job => Number(job.state === 'Finished');
+  return [...matches].sort((a, b) => {
+    let order;
+    if (sort.startsWith('name-')) {
+      order = direction * jobNameOrder.compare(a.name, b.name);
+    } else if (sort.startsWith('submitted-')) {
+      order = direction * (a.sequence - b.sequence);
+    } else if (sort.startsWith('finished-')) {
+      const knownA = Number.isFinite(a.finished_at);
+      const knownB = Number.isFinite(b.finished_at);
+      order = Number(knownB) - Number(knownA);
+      if (knownA && knownB) order = direction * (a.finished_at - b.finished_at);
+    } else {
+      order = (sort === 'done-first' ? -1 : 1) * (done(a) - done(b));
+    }
+    return order || b.sequence - a.sequence;
+  });
+}
+function boardGroup(job) {
+  if (job.state === 'Queued' && job.error) return 'Attention';
+  return boardColumns.find(([, , states]) => states.includes(job.state))?.[0];
+}
+function renderBoard(matches) {
+  const horizontalOffset = queue.querySelector('.board')?.scrollLeft ?? 0;
+  const board = element('div', '', 'board');
+  const offsets = new Map([...queue.querySelectorAll('.board-entries')].map(entries =>
+    [entries.dataset.column, entries.scrollTop]));
+  const focusedColumn = document.activeElement?.classList.contains('board-entries')
+    ? document.activeElement.dataset.column : null;
+  const grouped = new Map(boardColumns.map(([key]) => [key, []]));
+  for (const job of matches) grouped.get(boardGroup(job))?.push(job);
+
+  boardStatus.replaceChildren(...boardColumns.map(([key, label]) =>
+    new Option(label + ' (' + grouped.get(key).length + ')', key)));
+  boardStatus.value = boardSelection;
+  for (const [key, label] of boardColumns) {
+    const cards = grouped.get(key);
+    const column = element('section', '', 'board-column');
+    column.classList.toggle('board-selected', boardSelection === key);
+    const title = element('h2', label + ' · ' + cards.length);
+    title.dataset.state = key;
+    title.id = 'board-heading-' + key;
+    const entries = element('div', '', 'board-entries');
+    entries.dataset.column = key;
+    entries.setAttribute('role', 'region');
+    entries.setAttribute('aria-labelledby', title.id);
+    if (!mobileBoard.matches && cards.length) entries.tabIndex = 0;
+    let limit = boardLimits.get(key) ?? jobsPageSize;
+    entries.append(...cards.slice(0, limit).map(jobCard));
+    if (!cards.length) entries.append(element('p', 'No jobs', 'muted'));
+    const more = element('button', 'Show more', 'jobs-more');
+    more.type = 'button';
+    more.setAttribute('aria-label', 'Show more ' + label + ' jobs');
+    more.hidden = limit >= cards.length;
+    entries.append(more);
+
+    function showMore(focus) {
+      if (more.hidden) return;
+      const next = cards.slice(limit, limit + jobsPageSize).map(jobCard);
+      more.before(...next);
+      limit += jobsPageSize;
+      boardLimits.set(key, limit);
+      more.hidden = limit >= cards.length;
+      if (focus) next[0]?.querySelector('.job-fold')?.focus();
+    }
+    more.onclick = () => showMore(true);
+    entries.onscroll = () => {
+      if (!draggedJob && document.activeElement !== more && entries.isConnected && !mobileBoard.matches &&
+          entries.scrollTop + entries.clientHeight >= entries.scrollHeight - 80) showMore(false);
+    };
+    column.append(title, entries);
+    board.append(column);
+  }
+  queue.replaceChildren(board);
+  return () => {
+    board.scrollLeft = horizontalOffset;
+    for (const entries of board.querySelectorAll('.board-entries')) {
+      if (focusedColumn === entries.dataset.column && entries.tabIndex === 0) entries.focus({preventScroll:true});
+      entries.scrollTop = offsets.get(entries.dataset.column) ?? 0;
+    }
+  };
+}
+function renderJobs(force = false, revealJob = null) {
   if (draggedJob || (!force && (reorderPending || confirmDialog.open))) return;
   const active = jobs.filter(job => activeStates.includes(job.state));
   const history = jobs.filter(job => !activeStates.includes(job.state));
@@ -2278,7 +2471,7 @@ function renderJobs(force = false) {
     || (job.state === 'Queued' && Boolean(job.error));
   const attention = all.filter(needsAttention);
   const jobsByFilter = {active, attention, history, all};
-  const current = JSON.stringify([filter, jobs, workerOptions, role, rendererID, search, layout, showPreviews, canOpenFolder, visibleLimit]);
+  const current = JSON.stringify([filter, jobs, workerOptions, role, rendererID, search, layout, showPreviews, canOpenFolder, visibleLimit, jobSort, boardSelection]);
   if (!force && previous === current) return;
   document.querySelector('#queue-overview').hidden = !jobs.length;
   document.querySelector('#rendering-count').textContent = active.filter(job => job.state === 'Rendering').length;
@@ -2299,25 +2492,26 @@ function renderJobs(force = false) {
   if (!force && queue.contains(document.activeElement) &&
       document.activeElement.matches('button, select, input, summary, a')) return;
   previous = current;
-  const matches = (jobsByFilter[filter] || all)
-    .filter(job => job.name.toLowerCase().includes(search));
+  const matches = sortJobMatches((jobsByFilter[filter] || all)
+    .filter(job => job.name.toLowerCase().includes(search)), jobSort);
+  document.querySelector('#board-status-field').hidden = layout !== 'board' || !jobs.length;
+  if (revealJob) {
+    if (layout === 'board') {
+      boardSelection = boardGroup(revealJob);
+      const peers = matches.filter(job => boardGroup(job) === boardSelection);
+      boardLimits.set(boardSelection, Math.max(jobsPageSize, peers.findIndex(job => job.id === revealJob.id) + 1));
+    } else {
+      visibleLimit = Math.max(jobsPageSize, matches.findIndex(job => job.id === revealJob.id) + 1);
+    }
+  }
   const visible = matches.slice(0, visibleLimit);
   document.querySelector('#panel-queue > .toolbar').hidden = !jobs.length;
   firstRender.hidden = jobs.length > 0 || rendererID !== 'blender' || !canManageJobs();
   const opened = new Map([...queue.querySelectorAll('article')].map(card => [card.dataset.job,
     [...card.querySelectorAll('details')].filter(item => item.open).map(item => item.querySelector('summary').textContent)]));
-  if (layout === 'board' && visible.length) {
-    const board = element('div', '', 'board');
-    for (const [label, states] of [['Queued',['Queued']], ['Rendering',['Rendering']],
-      ['Review',['Complete']], ['Done',['Finished']], ['Needs Attention',['Paused','Failed','Canceled','Aborted']]]) {
-      const column = element('section', '', 'board-column');
-      const cards = visible.filter(job => label === 'Needs Attention'
-        ? needsAttention(job) || states.includes(job.state)
-        : !needsAttention(job) && states.includes(job.state));
-      column.append(element('h2', label + ' · ' + cards.length), ...cards.map(jobCard));
-      board.append(column);
-    }
-    queue.replaceChildren(board);
+  let restoreBoardScroll;
+  if (layout === 'board' && jobs.length) {
+    restoreBoardScroll = renderBoard(matches);
   } else {
     const emptyMessage = jobs.length ? 'No jobs in this view.'
       : rendererID === 'after-effects' && canManageJobs() ? 'In After Effects, run the queuetie submission script from File → Scripts.'
@@ -2326,9 +2520,14 @@ function renderJobs(force = false) {
     queue.replaceChildren(...(visible.length ? visible.map(jobCard)
       : firstRender.hidden && rendererID ? [element('p', emptyMessage, 'empty')] : []));
   }
-  if (matches.length > visible.length) {
-    const more = element('button', 'Show more jobs');
-    more.onclick = () => { visibleLimit += 20; renderJobs(true); };
+  if (layout !== 'board' && matches.length > visible.length) {
+    const more = element('button', 'Show more jobs', 'jobs-more');
+    more.onclick = () => {
+      const firstNewJob = matches[visibleLimit];
+      visibleLimit += jobsPageSize;
+      renderJobs(true);
+      queue.querySelector('[data-job="' + firstNewJob.id + '"] .job-fold')?.focus();
+    };
     queue.append(more);
   }
   for (const card of queue.querySelectorAll('article')) {
@@ -2336,6 +2535,7 @@ function renderJobs(force = false) {
       item.open = (opened.get(card.dataset.job) || []).includes(item.querySelector('summary').textContent);
     }
   }
+  restoreBoardScroll?.();
 }
 async function refreshJobs(force = false) {
   const result = await request('/jobs');
@@ -2774,10 +2974,11 @@ setupNext.onclick = () => configureSetup(setupNext, async () => {
       if (filter !== 'history') filter = 'all';
       search = '';
       document.querySelector('#job-search').value = '';
-      const history = jobs.filter(job => !activeStates.includes(job.state));
-      visibleLimit = Math.max(20, history.indexOf(readyTest) + 1 + (filter === 'all' ? jobs.length - history.length : 0));
+      resetJobPages();
       collapsedJobs.delete(readyTest.id);
-      renderJobs(true);
+      if (readyTest.state === 'Finished') expandedJobs.add(readyTest.id);
+      rememberJobFolds();
+      renderJobs(true, readyTest);
     }
     setup.close();
     if (readyTest) {
@@ -2855,7 +3056,7 @@ function showQueueName(name) {
   document.title = 'queuetie · ' + (name || 'Render queue');
 }
 
-for (const button of filters) button.onclick = () => { filter = button.dataset.filter; visibleLimit = 20; remember('filter', filter); renderJobs(true); };
+for (const button of filters) button.onclick = () => { filter = button.dataset.filter; resetJobPages(); remember('filter', filter); renderJobs(true); };
 renderJobs(true);
 document.querySelector('#copy-worker-diagnostics').onclick = async () => {
   const field = document.querySelector('#worker-diagnostics-report');

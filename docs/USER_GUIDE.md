@@ -11,7 +11,7 @@ queuetie is a local-first render manager for creatives. Run it on a workstation 
 
 ## Install the full suite
 
-Download [queuetie 0.4.4](https://github.com/clonegitroot/queuetie/releases/tag/v0.4.4). For an upgrade, stop the manager and back up your queue first.
+Download [queuetie 0.4.5](https://github.com/clonegitroot/queuetie/releases/tag/v0.4.5). For an upgrade, stop the manager and back up your queue first.
 
 Install Blender 4.5 or later. Each suite includes the desktop entry point,
 a LAN worker, and the same Blender extension. The packaged launchers use
@@ -19,11 +19,11 @@ Blender’s Python runtime.
 
 | Platform | Install | Open queuetie |
 | --- | --- | --- |
-| macOS | [DMG](https://github.com/clonegitroot/queuetie/releases/download/v0.4.4/queuetie-macos.dmg) | Drag **queuetie.app** into Applications |
-| Windows | [Setup EXE](https://github.com/clonegitroot/queuetie/releases/download/v0.4.4/queuetie-windows-setup.exe) | Choose **queuetie** from Start |
-| Linux | [Debian/Ubuntu package](https://github.com/clonegitroot/queuetie/releases/download/v0.4.4/queuetie-linux.deb) or [portable archive](https://github.com/clonegitroot/queuetie/releases/download/v0.4.4/queuetie-linux.tar.gz) | Choose **queuetie** from the app menu or run **./Start-Manager.sh** from the archive |
+| macOS | [DMG](https://github.com/clonegitroot/queuetie/releases/download/v0.4.5/queuetie-macos.dmg) | Drag **queuetie.app** into Applications |
+| Windows | [Setup EXE](https://github.com/clonegitroot/queuetie/releases/download/v0.4.5/queuetie-windows-setup.exe) | Choose **queuetie** from Start |
+| Linux | [Debian/Ubuntu package](https://github.com/clonegitroot/queuetie/releases/download/v0.4.5/queuetie-linux.deb) or [portable archive](https://github.com/clonegitroot/queuetie/releases/download/v0.4.5/queuetie-linux.tar.gz) | Choose **queuetie** from the app menu or run **./Start-Manager.sh** from the archive |
 
-In Blender, choose **Preferences → Get Extensions → Install from Disk** and select **Install in Blender.zip** from your suite. Enable Blender’s **Allow Online Access**. A [standalone copy of the extension](https://github.com/clonegitroot/queuetie/releases/download/v0.4.4/queuetie-0.4.4.zip) is also available.
+In Blender, choose **Preferences → Get Extensions → Install from Disk** and select **Install in Blender.zip** from your suite. Enable Blender’s **Allow Online Access**. A [standalone copy of the extension](https://github.com/clonegitroot/queuetie/releases/download/v0.4.5/queuetie-0.4.5.zip) is also available.
 
 The Mac app is ad hoc signed. The Windows installer is unsigned. If Blender is installed in a custom location, select its executable in the desktop app. The portable launchers also accept `QUEUETIE_BLENDER`.
 
@@ -35,7 +35,7 @@ Build the installers using the [release guide](RELEASING.md). The Mac DMG instal
 
 ## Dashboard layout
 
-Use **Queue**, **Workers**, and **Settings** to switch between daily work and configuration. The queue shows how many jobs are rendering, waiting, and ready to review. Filter or search jobs and choose **List** or **Board**. The browser remembers the layout, job filter, and preview preference. Open **Render settings** to change priority, task size, or the assigned worker. **Job details** contains the log, output location, frame-range requeue and activity.
+Use **Queue**, **Workers**, and **Settings** to switch between daily work and configuration. The queue shows how many jobs are rendering, waiting, and ready to review. Filter or search jobs and choose **List** or **Board**. The browser remembers the layout, job filter, and preview preference. Use **Sort by** for job order, name, submission order, and finish date. List can also group Done jobs first or last. Manual rearrangement is available in **Queue order**. Desktop Board columns scroll independently. On a phone, use **Status column** to switch columns and **Show more** to load older entries. Done jobs open on demand. Open **Render settings** to change priority, task size, or the assigned worker. **Job details** contains the log, output location, frame-range requeue and activity.
 
 Click **Open output folder** on a rendered job to reveal its destination on the manager’s desktop. For a headless or studio manager, use **Copy folder path** in Job details. Completed test jobs and jobs without a configured destination use the job’s queue folder.
 
