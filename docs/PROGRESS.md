@@ -987,3 +987,9 @@ publishing. Tag pushes no longer start a second validation run.
 
 Keep this milestone open until the packaged updater, both live Vibes locales,
 and release asset read-back have been verified.
+
+Local verification used Chromium on macOS with a fictional mixed queue, classic
+scrollbars and desktop and short/narrow viewports. Switching filters kept the
+toolbar and footer in place, including keyboard activation. The local Python
+suite ran 131 tests with one Blender test skipped there and passed separately
+with real Blender. All seven dashboard tests passed.

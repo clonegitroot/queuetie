@@ -333,8 +333,26 @@ dialog { max-height: 94dvh; overflow: auto; }
   #board-status-field[hidden] { display: flex !important; visibility: hidden; }
 }
 @media (max-height: 640px) {
-  .queue-chrome { max-height: 69%; overflow: auto; scrollbar-gutter: stable; }
   .page-heading { margin-block: 8px; }
+  .queue-overview { display: grid; grid-template-columns: repeat(auto-fit, minmax(68px, 1fr)); gap: 2px; margin-bottom: 5px; }
+  .queue-overview > div { align-items: flex-start; flex-direction: column; gap: 0; min-width: 0; padding: 0 4px; }
+  .queue-overview dd { font-size: 1.15rem; }
+  .queue-overview button { padding: 0 2px; font-size: .73rem; min-height: 22px; white-space: normal; text-align: left; }
+  .queue-chrome > .toolbar :is(button,input,select) { min-height: 30px; padding: 3px 6px; font-size: .8rem; }
+  .queue-chrome > .toolbar .controls { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 4px; }
+  .queue-chrome #job-search { grid-column: 1; grid-row: 1; width: 100%; }
+  .queue-chrome .view-toggle { grid-column: 2; grid-row: 1; }
+  .queue-chrome .queue-select { flex-wrap: nowrap; gap: 4px; font-size: .72rem; }
+  .queue-chrome .queue-select select { width: auto; min-width: 0; flex: 1; }
+}
+@media (max-height: 540px) {
+  .queue-chrome .page-heading { position: absolute; width: 1px; height: 1px; margin: 0; overflow: clip; clip-path: inset(50%); }
+  .queue-overview { display: flex; flex-wrap: nowrap; overflow-x: auto; }
+  .queue-overview > div { flex: 0 0 auto; flex-direction: row; align-items: baseline; gap: 2px; }
+  .queue-overview dd { font-size: .9rem; }
+}
+@media (max-height: 365px) {
+  .queue-chrome { max-height: 70%; overflow: auto; scrollbar-gutter: stable; }
 }
 @media (prefers-reduced-motion: no-preference) {
   @keyframes dashboard-enter { from { opacity: 0; translate: 0 4px; } to { opacity: 1; translate: 0 0; } }
