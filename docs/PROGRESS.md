@@ -1142,3 +1142,10 @@ The English and German Vibes project pages were updated after a verified
 private webspace backup. Both public pages show the 0.4.7 workflow copy and
 guide links. Both Vibes listings include queuetie, and Work visibility, icon
 and thumbnail metadata were preserved.
+
+
+## 2026-12-15 — 0.4.9 stable publication
+
+Published v0.4.9 from 641fef861cabd0232770b5d06123128acd22e8b4. All nine remote packages matched their downloaded SHA-256 manifest. Windows CI passed installer, launcher and updater metadata replacement checks. Linux farm and installer passed. Hosted macOS remained queued. Local macOS passed 58 farm tests with one opt-in Blender test skipped, asset checks, dashboard tests, metadata writes and rollback. The 0.4.8 supervisor installed the exact candidate and preserved rendered frame bytes through upgrade and rollback; its updater detected the live 0.4.9 runtime. Public README downloads updated. Windows installations affected by the status write bug need Windows Setup once.
+
+Vibes refresh remains blocked because the previously authorized SSH control session is closed and localhost SSH connection was refused. Packaged Windows interactive upgrade/rollback and browser visual acceptance remain open.
