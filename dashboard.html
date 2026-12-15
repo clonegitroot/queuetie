@@ -279,7 +279,7 @@ dialog img { max-width: 100%; max-height: 76vh; display: block; margin: 10px aut
 .setup-main section > p { max-width: 59ch; }
 .setup-main section > * + * { margin-top: 12px; }
 .setup-options { display: grid; gap: 8px; }
-.setup-options button { display: grid; grid-template-columns: auto 1fr auto; text-align: left; align-items: center; gap: 12px; padding: 10px 12px; border-radius: 12px; }
+.setup-options button { display: grid; grid-template-columns: auto 1fr auto; align-items: center; gap: 12px; padding: 10px 12px; border-radius: 12px; }
 .setup-options strong, .setup-options small { display: block; }
 .setup-options strong { font-size: 1.04rem; }
 .setup-options small { font-weight: 400; }
@@ -337,7 +337,7 @@ dialog { max-height: 94dvh; overflow: auto; }
   .queue-overview { display: grid; grid-template-columns: repeat(auto-fit, minmax(68px, 1fr)); gap: 2px; margin-bottom: 5px; }
   .queue-overview > div { align-items: flex-start; flex-direction: column; gap: 0; min-width: 0; padding: 0 4px; }
   .queue-overview dd { font-size: 1.15rem; }
-  .queue-overview button { padding: 0 2px; font-size: .73rem; min-height: 22px; white-space: normal; text-align: left; }
+  .queue-overview button { padding: 0 2px; font-size: .73rem; min-height: 22px; white-space: normal; }
   .queue-chrome > .toolbar :is(button,input,select) { min-height: 30px; padding: 3px 6px; font-size: .8rem; }
   .queue-chrome > .toolbar .controls { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 4px; }
   .queue-chrome #job-search { grid-column: 1; grid-row: 1; width: 100%; }
@@ -354,20 +354,242 @@ dialog { max-height: 94dvh; overflow: auto; }
 @media (max-height: 365px) {
   .queue-chrome { max-height: 70%; overflow: auto; scrollbar-gutter: stable; }
 }
+:root {
+  --control-radius: 8px;
+  --panel-radius: 12px;
+  --panel-padding: 15px;
+  --dialog-padding: 22px;
+  --motion-duration: 280ms;
+  --motion-exit: 160ms;
+  --motion-step: 24ms;
+  --motion-offset: 4px;
+  --motion-easing: cubic-bezier(.22,.74,.28,1);
+}
 @media (prefers-reduced-motion: no-preference) {
-  @keyframes dashboard-enter { from { opacity: 0; translate: 0 4px; } to { opacity: 1; translate: 0 0; } }
-  body > main > section:not([hidden]), dialog[open] { animation: dashboard-enter .3s ease-out; }
+  @keyframes dashboard-enter {
+    from { opacity:0; translate:0 var(--motion-offset); }
+    to { opacity:1; translate:0 0; }
+  }
+  body > main > section:not([hidden]), dialog[open] {
+    animation:dashboard-enter var(--motion-duration) var(--motion-easing);
+  }
+  button, .quiet, select, summary {
+    transition:background-color var(--motion-exit) var(--motion-easing),
+      border-color var(--motion-exit) var(--motion-easing), color var(--motion-exit) var(--motion-easing);
+  }
   @supports (interpolate-size: allow-keywords) and selector(details::details-content) {
-    details { interpolate-size: allow-keywords; }
-    details::details-content { overflow: clip; block-size: 0; opacity: 0; transition: block-size .3s ease, opacity .25s ease, content-visibility .3s allow-discrete; }
-    details[open]::details-content { block-size: auto; opacity: 1; }
+    details { interpolate-size:allow-keywords; }
+    details::details-content {
+      overflow:clip; block-size:0; opacity:0;
+      transition:block-size var(--motion-duration) var(--motion-easing),
+        opacity var(--motion-exit) var(--motion-easing), content-visibility var(--motion-duration) allow-discrete;
+    }
+    details[open]::details-content { block-size:auto; opacity:1; }
+  }
+}
+.job-fold-ghost {
+  position:absolute; inset:0 0 auto; margin:0 !important; pointer-events:none; z-index:1;
+}
+
+/* Approved dashboard presentation. Manager-backed controls retain their existing IDs. */
+:root { font: 15px/1.5 system-ui, sans-serif; --selected-line: #b9c9ad; --dashboard-header: var(--raised); }
+:root[data-appearance="dark"] {
+  --canvas:#141611; --panel:#1d211a; --raised:#191c16; --line:#343c2e;
+  --text:#eef2e8; --muted:#a9b3a2; --accent:#d2ec9d;
+  --accent-wash:#303c25; --button-text:#1a2313; --selected-line:#4b5a3d;
+}
+body { max-width: none; padding: 0; }
+body > header { width: 100%; min-height: 72px; background: var(--dashboard-header); justify-content: center; gap: 0; }
+.dashboard-top, body > main, .dashboard-footer, #queue-switch-status { width: 100%; max-width: 1220px; margin-inline: auto; padding-inline: 28px; }
+.dashboard-top { display:flex; flex-wrap:wrap; align-items:center; gap: 9px 26px; padding-block: 12px; }
+.dashboard-top .tabs { flex: 1; margin: 0; }
+.brand { font-size: 23px; font-weight: 780; letter-spacing: -.08em; }
+.brand-mark { border-radius: 7px; }
+button, input, select { font: inherit; border-radius: var(--control-radius); padding: 8px 12px; min-height: 0; }
+/* Start-align text actions, including labels that wrap in a narrow card. */
+button, a.quiet { text-align: start; }
+button { font-weight: 620; }
+button.job-fold, button.job-reorder { text-align: center; }
+input[type=checkbox], input[type=radio] { padding: 0; }
+.tabs button, .view-toggle button { color: var(--muted); }
+.tabs button.active, .view-toggle button.active, .toolbar button.active { border-color: var(--selected-line); }
+.connection { margin-left: 0; }
+.page-heading { margin: 20px 0 22px; }
+h1 { font-size: clamp(2rem,4vw,2.8rem); line-height: 1.04; letter-spacing: -.055em; }
+h2 { font-size: 19px; line-height: 1.25; letter-spacing: -.025em; }
+h3 { font-size: 16px; }
+.queue-overview { display: grid; grid-template-columns: repeat(6,minmax(0,1fr)); gap: 8px; margin-bottom: 22px; }
+.queue-overview > :is(button, div) {
+  display:block; min-width:0; text-align:start; padding: 12px; border: 1px solid var(--line); border-radius: 10px;
+  color: var(--state-text,var(--text)); background: var(--state-bg,var(--panel));
+}
+.queue-overview strong { display:block; font-size:23px; line-height:1.15; }
+.queue-overview button[aria-pressed="true"] { background:var(--state-bg,var(--accent-wash)); box-shadow:inset 0 0 0 2px var(--state-text,var(--accent)); }
+[data-state="Queued"] { --state-text:#585d52; --state-bg:#eeece6; }
+:root[data-appearance="dark"] [data-state="Queued"] { --state-text:#d2dacd; --state-bg:#353b32; }
+.toolbar { padding: 0; background: none; border: 0; border-radius: 0; margin-bottom:12px; }
+.toolbar .controls { gap:9px; }
+.toolbar .controls:first-child { flex: 1; }
+.toolbar .controls:last-child { justify-content: flex-end; }
+.view-toggle { border:0; padding:0; }
+.board { grid-template-columns:repeat(5,minmax(190px,1fr)); gap:10px; }
+.board-column { padding:9px; }
+.board-column > h2 { font-size:14px; padding:7px 9px; margin:2px 0 9px; }
+.board-entries { padding:2px; }
+.job-card, .settings-card, .connection-card, .workers { box-shadow:none; border-radius:var(--panel-radius); padding:var(--panel-padding); }
+.board .job-card { padding:10px; margin-bottom:8px; }
+.job-heading { justify-content:flex-start; margin-block:3px; gap:6px; }
+.job-heading .job-fold { order:1; margin-inline-start:auto; }
+.job-stats { justify-content:flex-start; }
+.job-card progress { margin-top:8px; height:8px; }
+.state { font-size:12px; font-weight:680; padding:2px 8px; border-radius:20px; }
+.workers-layout { grid-template-columns:minmax(0,1fr); gap:8px; }
+.workers { padding:0; border:0; background:none; }
+#workers > li { background:var(--panel); border:1px solid var(--line); border-radius:12px; margin-block:8px; padding:15px; }
+.worker-sidebar { gap:8px; }
+#panel-settings .settings-grid { max-width:none; gap:8px; }
+.settings-scope { letter-spacing:-.025em; margin-top:8px; }
+#setup-wizard .setup-main { padding:22px; }
+#setup-title { letter-spacing:-.045em; }
+#dashboard-tooltip {
+  position:fixed; inset:auto; margin:0; z-index:15; padding:7px 10px; pointer-events:none;
+  max-width:min(280px,calc(100vw - 16px)); border:1px solid var(--selected-line); border-radius:8px;
+  background:var(--panel); color:var(--text); font-size:13px;
+}
+@media (max-width: 850px) {
+  .dashboard-top, body > main, .dashboard-footer, #queue-switch-status { padding-inline:16px; }
+  .dashboard-top { gap:10px; }
+  .dashboard-top .tabs { order:3; flex-basis:100%; }
+  .queue-overview { grid-template-columns:repeat(3,minmax(0,1fr)); }
+  .toolbar .controls { flex-basis:100%; }
+  .toolbar .controls:last-child { justify-content:flex-start; }
+  #job-search { flex:1; width:auto; min-width:0; }
+  #board-status-field:not([hidden]) { display:flex; }
+  .board { grid-template-columns:repeat(5,minmax(205px,65%)); overflow:auto hidden; scroll-snap-type:x proximity; }
+  .board-column { scroll-snap-align:start; }
+}
+@media (max-height: 600px) {
+  .page-heading { margin-block:8px; }
+  .queue-overview { margin-bottom:8px; }
+  .queue-overview > :is(button,div) { padding:5px 8px; font-size:.83rem; }
+  .queue-overview strong { font-size:17px; }
+  .queue-chrome > .toolbar :is(button,input,select) { min-height:30px; padding:3px 6px; font-size:.8rem; }
+  .queue-chrome > .toolbar .controls { display:flex; gap:4px; flex-wrap:nowrap; }
+  .queue-chrome > .toolbar .controls:first-child { margin-bottom:2px; }
+  .queue-chrome #job-search { flex:1; width:auto; }
+  .queue-chrome .view-toggle { flex-wrap:nowrap; }
+  #job-sort { width:min(33vw,11rem); }
+  #board-status { max-width:27vw; }
+}
+@media (max-height: 540px) {
+  .queue-overview { grid-template-columns:repeat(6,max-content); overflow-x:auto; }
+}
+
+.active-queue-name { padding:8px 12px; border:1px solid var(--line); border-radius:8px; background:var(--panel); font-weight:620; }
+#queue-switcher:not([hidden]) + .active-queue-name { display:none; }
+.board .job-previews > .frames { display:none; }
+#panel-settings { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:12px; align-content:start; align-items:stretch; }
+#panel-settings > .page-heading { grid-column:1 / -1; margin-bottom:10px; }
+#panel-settings .settings-grid {
+  display:block; min-width:0; margin:0; padding:var(--panel-padding); border:1px solid var(--line); border-radius:var(--panel-radius); background:var(--panel);
+}
+#panel-settings .settings-scope { margin:0 0 7px; padding:0; border:0; }
+#panel-settings .settings-card { padding:0; border:0; border-radius:0; background:none; }
+#panel-settings .settings-grid > details,
+#panel-settings .settings-card > details { margin:10px 0 0; padding-top:10px; border-top:1px solid var(--line); }
+#panel-settings summary span { float:right; color:var(--muted); font-weight:400; margin-inline-start:8px; }
+#panel-settings label:has(#appearance) { display:flex; align-items:center; gap:8px; margin-bottom:8px; }
+#installed-version { margin-bottom:8px; }
+#panel-workers .workers { display:flex; flex-direction:column; }
+#worker-summary { order:-2; }
+#workers { order:-1; }
+@supports selector(details::details-content) {
+  .job-actions[open]::details-content { overflow:visible; }
+}
+@media (max-width: 650px) {
+  #panel-settings { grid-template-columns:minmax(0,1fr); }
+}
+/* Production-only controls use the same surfaces and type as the approved draft. */
+:root { --online-ink:#235b38; --danger-wash:#fae7ea; }
+:root[data-appearance="dark"] { --online-ink:#b7e7c4; --danger-wash:#4a2a32; }
+.connection { gap:6px; font-size:14px; white-space:nowrap; }
+.connection[data-online="true"] { color:var(--online-ink); }
+.connection[data-online="true"]::before { width:8px; height:8px; box-shadow:none; background:currentColor; }
+.queue-switcher select, .active-queue-name { font:inherit; font-weight:620; min-height:0; padding:8px 12px; }
+.dashboard-footer {
+  display:flex; align-items:center; flex-wrap:wrap; gap:12px; padding-block:8px; font-size:14px;
+}
+.quiet { color:var(--muted); background:transparent; border:1px solid transparent; font-weight:620; }
+a.quiet { padding:8px 12px; border-radius:8px; text-decoration:none; }
+.quiet:hover:not(:disabled) { background:var(--raised); color:var(--text); }
+#workers .worker-state { justify-self:start; width:max-content; max-width:100%; padding:2px 8px; border-radius:20px; font-size:12px; font-weight:680; letter-spacing:.015em; color:var(--state-text,var(--muted)); background:var(--state-bg,var(--raised)); }
+article .state { display:inline-block; justify-self:start; align-self:flex-start; width:max-content; max-width:100%; vertical-align:top; line-height:1.5; letter-spacing:.015em; }
+.board-column > h2 { width:100%; }
+.board-entries > .muted { padding:0 2px; font-size:13px; }
+#queue > .job-card { margin-bottom:8px; }
+.job-toolbar { gap:8px; }
+.job-note { color:var(--muted); font-size:13px; overflow-wrap:anywhere; }
+.job-recovery { display:grid; gap:5px; padding:10px 12px; margin-block:8px; background:var(--raised); border-radius:8px; }
+.job-recovery p { color:var(--muted); overflow-wrap:anywhere; }
+.job-toolbar:has(> .job-priority) { display:flex; flex-wrap:wrap; align-items:center; }
+.job-toolbar > .job-priority { display:inline-flex; flex:0 1 auto; align-items:center; gap:7px; color:var(--text); font-size:14px; }
+.job-details, .job-toolbar > details, .connection-card details { border-color:var(--line); }
+summary { color:var(--text); font-weight:620; }
+details:not(.job-actions) > summary { padding-block:2px; }
+details[open] > summary { margin-bottom:8px; }
+dialog { width:min(560px,calc(100% - 24px)); border-radius:var(--panel-radius); padding:var(--dialog-padding); background:var(--panel); color:var(--text); }
+dialog::backdrop { background:#0009; }
+dialog .dialog-heading { justify-content:space-between; margin-bottom:12px; }
+dialog h2 { margin-bottom:8px; }
+dialog p { margin-block:8px; }
+dialog form label { display:grid; gap:5px; }
+dialog :is(input,select) { max-width:100%; }
+#preview { width:min(1060px,calc(100% - 24px)); }
+#setup-wizard { width:min(840px,calc(100% - 24px)); }
+#confirm-action, #worker-edit { width:min(560px,calc(100% - 24px)); }
+#asset-browser :is(button,input,select), .job-action-list button { border-radius:8px; }
+.frames button { border:1px solid var(--line); border-radius:8px; background:var(--raised); overflow:clip; }
+.frames small { display:block; padding:2px 3px; }
+input:user-invalid { border-color:var(--danger); }
+:where(button,input,select,textarea):disabled { opacity:.55; cursor:default; }
+button.danger { color:var(--danger); border-color:var(--danger); background:var(--danger-wash); }
+.error:empty { display:none; }
+.error:not(:empty) { padding:7px 9px; border-radius:8px; background:var(--warm-wash); }
+.setup-options > button { border-radius:12px; }
+.setup-options > button:is(:hover,:focus-visible) { background:var(--accent-wash); }
+@media (max-width: 500px) {
+  .dashboard-top { gap:8px 10px; }
+  .connection { font-size:13px; }
+  .dashboard-footer { gap:4px 8px; font-size:12px; }
+  .dashboard-footer .quiet { padding:4px 6px; }
+}
+
+#job-dialog .job-details { border:0; padding:0; }
+#job-dialog .job-details > details { border-top:1px solid var(--line); margin-top:10px; padding-top:10px; }
+#job-dialog .job-details > .job-note { margin:8px 0; }
+#job-dialog .job-actions > summary { color:var(--text); }
+#job-dialog .job-recovery { margin:8px 0; }
+#priority-picker {
+  position:fixed; z-index:20; inset:auto; margin:0; width:min(190px,calc(100vw - 16px));
+  padding:10px; border:1px solid var(--line); border-radius:var(--panel-radius); background:var(--panel); color:var(--text);
+  box-shadow:0 6px 24px #0002;
+}
+.priority-options { display:grid; gap:4px; margin-top:5px; }
+.priority-options button { display:flex; align-items:center; justify-content:space-between; gap:8px; }
+.priority-options button[aria-pressed="true"] { border-color:var(--selected-line); background:var(--accent-wash); color:var(--accent); }
+.priority-options button[aria-pressed="true"]::after { content:'✓'; }
+.priority-options button[aria-disabled="true"] { opacity:.65; cursor:wait; }
+@media(prefers-reduced-motion:no-preference) {
+  #priority-picker:not([hidden]), #dashboard-tooltip:not([hidden]) {
+    animation:dashboard-enter var(--motion-exit) var(--motion-easing);
   }
 }
 </style>
-<header><div class="brand"><span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i></span>queuetie</div>
-<nav class="tabs" aria-label="Dashboard sections"><button data-panel="queue" title="See jobs and review rendered frames">Queue</button><button data-panel="workers" title="See computers and manage render participation">Workers</button><button data-panel="settings" title="Configure this queue, computer and browser">Settings</button></nav>
-<label class="queue-switcher" id="queue-switcher" hidden><small>Queue</small><select id="queue-select" aria-label="Queue connection"></select></label>
-<span id="connection" class="connection" role="status">Connecting…</span></header>
+<header><div class="dashboard-top"><div class="brand"><span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i></span>queuetie</div>
+<nav class="tabs" aria-label="Dashboard sections"><button data-panel="queue" data-tip="See jobs and review rendered frames">Queue</button><button data-panel="workers" data-tip="See computers and manage render participation">Workers</button><button data-panel="settings" data-tip="Configure this queue, computer and browser">Settings</button></nav>
+<label class="queue-switcher" id="queue-switcher" hidden><select id="queue-select" aria-label="Queue connection"></select></label>
+<span class="active-queue-name" id="active-queue-name">Local queue</span>
+<span id="connection" class="connection" role="status">Connecting…</span></div></header>
 <p id="queue-switch-status" role="status"></p>
 <dialog id="confirm-action" aria-labelledby="confirm-title" aria-describedby="confirm-message">
   <form method="dialog">
@@ -388,7 +610,7 @@ dialog { max-height: 94dvh; overflow: auto; }
     <div class="actions"><button type="button" id="worker-edit-cancel">Cancel</button><button type="submit" class="primary">Save</button></div>
   </form>
 </dialog>
-<dialog id="updates"><div class="line"><strong>queuetie updates</strong>
+<dialog id="updates" aria-labelledby="updates-title"><div class="line dialog-heading"><h2 id="updates-title">queuetie updates</h2>
 <form method="dialog"><button>Close</button></form></div>
 <div class="actions"><button type="button" id="update-drain" hidden>Drain queue for update</button></div>
 <p id="update-drain-status" role="status"></p>
@@ -400,19 +622,25 @@ dialog { max-height: 94dvh; overflow: auto; }
 <main>
 <section id="panel-queue" aria-labelledby="queue-title"><div class="queue-chrome">
 <div class="page-heading"><h1 id="queue-title">Render queue</h1></div>
-<dl class="queue-overview" id="queue-overview" aria-label="Queue at a glance" hidden>
-  <div><dt><button type="button" data-stage-filter="rendering">Rendering</button></dt><dd id="rendering-count">0</dd></div>
-  <div><dt><button type="button" data-stage-filter="queued">Queued</button></dt><dd id="queued-count">0</dd></div>
-  <div><dt><button type="button" data-stage-filter="review">Ready to review</button></dt><dd id="review-count">0</dd></div>
-  <div><dt><button type="button" data-stage-filter="attention">Needs attention</button></dt><dd id="attention-count">0</dd></div>
-  <div id="ready-workers" hidden><dt>Remote workers ready</dt><dd id="ready-worker-count">0</dd></div>
-</dl>
-<div class="toolbar"><nav class="filters" aria-label="Job filters">
-<button data-filter="active">Active jobs</button><button data-filter="attention">Needs attention</button><button data-filter="history">History</button><button data-filter="done">Done</button><button data-filter="all">All jobs</button></nav>
-<div class="controls"><input id="job-search" type="search" aria-label="Search jobs" placeholder="Search jobs">
-<label class="queue-select">Sort by <select id="job-sort" title="Change display order without changing render priority"></select></label>
-<nav class="view-toggle" aria-label="Queue layout"><button data-layout="list">List</button><button data-layout="board">Board</button></nav>
-<label id="board-status-field" class="queue-select" hidden>Status column <select id="board-status" title="Jump to a Board column"></select></label></div></div>
+<div class="queue-overview" id="queue-overview" aria-label="Queue at a glance" hidden>
+  <button type="button" data-stage-filter="attention" data-state="Attention"><strong id="attention-count">0</strong>Needs attention</button>
+  <button type="button" data-stage-filter="rendering" data-state="Rendering"><strong id="rendering-count">0</strong>Rendering</button>
+  <button type="button" data-stage-filter="queued" data-state="Queued"><strong id="queued-count">0</strong>Queued</button>
+  <button type="button" data-stage-filter="review" data-state="Complete"><strong id="review-count">0</strong>Ready to review</button>
+  <button type="button" data-stage-filter="done" data-state="Finished"><strong id="done-count">0</strong>Done</button>
+  <div id="ready-workers"><strong id="ready-worker-count">0</strong>Workers available</div>
+</div>
+<div class="toolbar">
+  <div class="controls">
+    <button type="button" data-filter="all">All jobs</button>
+    <input id="job-search" type="search" aria-label="Search jobs" placeholder="Search jobs">
+    <label id="board-status-field" class="queue-select" hidden>Stage <select id="board-status" data-tip="Jump to a Board column."></select></label>
+  </div>
+  <div class="controls">
+    <label class="queue-select">Sort by <select id="job-sort" data-tip="Change the display order. Render priority and dispatch order stay the same."></select></label>
+    <nav class="view-toggle" aria-label="Queue layout"><button data-layout="list" data-tip="Show matching jobs in a single list.">List</button><button data-layout="board" data-tip="Group jobs into columns by status.">Board</button></nav>
+  </div>
+</div>
 <section class="empty" id="first-render" aria-labelledby="first-render-title" hidden>
 <h2 id="first-render-title">Render your first shot</h2>
 <p>Set up Blender and send a few frames to this queue.</p>
@@ -420,10 +648,10 @@ dialog { max-height: 94dvh; overflow: auto; }
 </section>
 <p id="queue-refresh-status" role="status" hidden></p><p id="queue-order-status" role="status"></p></div><div id="queue" role="region" aria-label="Queue results" tabindex="0"></div></section>
 <section id="panel-workers" aria-labelledby="workers-title" hidden>
-  <div class="page-heading"><div><h1 id="workers-title">Workers</h1></div></div>
+  <div class="page-heading"><h1 id="workers-title">Workers</h1><button type="button" class="primary" id="open-pairing" hidden data-tip="Set up another computer to render for this queue.">Add a computer</button></div>
   <div class="workers-layout">
     <div class="workers">
-      <h2>Computers on this queue</h2>
+
       <div class="actions">
         <button id="restart-manager" type="button" hidden>Restart queue host</button>
         <small id="worker-admin-status" role="status"></small>
@@ -442,14 +670,14 @@ dialog { max-height: 94dvh; overflow: auto; }
     <div class="worker-sidebar">
       <section class="connection-card" id="pairing-card" aria-labelledby="pair-title" hidden>
         <h2 id="pair-title">Add a computer</h2>
-        <p>On the other computer choose <strong>Workers → Lend this computer</strong>. Or share a private pairing link.</p>
-        <div class="actions"><button class="primary" type="button" id="pair-worker" title="Create a pairing link for another computer">Pair worker</button></div>
+        <p>On the other computer choose <strong>Workers → Lend this computer</strong> and use the pairing link.</p>
+        <div class="actions"><button class="primary" type="button" id="pair-worker" data-tip="Create a pairing link for another computer.">Copy pairing link</button></div>
         <p id="pair-status" role="status" hidden></p>
         <input id="pair-link" aria-label="Worker pairing link" readonly hidden>
         <details id="nearby-pairing">
           <summary>Nearby workers</summary>
           <div id="nearby-unavailable" hidden>
-            <p>Use <strong>Pair worker</strong> to add a computer by link, or turn on secure discovery in Settings.</p>
+            <p>Use <strong>Copy pairing link</strong> to add a computer by link, or turn on secure discovery in Settings.</p>
             <div class="actions"><button type="button" id="open-network-settings" hidden>Set up LAN discovery</button></div>
           </div>
           <div id="nearby-controls" hidden>
@@ -513,8 +741,8 @@ dialog { max-height: 94dvh; overflow: auto; }
   <div class="page-heading"><h1 id="settings-title">Settings</h1><button type="button" id="reopen-setup" hidden>Setup wizard</button></div>
   <div class="settings-grid" id="queue-settings" hidden>
     <h2 class="settings-scope" id="queue-settings-title">Connected queue</h2>
-    <section class="settings-card settings-section" id="rendering-settings">
-      <h3>Rendering &amp; files</h3>
+    <details class="settings-section" id="rendering-settings">
+      <summary>Rendering &amp; files <span id="rendering-settings-summary"></span></summary>
       <details id="shared-folders"><summary>Shared asset folders</summary>
         <p>Add the same shared folder as it appears on each computer.</p>
         <div id="asset-mappings"></div>
@@ -523,12 +751,11 @@ dialog { max-height: 94dvh; overflow: auto; }
         <p id="asset-status" role="status"></p>
       </details>
       <details><summary>Frames per task</summary><div id="default-batch"></div><p><small>Default for new jobs. Smart uses render speed and shares long jobs in rounds. Unlimited splits evenly. Fixed sets a maximum per task.</small></p></details>
-      <details id="scratch-settings"><summary>Queue storage</summary><div id="scratch-form"></div></details>
-    </section>
+    </details>
+    <details id="scratch-settings"><summary>Queue storage</summary><div id="scratch-form"></div></details>
     <section class="settings-card settings-section" id="team-section" hidden>
-      <h3>Team access</h3>
-      <p>Give teammates access to this queue from another computer.</p>
-      <details id="team-settings"><summary>Share with your team</summary>
+      <details id="team-settings"><summary>Team access</summary>
+        <p>Give teammates access to this queue from another computer.</p>
         <form id="team-invite">
           <label>Name <input name="name" required maxlength="80" autocomplete="off"></label>
           <label>Access <select name="role"><option value="viewer">View queue</option><option value="producer">View and prioritize jobs</option><option value="artist">Manage jobs</option><option value="admin">Manage jobs and workers</option></select></label>
@@ -541,9 +768,8 @@ dialog { max-height: 94dvh; overflow: auto; }
       </details>
     </section>
     <section class="settings-card settings-section" id="network-section" hidden>
-      <h3>Network &amp; pairing</h3>
       <details id="network-settings">
-        <summary>Secure worker connections</summary>
+        <summary>Network &amp; pairing <span id="network-summary"></span></summary>
         <form id="network-settings-form">
           <p id="network-managed" hidden><small>Controls set by the launch configuration are locked.</small></p>
           <fieldset id="network-fields" disabled>
@@ -573,18 +799,18 @@ dialog { max-height: 94dvh; overflow: auto; }
         <p id="network-message" role="status"></p>
       </details>
     </section>
-      <section class="settings-card settings-section" id="studio-rendering" hidden>
-        <h3>Queue host</h3>
+      <details class="settings-section" id="studio-rendering" hidden>
+        <summary>Queue host <span id="host-summary"></span></summary>
         <label><input id="studio-render-enabled" type="checkbox"> Allow this studio server to render</label>
         <p>When disabled, the server manages the queue and delivers files. Jobs wait for an eligible render worker.</p>
         <p id="studio-render-status" role="status"></p>
         <p id="studio-render-error" role="alert"></p>
-      </section>
+      </details>
   </div>
   <div class="settings-grid" id="workstation-delivery-settings" hidden>
     <h2 class="settings-scope">This computer</h2>
-    <section class="settings-card settings-section">
-      <h3 id="vpn-settings-heading" tabindex="-1">Deferred delivery (VPN)</h3>
+    <details id="deferred-delivery" class="settings-section">
+      <summary id="vpn-settings-heading">Deferred delivery <span id="deferred-summary">Off</span></summary>
       <p>Keep a local copy while this computer renders managed snapshots for another queue. After reconnecting, queuetie uploads frames for delivery to the Blender output folder.</p>
       <form id="workstation-spool">
         <label><input id="spool-enabled" type="checkbox"> Enable deferred delivery</label>
@@ -597,25 +823,29 @@ dialog { max-height: 94dvh; overflow: auto; }
         <button type="button" id="toggle-uploads" disabled>Pause uploads</button>
         <small id="upload-state" role="status"></small>
       </div>
-    </section>
+    </details>
   </div>
   <div class="settings-grid">
     <h2 class="settings-scope">This browser</h2>
     <section class="settings-card settings-section">
-      <h3>Appearance</h3>
-      <label>Color scheme <select id="appearance"><option value="system">System</option><option value="light">Light</option><option value="dark">Dark</option></select></label>
+      <label>Appearance <select id="appearance"><option value="system">System</option><option value="light">Light</option><option value="dark">Dark</option></select></label>
       <label><input id="show-previews" type="checkbox"> Show frame previews in the queue</label>
     </section>
   </div>
   <div class="settings-grid">
     <h2 class="settings-scope">Updates</h2>
     <section class="settings-card settings-section">
-      <h3>queuetie version</h3>
+      <p id="installed-version"></p>
       <button type="button" id="check-update">Check for updates</button>
     </section>
   </div>
 </section></main>
-<footer class="dashboard-footer" id="dashboard-footer">queuetie</footer>
+<div id="dashboard-tooltip" role="tooltip" popover="manual" hidden></div>
+<footer class="dashboard-footer">
+  <span id="dashboard-footer">queuetie · Local queue</span>
+  <button type="button" class="quiet" id="footer-setup" data-tip="Walk through connection and your first render." hidden>Setup wizard</button>
+  <a class="quiet" href="https://github.com/clonegitroot/queuetie/blob/release/0.4.6/docs/USER_GUIDE.md" target="_blank" rel="noopener" data-tip="Open the queuetie user guide.">User guide</a>
+</footer>
 <dialog id="setup-wizard" aria-labelledby="setup-title">
   <div class="setup-shell">
     <aside class="setup-sidebar" aria-label="Setup progress">
@@ -628,9 +858,9 @@ dialog { max-height: 94dvh; overflow: auto; }
       <section data-setup-step="choose">
         <p>Choose where you want your renders to run.</p>
         <div class="setup-options">
-          <button type="button" data-setup-mode="solo"><span class="setup-icon" aria-hidden="true">▣</span><span><strong>One machine</strong><small>Work and render on this computer.</small></span><span aria-hidden="true">→</span></button>
-          <button type="button" data-setup-mode="farm"><span class="setup-icon" aria-hidden="true">▦</span><span><strong>My own machines</strong><small>Keep the queue here and add computers on your network.</small></span><span aria-hidden="true">→</span></button>
-          <button type="button" data-setup-mode="studio"><span class="setup-icon" aria-hidden="true">▤</span><span><strong>Studio with a server</strong><small>Use a dedicated manager for a shared queue and render workers.</small></span><span aria-hidden="true">→</span></button>
+          <button type="button" data-setup-mode="solo"><span class="setup-icon" aria-hidden="true">▣</span><span><strong>This computer</strong><small>Work and render on this computer.</small></span><span aria-hidden="true">→</span></button>
+          <button type="button" data-setup-mode="farm"><span class="setup-icon" aria-hidden="true">▦</span><span><strong>Several computers</strong><small>Keep the queue here and add computers on your network.</small></span><span aria-hidden="true">→</span></button>
+          <button type="button" data-setup-mode="studio"><span class="setup-icon" aria-hidden="true">▤</span><span><strong>Shared studio queue</strong><small>Use a dedicated manager for a shared queue and render workers.</small></span><span aria-hidden="true">→</span></button>
         </div>
       </section>
       <section data-setup-step="server" hidden>
@@ -785,12 +1015,21 @@ dialog { max-height: 94dvh; overflow: auto; }
   </div>
 </dialog>
 <dialog id="asset-browser" aria-labelledby="asset-browser-title">
-<div class="line"><strong id="asset-browser-title">Choose a folder</strong><form method="dialog"><button>Close</button></form></div>
+<div class="line dialog-heading"><h2 id="asset-browser-title">Choose a folder</h2><form method="dialog"><button>Close</button></form></div>
 <p id="asset-browser-path" style="overflow-wrap:anywhere"></p>
 <div id="asset-browser-list" style="display:grid;gap:4px;max-height:45vh;overflow:auto;margin:8px 0"></div>
 <div class="actions"><button type="button" class="primary" id="asset-browser-use" disabled>Use this folder</button></div>
 </dialog>
-<dialog id="preview"><div class="line"><strong id="preview-title"></strong><form method="dialog"><button>Close</button></form></div><img id="preview-image" alt=""></dialog>
+<dialog id="job-dialog" aria-labelledby="job-dialog-title">
+  <div class="line dialog-heading"><h2 id="job-dialog-title" tabindex="-1"></h2><form method="dialog"><button>Close</button></form></div>
+  <div id="job-dialog-body"></div>
+</dialog>
+<div id="priority-picker" role="dialog" aria-labelledby="priority-title" popover="auto" hidden>
+  <strong id="priority-title">Priority</strong>
+  <div id="priority-options" class="priority-options"></div>
+  <p id="priority-feedback" class="error" role="status"></p>
+</div>
+<dialog id="preview" aria-labelledby="preview-title"><div class="line dialog-heading"><h2 id="preview-title"></h2><form method="dialog"><button>Close</button></form></div><img id="preview-image" alt=""></dialog>
 <script>
 const queue = document.querySelector('#queue');
 const connection = document.querySelector('#connection');
@@ -799,6 +1038,10 @@ const pairButton = document.querySelector('#pair-worker');
 const pairStatus = document.querySelector('#pair-status');
 const pairLink = document.querySelector('#pair-link');
 const pairingCard = document.querySelector('#pairing-card');
+document.querySelector('#open-pairing').onclick = () => {
+  pairingCard.scrollIntoView({block:'nearest'});
+  pairButton.focus({preventScroll:true});
+};
 const nearbyControls = document.querySelector('#nearby-controls');
 const nearbyUnavailable = document.querySelector('#nearby-unavailable');
 const nearbyForm = document.querySelector('#nearby-approve');
@@ -817,6 +1060,7 @@ let networkOperation = false;
 let networkLoaded = false;
 
 function showNetworkSettings(result) {
+  document.querySelector('#network-summary').textContent = result.discovery_active ? 'Discovery on' : 'Discovery off';
   for (const field of networkNames) {
     const input = networkForm.elements[field];
     if (input.type === 'checkbox') input.checked = result.settings[field];
@@ -960,7 +1204,7 @@ nearbyForm.onsubmit = async event => {
 const firstRender = document.querySelector('#first-render');
 const filters = [...document.querySelectorAll('[data-filter]')];
 const activeStates = ['Queued', 'Rendering', 'Paused'];
-const filterNames = {active:'Active jobs', attention:'Needs attention', history:'History', done:'Done', all:'All jobs'};
+const queueFilters = new Set(['all', 'attention', 'rendering', 'queued', 'review', 'done']);
 function preference(key, fallback) {
   try { return localStorage.getItem('queuetie-' + key) || fallback; }
   catch { return fallback; }
@@ -980,6 +1224,10 @@ appearance.onchange = () => { remember('appearance', appearance.value); applyApp
 systemAppearance.addEventListener('change', applyAppearance);
 applyAppearance();
 let filter = preference('filter', 'all');
+if (!queueFilters.has(filter)) {
+  filter = 'all';
+  remember('filter', filter);
+}
 let layout = preference('layout', 'list');
 let showPreviews = preference('previews', 'yes') === 'yes';
 let canOpenFolder = false;
@@ -988,11 +1236,11 @@ const jobsPageSize = 20;
 let visibleLimit = jobsPageSize;
 const boardLimits = new Map();
 const boardColumns = [
-  ['Queued', 'Queued', ['Queued']],
+  ['Attention', 'Needs attention', ['Paused', 'Failed', 'Canceled', 'Aborted']],
   ['Rendering', 'Rendering', ['Rendering']],
+  ['Queued', 'Queued', ['Queued']],
   ['Complete', 'Ready to review', ['Complete']],
   ['Finished', 'Done', ['Finished']],
-  ['Attention', 'Needs attention', ['Paused', 'Failed', 'Canceled', 'Aborted']],
 ];
 const boardStatus = document.querySelector('#board-status');
 const sortSelect = document.querySelector('#job-sort');
@@ -1002,8 +1250,18 @@ const sortOptions = [
   ['finished-desc', 'Newest finished'], ['finished-asc', 'Oldest finished'],
 ];
 const listSortOptions = [...sortOptions, ['done-first', 'Done first'], ['done-last', 'Done last']];
-let boardSelection = 'Queued';
-const mobileBoard = matchMedia('(max-width: 750px)');
+let boardSelection = 'Attention';
+const mobileBoard = matchMedia('(max-width: 850px)');
+const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
+const motionStyles = getComputedStyle(document.documentElement);
+const dashboardMotion = {
+  duration: parseFloat(motionStyles.getPropertyValue('--motion-duration')),
+  exit: parseFloat(motionStyles.getPropertyValue('--motion-exit')),
+  step: parseFloat(motionStyles.getPropertyValue('--motion-step')),
+  offset: motionStyles.getPropertyValue('--motion-offset').trim(),
+  easing: motionStyles.getPropertyValue('--motion-easing').trim(),
+};
+let layoutChange = 0;
 let jobSort;
 function updateSortControl() {
   const options = layout === 'board' ? sortOptions : listSortOptions;
@@ -1045,11 +1303,26 @@ tabs.forEach(tab => tab.onclick = () => {
   selectPanel(tab.dataset.panel);
   if (activePanel === 'queue') refreshJobs(true).catch(error => { connection.textContent = error.message; });
 });
-layouts.forEach(button => button.onclick = () => {
-  layout = button.dataset.layout;
+layouts.forEach(button => button.onclick = async () => {
+  const target = button.dataset.layout;
+  const revision = ++layoutChange;
+  queue.getAnimations().forEach(animation => animation.cancel());
+  if (target === layout) return;
+  dismissTooltip();
+  if (!reducedMotion.matches) {
+    await queue.animate([{opacity:1}, {opacity:0}], {duration:dashboardMotion.exit, easing:dashboardMotion.easing, fill:'forwards'}).finished.catch(() => {});
+    if (revision !== layoutChange) return;
+  }
+  layout = target;
   remember('layout', layout);
   updateSortControl();
   renderJobs(true);
+  queue.getAnimations().forEach(animation => animation.cancel());
+  if (!reducedMotion.matches) {
+    const rows = [...queue.querySelectorAll('.board-column > h2, article')];
+    rows.sort((a,b) => a.getBoundingClientRect().top - b.getBoundingClientRect().top);
+    rows.forEach((row,index) => enterResult(row, index));
+  }
 });
 const previewToggle = document.querySelector('#show-previews');
 previewToggle.checked = showPreviews;
@@ -1083,6 +1356,7 @@ function showStudioRendering(settings) {
   studioRenderingToggle.checked = settings.enabled;
   studioRenderingToggle.disabled = studioRenderingSaving;
   document.querySelector('#studio-render-status').textContent = studioRenderingLabel(settings);
+  document.querySelector('#host-summary').textContent = settings.enabled ? 'Rendering on' : 'Rendering off';
   for (const choice of studioChoices) {
     choice.checked = (choice.value === '1') === settings.enabled;
     choice.disabled = studioRenderingSaving;
@@ -1188,6 +1462,7 @@ const spoolEnabled = document.querySelector('#spool-enabled');
 const spoolForm = document.querySelector('#workstation-spool');
 document.querySelector('#open-vpn-settings').onclick = () => {
   selectPanel('settings');
+  document.querySelector('#deferred-delivery').open = true;
   document.querySelector('#vpn-settings-heading').focus();
 };
 const spoolStatus = document.querySelector('#spool-status');
@@ -1208,6 +1483,7 @@ spoolForm.onsubmit = async event => {
 function showWorkstation(state) {
   const folder = state.spool_folder || '';
   const enabled = state.spool_enabled ?? Boolean(folder);
+  document.querySelector('#deferred-summary').textContent = enabled ? 'On' : 'Off';
   const spoolSnapshot = JSON.stringify([folder, enabled]);
   if (spoolForm.dataset.saved !== spoolSnapshot) {
     spoolEnabled.checked = enabled;
@@ -1258,7 +1534,7 @@ function showWorkstation(state) {
       return row;
     }));
   }
-  queueSwitcher.hidden = choices.length === 1;
+  queueSwitcher.hidden = false;
   queueSelect.disabled = switching || workstationActionInFlight;
   document.querySelector('#workstation-saved').hidden = choices.length === 1;
   queueSwitchStatus.textContent = switching
@@ -1524,6 +1800,7 @@ function batchControl(label, value, save, jobID = null) {
 }
 
 request('/render-settings').then(settings => {
+  document.querySelector('#rendering-settings-summary').textContent = settings.batch_size === -1 ? 'Smart' : settings.batch_size === 0 ? 'Unlimited' : 'Fixed · ' + settings.batch_size;
   document.querySelector('#default-batch').append(batchControl('Frames per task', settings.batch_size,
     value => request('/render-settings', 'settings', {value})));
 }).catch(error => {
@@ -1844,7 +2121,7 @@ updateDialog.addEventListener('close', () => {
   clearTimeout(studioUpdateTimer);
 });
 request('/update-version').then(({installed}) => {
-  updateButton.title = 'Installed version ' + installed;
+  document.querySelector('#installed-version').textContent = 'Installed version ' + installed;
 }).catch(() => {});
 updateButton.onclick = async () => {
   updateButton.disabled = true;
@@ -2108,6 +2385,169 @@ function addReorderControl(card, heading, job) {
 }
 
 
+const jobDialog = document.querySelector('#job-dialog');
+const jobDialogTitle = document.querySelector('#job-dialog-title');
+const jobDialogBody = document.querySelector('#job-dialog-body');
+const priorityPicker = document.querySelector('#priority-picker');
+const priorityOptions = document.querySelector('#priority-options');
+const priorityFeedback = document.querySelector('#priority-feedback');
+let jobInspection = null;
+let prioritySelection = null;
+let refreshAfterJobPanel = false;
+
+function focusJobTrigger(session) {
+  const selector = '[data-job="' + CSS.escape(String(session.id)) + '"]';
+  const trigger = session.trigger.isConnected ? session.trigger
+    : queue.querySelector(selector)?.querySelector('[data-job-entry="' + session.trigger.dataset.jobEntry + '"]');
+  (trigger || queue.querySelector(selector + ' .job-fold') || queue).focus({preventScroll:true});
+}
+
+function showJobInspector(job, trigger, card, details, status) {
+  jobInspection = {id:job.id, role, trigger, card, details, status};
+  jobDialogTitle.textContent = job.name;
+  details.hidden = false;
+  status.hidden = false;
+  jobDialogBody.replaceChildren(details, status);
+  jobDialog.showModal();
+  jobDialogTitle.focus();
+}
+
+function flushJobPanelRefresh() {
+  if (!refreshAfterJobPanel || jobInspection || prioritySelection) return;
+  refreshAfterJobPanel = false;
+  renderJobs(true);
+}
+jobDialog.addEventListener('close', () => {
+  const session = jobInspection;
+  if (!session) return;
+  hidePriorityPicker(false);
+  jobInspection = null;
+  session.details.hidden = true;
+  for (const section of session.details.querySelectorAll('details[open]')) section.open = false;
+  session.card.append(session.details, session.status);
+  flushJobPanelRefresh();
+  focusJobTrigger(session);
+});
+
+function positionPriorityPicker() {
+  if (!prioritySelection) return;
+  const anchor = prioritySelection.trigger.getBoundingClientRect();
+  const width = priorityPicker.offsetWidth;
+  const height = priorityPicker.offsetHeight;
+  const fitsBelow = anchor.bottom + height + 12 < innerHeight;
+  priorityPicker.style.left = Math.max(8, Math.min(anchor.left, innerWidth - width - 8)) + 'px';
+  const top = fitsBelow ? anchor.bottom + 5 : anchor.top - height - 5;
+  priorityPicker.style.top = Math.max(8, Math.min(top, innerHeight - height - 8)) + 'px';
+}
+
+function hidePriorityPicker(restoreFocus = true) {
+  const session = prioritySelection;
+  if (!session) return;
+  prioritySelection = null;
+  session.trigger.setAttribute('aria-expanded', 'false');
+  if (priorityPicker.hidePopover && priorityPicker.matches(':popover-open')) priorityPicker.hidePopover();
+  priorityPicker.hidden = true;
+  flushJobPanelRefresh();
+  if (restoreFocus) focusJobTrigger(session);
+}
+
+async function savePriority(session, value) {
+  if (session.saving || prioritySelection !== session) return;
+  if (value === session.value) { hidePriorityPicker(); return; }
+  session.saving = true;
+  for (const option of priorityOptions.children) option.setAttribute('aria-disabled', 'true');
+  priorityFeedback.textContent = '';
+  try {
+    await request('/queue-action', 'queue', {id:session.id, action:'priority', value});
+  } catch (error) {
+    if (prioritySelection === session) {
+      session.saving = false;
+      priorityFeedback.textContent = error.message || 'Could not change priority.';
+      for (const option of priorityOptions.children) option.removeAttribute('aria-disabled');
+      positionPriorityPicker();
+    }
+    return;
+  }
+  // Refresh before closing so the card and scheduler order change together.
+  try { await refreshJobs(true); }
+  catch {
+    const currentJob = jobs.find(job => job.id === session.id);
+    // The mutation succeeded even if the subsequent read failed.
+    if (currentJob) currentJob.priority = value;
+    renderJobs(true);
+  }
+  if (prioritySelection === session) {
+    const name = priorityLevels.find(([key]) => key === value)[1];
+    session.trigger.textContent = 'Priority · ' + name;
+    session.trigger.setAttribute('aria-label', 'Priority for ' + session.name + ' · ' + name);
+    hidePriorityPicker();
+  }
+}
+
+function showPriorityPicker(job, trigger) {
+  if (prioritySelection?.trigger === trigger) { hidePriorityPicker(); return; }
+  if (prioritySelection) hidePriorityPicker(false);
+  const session = {id:job.id, name:job.name, value:Number(job.priority), role, trigger, saving:false};
+  prioritySelection = session;
+  (trigger.closest('dialog') || document.body).append(priorityPicker);
+  priorityFeedback.textContent = '';
+  priorityOptions.replaceChildren(...priorityLevels.map(([value, name]) => {
+    const option = element('button', name);
+    option.type = 'button';
+    option.setAttribute('aria-pressed', String(value === session.value));
+    option.onclick = () => savePriority(session, value);
+    return option;
+  }));
+  priorityPicker.hidden = false;
+  if (priorityPicker.showPopover) priorityPicker.showPopover();
+  trigger.setAttribute('aria-expanded', 'true');
+  positionPriorityPicker();
+  (priorityOptions.querySelector('[aria-pressed="true"]') || priorityOptions.firstElementChild).focus({preventScroll:true});
+}
+priorityPicker.addEventListener('toggle', event => {
+  if (event.newState === 'closed' && priorityPicker.hidden === false &&
+      !priorityPicker.matches(':popover-open')) {
+    hidePriorityPicker(priorityPicker.contains(document.activeElement) || document.activeElement === document.body);
+  }
+});
+priorityPicker.addEventListener('keydown', event => {
+  if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return;
+  const choices = [...priorityOptions.children];
+  const index = choices.indexOf(document.activeElement);
+  const step = event.key === 'ArrowDown' ? 1 : -1;
+  const next = event.key === 'Home' ? 0 : event.key === 'End' ? choices.length - 1
+    : (index + step + choices.length) % choices.length;
+  event.preventDefault();
+  choices[next]?.focus();
+});
+document.addEventListener('keydown', event => {
+  if (event.key === 'Escape' && prioritySelection) {
+    event.preventDefault();
+    event.stopPropagation();
+    hidePriorityPicker();
+  }
+}, true);
+document.addEventListener('pointerdown', event => {
+  if (prioritySelection && !priorityPicker.contains(event.target) &&
+      !prioritySelection.trigger.contains(event.target)) hidePriorityPicker(false);
+});
+window.addEventListener('resize', positionPriorityPicker);
+window.addEventListener('scroll', positionPriorityPicker, true);
+
+const priorityLevels = [[1,'High'], [0,'Normal'], [-1,'Low']];
+function priorityButton(job) {
+  const level = priorityLevels.find(([key]) => key === Number(job.priority))?.[1] || 'Normal';
+  const button = element('button', 'Priority · ' + level, 'job-priority');
+  button.type = 'button';
+  button.dataset.jobEntry = 'priority';
+  button.setAttribute('aria-label', 'Priority for ' + job.name + ' · ' + level);
+  button.setAttribute('aria-controls', 'priority-picker');
+  button.setAttribute('aria-haspopup', 'dialog');
+  button.setAttribute('aria-expanded', 'false');
+  button.onclick = () => showPriorityPicker(job, button);
+  return button;
+}
+
 function jobCard(job) {
   const card = element('article', '', 'job-card');
   card.dataset.job = job.id;
@@ -2129,29 +2569,32 @@ function jobCard(job) {
       expandedJobs.delete(job.id);
     }
     rememberJobFolds();
-    renderJobs(true);
-    queue.querySelector('[data-job="' + job.id + '"] .job-fold')?.focus();
+    replaceFoldedCard(card, jobs.find(item => item.id === job.id) || job, !collapsed);
   };
   heading.append(fold, element('h3', job.name + (job.mode === 'test' ? ' · Test frames' : '')));
   if (compact) {
     card.classList.add('job-card-compact');
-    heading.append(state);
-    card.append(heading);
+    card.append(state, heading);
     return card;
   }
+  const missingAsset = /\bmissing (?:linked )?assets?\b/i.test(job.error || '');
   const progress = element('progress');
+  progress.hidden = !['Rendering', 'Paused'].includes(job.state);
   progress.max = job.total;
   progress.value = job.frames.length;
   progress.setAttribute('aria-label', 'Frames rendered');
   if (jobSort === 'queue' && canManageJobs() && job.state === 'Queued') addReorderControl(card, heading, job);
   const overview = element('div', '', 'job-overview');
-  overview.append(heading);
+  overview.append(state, heading);
   card.append(overview);
   const stats = element('div', '', 'job-stats');
   const format = job.mode === 'test' ? 'PNG' : job.output_format === 'OPEN_EXR' ? 'OpenEXR' : (job.output_format || 'PNG');
-  stats.append(state, element('small', job.frames.length + ' / ' + job.total + ' frames' + (collapsed ? '' : ' · ' + format)));
-  overview.append(stats, progress);
-  if (job.waiting_for) overview.append(element('small', job.waiting_for));
+  const frameCount = job.frames.length + ' of ' + job.total + (job.mode === 'test' ? ' test frames' : ' frames');
+  if (job.frames.length || !progress.hidden) stats.append(element('small', frameCount + ' · ' + format));
+  if (stats.children.length) overview.append(stats);
+  overview.append(progress);
+  if (job.error) overview.append(element('p', job.error, 'job-note'));
+  else if (job.waiting_for) overview.append(element('p', job.waiting_for, 'job-note'));
   if (job.assigned_machines?.length) {
     const machines = job.assigned_machines;
     const label = machines.slice(0, 3).join(', ') + (machines.length > 3 ? ' +' + (machines.length - 3) : '');
@@ -2167,7 +2610,6 @@ function jobCard(job) {
     overview.append(element('small', 'Rebalancing after current frames'));
   }
   if (collapsed) return card;
-  if (job.error) card.append(element('p', job.error, 'error'));
   if (job.allow_file_outputs) card.append(element('small', 'Blender writes extra passes directly. Existing passes may be replaced.'));
   const status = element('p', '', 'error');
   status.setAttribute('role', 'status');
@@ -2186,15 +2628,45 @@ function jobCard(job) {
     if (event.relatedTarget && !menu.contains(event.relatedTarget)) menu.open = false;
   };
   const toolbar = element('div', '', 'job-toolbar');
-  const jobDetails = element('details', '', 'job-details');
+  const jobDetails = element('div', '', 'job-details');
+  jobDetails.hidden = true;
   const output = element('details');
   const settings = element('details');
   const options = element('div', '', 'actions');
   output.append(element('summary', 'Output'));
   settings.append(element('summary', 'Render settings'), options);
-  jobDetails.append(element('summary', 'Job details'), jobProgress(job), output);
+  jobDetails.append(state.cloneNode(true));
+  if (job.waiting_for && !job.error) jobDetails.append(element('p', job.waiting_for, 'job-note'));
+  if (job.error && !missingAsset) jobDetails.append(element('p', job.error, 'job-note'));
+  const tasks = jobProgress(job);
+  const showJobDetails = event => showJobInspector(job, event.currentTarget, card, jobDetails, status);
+  const markInspectorEntry = (button, entry) => {
+    button.dataset.jobEntry = entry;
+    button.setAttribute('aria-haspopup', 'dialog');
+    button.setAttribute('aria-controls', 'job-dialog');
+  };
+  if (missingAsset) {
+    const recovery = element('div', '', 'job-recovery');
+    recovery.append(element('strong', 'Missing linked asset'), element('p', job.error),
+      element('p', 'Restore the asset or relink it in Blender. If the scene changed, submit it again. If the existing path is available again, retry the remaining frames.'));
+    jobDetails.append(recovery);
+    const seeMissing = element('button', 'See what’s missing', 'primary');
+    seeMissing.type = 'button';
+    markInspectorEntry(seeMissing, 'missing');
+    seeMissing.onclick = showJobDetails;
+    actions.append(seeMissing);
+  }
+  jobDetails.append(tasks, output);
   if (canManageJobs() && [...activeStates, 'Failed'].includes(job.state)) jobDetails.append(settings);
-  toolbar.append(actions, menu, jobDetails);
+  jobDetails.append(menu);
+  toolbar.append(actions);
+  if (!missingAsset && (job.state !== 'Queued' || !canManageJobs())) {
+    const inspect = element('button', 'Job details', 'quiet');
+    inspect.type = 'button';
+    markInspectorEntry(inspect, 'details');
+    inspect.onclick = showJobDetails;
+    toolbar.append(inspect);
+  }
   if (job.output_folder) {
     const row = element('div', '', 'job-output-row');
     const copy = element('button', 'Copy folder path');
@@ -2222,7 +2694,6 @@ function jobCard(job) {
     log.rel = 'noopener';
     diagnostics.append(log);
     output.append(diagnostics);
-    if (job.error) card.append(log.cloneNode(true));
   }
   if (job.frames.length) {
     const previews = element('div', '', 'job-previews');
@@ -2266,8 +2737,10 @@ function jobCard(job) {
     output.append(gallery);
     const view = element('button', 'View frames');
     view.type = 'button';
-    view.onclick = () => {
-      jobDetails.open = output.open = gallery.open = true;
+    markInspectorEntry(view, 'frames');
+    view.onclick = event => {
+      showJobDetails(event);
+      output.open = gallery.open = true;
       gallery.querySelector('summary').focus();
     };
     previews.append(view);
@@ -2275,31 +2748,25 @@ function jobCard(job) {
   }
   const change = (action, value) => request('/queue-action', 'queue', {id: job.id, action, value: value ?? ''});
   if (role !== 'viewer' && activeStates.includes(job.state)) {
-    const select = element('select');
-    select.setAttribute('aria-label', 'Priority for ' + job.name);
-    for (const [value, label] of [[1,'High priority'], [0,'Normal priority'], [-1,'Low priority']]) {
-      const option = element('option', label);
-      option.value = value;
-      select.append(option);
-    }
-    select.value = job.priority;
-    select.onchange = async () => {
-      try { await change('priority', select.value); select.blur(); await refreshJobs(true); }
-      catch (error) { select.value = job.priority; status.textContent = error.message; }
-    };
-    if (job.state === 'Queued') {
-      const priority = element('div', '', 'job-priority');
-      priority.append(select);
-      stats.append(priority);
-    } else advanced.append(select);
+    const priority = priorityButton(job);
+    if (job.state === 'Queued') toolbar.prepend(priority);
+    else advanced.append(priority);
   }
   if (!canManageJobs()) {
     menu.hidden = !advanced.children.length;
     output.append(jobActivity(job));
-    card.append(toolbar, status);
+    card.append(toolbar, jobDetails, status);
     return card;
   }
-  if (['Queued', 'Rendering'].includes(job.state)) actions.append(actionButton('Pause', status, () => change('pause'), 'primary'));
+  if (job.state === 'Queued') {
+    const viewJob = element('button', 'View job');
+    viewJob.type = 'button';
+    markInspectorEntry(viewJob, 'details');
+    viewJob.onclick = showJobDetails;
+    actions.append(viewJob);
+    advanced.append(actionButton('Pause', status, () => change('pause')));
+  }
+  if (job.state === 'Rendering') actions.append(actionButton('Pause', status, () => change('pause'), 'primary'));
   if (job.state === 'Paused') actions.append(actionButton('Resume', status, () => change('resume'), 'primary'));
   if (['Queued', 'Rendering', 'Paused', 'Failed'].includes(job.state)) {
     const assign = element('select');
@@ -2346,7 +2813,9 @@ function jobCard(job) {
       }
     }));
   }
-  if (job.state === 'Failed') actions.append(actionButton('Retry remaining frames', status, () => change('resume'), 'primary'));
+  if (job.state === 'Failed') {
+    (missingAsset ? advanced : actions).append(actionButton('Retry remaining frames', status, () => change('resume'), missingAsset ? '' : 'primary'));
+  }
   if (activeStates.includes(job.state)) {
     for (const [label, target] of [['Mark finished','Finished'], ['Abort','Aborted']]) {
       const stop = async () => {
@@ -2390,8 +2859,10 @@ function jobCard(job) {
   requeue.append(submit);
   if (completedTest && job.state === 'Complete') {
     const promote = element('button', 'Queue full render', 'primary');
+    markInspectorEntry(promote, 'promote');
     promote.onclick = event => {
       event.stopPropagation();
+      showJobDetails(event);
       menu.open = true;
       details.open = true;
       inputs[0].focus();
@@ -2405,7 +2876,7 @@ function jobCard(job) {
       const values = {id: job.id, start: inputs[0].value, end: inputs[1].value};
       if (completedTest) values.mode = 'full';
       await request('/requeue', 'requeue', values);
-      filter = completedTest ? 'all' : 'active';
+      filter = 'all';
       await refreshJobs(true);
     } catch (error) {
       status.textContent = error.message;
@@ -2430,14 +2901,9 @@ function jobCard(job) {
   }
   advanced.append(details);
   output.append(jobActivity(job));
-  card.append(toolbar, status);
+  card.append(toolbar, jobDetails, status);
   return card;
 }
-document.addEventListener('click', event => {
-  for (const menu of queue.querySelectorAll('.job-actions[open]')) {
-    if (!menu.contains(event.target)) menu.open = false;
-  }
-});
 function compareQueuePosition(a, b) {
   return (a.queue_position ?? a.sequence) - (b.queue_position ?? b.sequence) || a.sequence - b.sequence;
 }
@@ -2561,12 +3027,56 @@ function renderBoard(matches, stableBoard = null, filteredJobs = null) {
     }
   };
 }
+const foldingCards = new WeakMap();
+function replaceFoldedCard(card, job, collapsing) {
+  const from = card.getBoundingClientRect().height;
+  const previous = foldingCards.get(card);
+  previous?.ghost?.remove();
+  previous?.animation.cancel();
+
+  // Keep the surrounding rows, column, and scroll container mounted.
+  const next = jobCard(job);
+  card.replaceWith(next);
+  const target = next.getBoundingClientRect().height;
+  next.querySelector('.job-fold').focus({preventScroll:true});
+  if (reducedMotion.matches || Math.abs(target - from) < 1) return;
+
+  // Fade the outgoing face of the card while its available space closes.
+  let ghost;
+  if (collapsing) {
+    ghost = card.cloneNode(true);
+    ghost.removeAttribute('data-job');
+    for (const element of ghost.querySelectorAll('[id]')) element.removeAttribute('id');
+    ghost.classList.add('job-fold-ghost');
+    ghost.setAttribute('aria-hidden', 'true');
+    ghost.inert = true;
+    next.append(ghost);
+    ghost.animate([{opacity:1}, {opacity:0}], {
+      duration:dashboardMotion.exit, easing:dashboardMotion.easing, fill:'forwards',
+    });
+  }
+  const animation = next.animate([
+    {height:from + 'px', overflow:'hidden', position:'relative'},
+    {height:target + 'px', overflow:'hidden', position:'relative'},
+  ], {duration:dashboardMotion.duration, easing:dashboardMotion.easing});
+  foldingCards.set(next, {animation, ghost});
+  const cleanup = () => {
+    ghost?.remove();
+    foldingCards.delete(next);
+  };
+  animation.finished.then(cleanup, cleanup);
+}
 const exitingCards = new WeakMap();
+function enterResult(card, index) {
+  card.animate([
+    {opacity:0, translate:'0 ' + dashboardMotion.offset}, {opacity:1, translate:'0 0'},
+  ], {duration:dashboardMotion.duration, delay:Math.min(index, 5) * dashboardMotion.step, easing:dashboardMotion.easing, fill:'backwards'});
+}
 function updateFilteredCards(container, next, trailing, filteredJobs) {
   // Job nodes remain in place when they match both the old and new filter.
   const current = new Map([...container.children].filter(card => card.dataset.job)
     .map(card => [card.dataset.job, card]));
-  const motion = !matchMedia('(prefers-reduced-motion: reduce)').matches;
+  const motion = !reducedMotion.matches;
   for (const child of [...container.children]) {
     if (!child.dataset.job) child.remove();
   }
@@ -2585,17 +3095,19 @@ function updateFilteredCards(container, next, trailing, filteredJobs) {
     while (before?.inert) before = before.nextElementSibling;
     if (card !== before) container.insertBefore(card, before);
     before = card.nextElementSibling;
-    if (motion && (!current.has(id) || exit)) card.animate(
-      [{opacity:0,translate:'0 4px'}, {opacity:1,translate:'0 0'}],
-      {duration:280, delay:Math.min(entered++ * 24, 120), easing:'ease-out', fill:'backwards'}
-    );
+    if (motion && (!current.has(id) || exit)) enterResult(card, entered++);
     current.delete(id);
   }
   for (const card of current.values()) {
     if (exitingCards.has(card)) continue;
     if (!motion || !filteredJobs.has(card.dataset.job)) { card.remove(); continue; }
     card.inert = true;
-    const animation = card.animate([{opacity:1}, {opacity:0}], {duration:215, fill:'forwards'});
+    const height = card.getBoundingClientRect().height;
+    const animation = card.animate([
+      {opacity:1, height:height + 'px', overflow:'hidden', offset:0},
+      {opacity:0, height:height + 'px', overflow:'hidden', offset:0.62},
+      {opacity:0, height:'0px', paddingBlock:'0px', marginBlock:'0px', borderBlockWidth:'0px', overflow:'hidden', offset:1},
+    ], {duration:dashboardMotion.duration, fill:'forwards', easing:dashboardMotion.easing});
     exitingCards.set(card, animation);
     animation.onfinish = () => {
       if (exitingCards.get(card) !== animation) return;
@@ -2619,7 +3131,7 @@ function renderJobs(force = false, revealJob = null, filtering = false) {
     || (job.state === 'Queued' && Boolean(job.error));
   const attention = all.filter(needsAttention);
   const jobsByFilter = {
-    active, attention, history, all,
+    attention, all,
     done: history.filter(job => job.state === 'Finished'),
     rendering: active.filter(job => job.state === 'Rendering'),
     queued: active.filter(job => job.state === 'Queued' && !job.error),
@@ -2627,16 +3139,23 @@ function renderJobs(force = false, revealJob = null, filtering = false) {
   };
   const current = JSON.stringify([filter, jobs, workerOptions, role, rendererID, search, layout, showPreviews, canOpenFolder, visibleLimit, jobSort, boardSelection]);
   if (!force && previous === current) return;
+  if (jobInspection || prioritySelection) {
+    refreshAfterJobPanel = true;
+    const jobStillVisible = session => session.role === role && jobs.some(job => job.id === session.id);
+    if (jobInspection && !jobStillVisible(jobInspection)) jobDialog.close();
+    if (prioritySelection && !jobStillVisible(prioritySelection)) hidePriorityPicker();
+    return;
+  }
   document.querySelector('#queue-overview').hidden = !jobs.length;
   document.querySelector('#rendering-count').textContent = active.filter(job => job.state === 'Rendering').length;
   document.querySelector('#queued-count').textContent = active.filter(job => job.state === 'Queued' && !job.error).length;
   document.querySelector('#review-count').textContent = history.filter(job => job.state === 'Complete').length;
   document.querySelector('#attention-count').textContent = attention.length;
+  document.querySelector('#done-count').textContent = jobsByFilter.done.length;
   for (const button of filters) {
     const key = button.dataset.filter;
     button.classList.toggle('active', key === filter);
     button.setAttribute('aria-pressed', String(key === filter));
-    button.textContent = filterNames[key] + ' ' + jobsByFilter[key].length;
   }
   for (const button of document.querySelectorAll('[data-stage-filter]')) button.setAttribute('aria-pressed', String(button.dataset.stageFilter === filter));
   for (const button of layouts) {
@@ -2763,7 +3282,7 @@ function showWorkers(status) {
   const compatible = worker => !worker.version || !status.manager_version || worker.version === status.manager_version;
   const ready = worker => worker.online && (!worker.packed_only || worker.deferred_available) && !rendering(worker) && !worker.draining && !worker.paused && compatible(worker);
   const readyCount = helpers.filter(ready).length;
-  document.querySelector('#ready-worker-count').textContent = readyCount;
+  document.querySelector('#ready-worker-count').textContent = readyCount + ' / ' + (status.workers || []).length;
   document.querySelector('#ready-workers').hidden = false;
   const onlineCount = helpers.filter(worker => worker.online).length;
   const summary = helpers.length ? [
@@ -2772,8 +3291,7 @@ function showWorkers(status) {
     (helpers.length - onlineCount) + ' offline'
   ].join(' · ') : 'No remote workers connected yet.';
   document.querySelector('#worker-summary').textContent = summary;
-  const connectionLabel = 'Manager online · ' + onlineCount + ' worker' + (onlineCount === 1 ? '' : 's') + ' connected';
-  if (connection.textContent !== connectionLabel) connection.textContent = connectionLabel;
+  if (connection.textContent !== 'Online') connection.textContent = 'Online';
   connection.dataset.online = 'true';
   workersList.hidden = false;
   const current = JSON.stringify([
@@ -2805,6 +3323,8 @@ function showWorkers(status) {
     const stateLabel = element('small', state, 'worker-state');
     stateLabel.dataset.ready = String(ready(worker));
     stateLabel.dataset.offline = String(!worker.online);
+    stateLabel.dataset.state = !worker.online ? 'Offline' : rendering(worker) ? 'Rendering'
+      : ready(worker) ? 'Finished' : 'Paused';
     item.append(stateLabel);
     if (worker.job_name) item.append(element('small', worker.job_name, 'worker-job'));
     const actions = element('div', '', 'actions');
@@ -3131,7 +3651,7 @@ setupNext.onclick = () => configureSetup(setupNext, async () => {
     setupState.done = true;
     selectPanel('queue');
     if (readyTest) {
-      if (filter !== 'history') filter = 'all';
+      filter = 'all';
       search = '';
       document.querySelector('#job-search').value = '';
       resetJobPages();
@@ -3211,8 +3731,10 @@ setupWorkerForm.onsubmit = event => {
 };
 document.querySelector('#start-setup').onclick = () => launchSetup(true);
 document.querySelector('#reopen-setup').onclick = () => launchSetup(true);
+document.querySelector('#footer-setup').onclick = () => launchSetup(true);
 function showQueueName(name) {
-  document.querySelector('#queue-title').textContent = 'Render queue';
+  document.querySelector('#active-queue-name').textContent = name || 'Local queue';
+  if (name && queueSelect.options.length === 1) queueSelect.options[0].textContent = name;
   document.querySelector('#dashboard-footer').textContent = 'queuetie · ' + (name || 'Local queue');
   document.title = 'queuetie · ' + (name || 'Render queue');
 }
@@ -3270,6 +3792,7 @@ async function poll() {
     const station = await request('/workstation').catch(() => null);
     if (!workstationActionInFlight && stationRevision === workstationStateRevision) {
       workstationSettings.hidden = !station;
+      queueSwitcher.hidden = !station;
       document.querySelector('#workstation-delivery-settings').hidden = !station;
       if (station) showWorkstation(station);
     }
@@ -3282,10 +3805,13 @@ async function poll() {
     setupStatus = status;
     if (!studioRenderingSaving && studioRevision === studioRenderingRevision) showStudioRendering(status.studio_rendering);
     showQueueName(status.queue_name);
-    document.querySelector('#reopen-setup').hidden = rendererID !== 'blender' || !canManageJobs();
+    const hideSetup = rendererID !== 'blender' || !canManageJobs();
+    document.querySelector('#reopen-setup').hidden = hideSetup;
+    document.querySelector('#footer-setup').hidden = hideSetup;
     showNearby(status.nearby_workers);
     canOpenFolder = !!status.can_open_folder;
     pairingCard.hidden = role !== 'admin';
+    document.querySelector('#open-pairing').hidden = pairingCard.hidden;
     networkSection.hidden = !status.can_invite_team;
     networkLink.hidden = networkSection.hidden;
     document.querySelector('#team-section').hidden = !status.can_invite_team;
@@ -3294,8 +3820,8 @@ async function poll() {
     }
     document.querySelector('#rendering-settings').hidden = role !== 'admin';
     document.querySelector('#queue-settings').hidden = role !== 'admin' && !status.can_invite_team;
-    document.querySelector('#queue-settings-title').textContent = status.queue_name
-      ? 'Queue settings · ' + status.queue_name : 'Connected queue';
+    document.querySelector('#queue-settings-title').textContent = 'Connected queue' + (status.queue_name ? ' · ' + status.queue_name : '');
+    document.querySelector('#scratch-settings').hidden = role !== 'admin';
     workerOptions = (status.workers || []).map(({id, name, online, pool, draining, paused}) => ({id, name, online, pool, draining, paused}));
     const workerRefreshStatus = document.querySelector('#worker-refresh-status');
     try {
@@ -3336,5 +3862,56 @@ async function poll() {
   }
 }
 poll();
+
+const dashboardTooltip = document.querySelector('#dashboard-tooltip');
+let tooltipControl;
+let tooltipTimer;
+function dismissTooltip() {
+  clearTimeout(tooltipTimer);
+  if (dashboardTooltip.hidePopover && dashboardTooltip.matches(':popover-open')) dashboardTooltip.hidePopover();
+  dashboardTooltip.hidden = true;
+  if (tooltipControl && Object.hasOwn(tooltipControl.dataset, 'tooltipPriorDescription')) {
+    const prior = tooltipControl.dataset.tooltipPriorDescription;
+    if (prior) tooltipControl.setAttribute('aria-describedby', prior);
+    else tooltipControl.removeAttribute('aria-describedby');
+    delete tooltipControl.dataset.tooltipPriorDescription;
+  }
+  tooltipControl = null;
+}
+function scheduleTooltip(control) {
+  dismissTooltip();
+  const description = control.dataset.tip || control.getAttribute('title') || (control.dataset.stageFilter
+    ? 'Show ' + control.textContent.replace(/^\s*\d+\s*/, '').trim().toLowerCase() + ' jobs.' : '');
+  if (!description) return;
+  tooltipControl = control;
+  tooltipTimer = setTimeout(() => {
+    if (!control.isConnected) return;
+    dashboardTooltip.textContent = description;
+    dashboardTooltip.hidden = false;
+    dashboardTooltip.showPopover?.();
+    control.dataset.tooltipPriorDescription = control.getAttribute('aria-describedby') || '';
+    const descriptionIds = [control.dataset.tooltipPriorDescription, dashboardTooltip.id].filter(Boolean).join(' ');
+    control.setAttribute('aria-describedby', descriptionIds);
+    const rect = control.getBoundingClientRect();
+    const below = rect.bottom + dashboardTooltip.offsetHeight + 8 < innerHeight;
+    dashboardTooltip.style.top = (below ? rect.bottom + 7 : Math.max(8, rect.top - dashboardTooltip.offsetHeight - 7)) + 'px';
+    dashboardTooltip.style.left = Math.max(8, Math.min(rect.left, innerWidth - dashboardTooltip.offsetWidth - 8)) + 'px';
+  }, 330);
+}
+const tooltipSelector = '[data-tip], [data-stage-filter], button[title], input[title], select[title], summary[title]';
+document.addEventListener('pointerover', event => {
+  const control = event.target.closest(tooltipSelector);
+  if (event.pointerType !== 'touch' && control && control !== tooltipControl) scheduleTooltip(control);
+});
+document.addEventListener('pointerout', event => {
+  if (tooltipControl?.contains(event.target) && !tooltipControl.contains(event.relatedTarget)) dismissTooltip();
+});
+document.addEventListener('focusin', event => {
+  if (event.target.matches(tooltipSelector) && event.target.matches(':focus-visible')) scheduleTooltip(event.target);
+});
+document.addEventListener('focusout', dismissTooltip);
+document.addEventListener('click', dismissTooltip, true);
+document.addEventListener('keydown', event => { if (event.key === 'Escape') dismissTooltip(); });
+window.addEventListener('scroll', dismissTooltip, true);
 </script>
 </html>

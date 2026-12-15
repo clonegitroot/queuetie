@@ -1009,3 +1009,91 @@ release, its three platform downloads and the digest-qualified runtime.
 The live English and German Vibes refresh remains open. IONOS rejected the
 available SSH authentication and the authorized control socket was absent.
 No website changes were made.
+
+## 2026-12-15 — Approved dashboard styling and motion, review open
+
+The production dashboard now uses the approved draft’s status tiles, Board
+order, typography, compact toolbar and scoped settings cards. The manager
+still owns queue data, permissions, dispatch and job actions. No queue schema
+migration is required. List/Board switches transition the results independently
+of the toolbar. Removed cards fade and collapse, arrivals enter in sequence,
+and keyboard tooltips and disclosure motion respect the browser’s accessibility
+settings.
+
+Built and locally signed a macOS candidate. Compared its packaged dashboard
+against the approved draft using the same eight fictional jobs. Exercised
+populated and filtered Boards in light/desktop and dark/narrow Chromium views
+on macOS, checked fixed header/toolbar/footer geometry during filtering,
+and opened Workers, Settings, and setup. All seven dashboard tests passed.
+A short interaction recording accompanies the review. Publication remains
+pending visual approval. Windows, Linux and Safari visual checks remain open.
+
+### Review follow-up — live control style audit
+
+Removed the redundant More filters menu and normalized legacy browser filter
+preferences to All jobs. Matched the draft’s content-width badges, compact
+Online indicator, queue selector and quiet footer actions. Shared modal, form,
+menu, disclosure, disabled and danger treatments cover the production-only
+controls. Manager APIs and queue data require no migration.
+
+Re-signed the macOS candidate. Exercised Board and List with fictional jobs,
+worker edit and diagnostics, gallery and frame preview, abort confirmation
+(cancelled), pairing controls, storage and folder selection, team/network and
+deferred-delivery disclosures, updates, and setup. Checked viewer, empty,
+offline, and error fixtures. A narrow Chromium run reserved a 14 CSS-pixel
+scrollbar gutter and kept header, toolbar and footer geometry fixed while
+filtering. Dashboard tests passed. The review comparison, recording and
+element inventory are local review artifacts. Publication remains pending
+visual approval.
+
+### Review follow-up — task-card hierarchy
+
+Persistent missing-asset text now uses the draft’s muted card description.
+See what’s missing opens recovery guidance, and retry remains in the job menu.
+Queued cards group the labeled Priority selector and View job action after
+the status and waiting reason. Pause remains available in Job actions.
+Verified both details actions and priority success across reload, plus
+priority rollback on a rejected request, using the signed macOS review
+candidate and disposable fictional data. Dashboard tests passed. No changes
+to queue data, permissions, or the manager API.
+
+### Review follow-up — job dialog and priority popover
+
+View job, See what’s missing, and View frames now open the same compact job
+dialog. Recovery instructions or the rendered-frame gallery are shown from
+the relevant entry point. Tasks, output, logs, settings, and secondary
+actions remain available as disclosures. Priority buttons open an anchored
+High/Normal/Low chooser wired to the existing manager action. The chooser
+keeps the previous selection and displays an inline error when a save fails.
+There is no queue or API migration.
+
+Verified the re-signed macOS dashboard against the approved draft with a
+disposable fictional queue. Exercised Board and List, desktop and narrow
+viewports, keyboard selection and Escape focus return, outside dismissal,
+successful and rejected priority updates, viewer permissions, and a frame
+preview nested inside the job dialog. Card geometry remained fixed and the
+inspector stayed open across background refreshes. The seven dashboard tests
+passed. The updated recording and live review remain local pending approval.
+
+Text buttons now align to the start consistently, including wrapped card and
+dialog actions, setup and folder rows, and priority choices. Icon-only fold
+and reorder controls remain centered. Verified the narrow Board, priority
+popover, and job dialog in the re-signed Chromium review candidate. All seven
+dashboard tests passed. Publication is still pending visual approval.
+
+### Review follow-up — consistent dashboard motion
+
+Task folds update only the affected card. Collapse fades the outgoing
+content while the card shrinks, and expansion reveals the incoming content
+as the card grows. Focus returns to the fold button, and the toolbar and
+columns stay mounted. Shared dashboard duration, easing, offset and stagger
+values now drive page and view entrances, dialogs, popovers, tooltips,
+disclosures and card filtering. Panels and controls share their corner and
+padding values. The existing Reduce Motion preference disables animated
+folds and shared entrances.
+
+Verified card-height changes and uninterrupted keyboard focus in the
+re-signed macOS review candidate. Rapid keyboard toggles settled in the
+narrow Board. The local recording covers fold, expand, job dialog, Tasks
+disclosure and priority popover. All seven dashboard tests passed. The
+candidate remains local pending approval.
