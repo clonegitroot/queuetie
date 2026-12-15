@@ -1097,3 +1097,17 @@ re-signed macOS review candidate. Rapid keyboard toggles settled in the
 narrow Board. The local recording covers fold, expand, job dialog, Tasks
 disclosure and priority popover. All seven dashboard tests passed. The
 candidate remains local pending approval.
+
+### 0.4.7 stable publication
+
+Published [v0.4.7](https://github.com/clonegitroot/queuetie/releases/tag/v0.4.7)
+from `fc74068cf440abbdb55afc8345a7f8362655e21b`. The [GitHub validation run](https://github.com/clonegitroot/queuetie/actions/runs/49518463094)
+passed Linux and Windows jobs. The hosted macOS job was canceled before a
+runner started. On local macOS the exact candidate ran 131 Python tests
+with one real-Blender test skipped and passed all seven dashboard tests.
+All nine published packages matched their downloaded checksums. The 0.4.6
+supervisor rolled back a broken candidate, installed 0.4.7, and preserved the
+disposable queue's frame bytes and timestamp. The 0.4.6 updater detected
+the stable release and digest-qualified runtime.
+
+The bilingual Vibes refresh remains pending authorized IONOS SSH access.
