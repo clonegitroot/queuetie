@@ -1110,4 +1110,7 @@ supervisor rolled back a broken candidate, installed 0.4.7, and preserved the
 disposable queue's frame bytes and timestamp. The 0.4.6 updater detected
 the stable release and digest-qualified runtime.
 
-The bilingual Vibes refresh remains pending authorized IONOS SSH access.
+The English and German Vibes project pages were updated after a verified
+private webspace backup. Both public pages show the 0.4.7 workflow copy and
+guide links. Both Vibes listings include queuetie, and Work visibility, icon
+and thumbnail metadata were preserved.
