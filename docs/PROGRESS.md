@@ -6,7 +6,13 @@ Restored frame progress on active renders and expanded cards with frames. The da
 
 Existing queues gain two nullable render timestamps on open. Timing starts at first recorded dispatch and ends when the manager moves the render to Ready to review. Elapsed duration includes pauses and retries after that start. Historical timestamps are left blank where unavailable. Acceptance and finish-date sorting still use the existing finish fields.
 
-Verified on macOS with seven dashboard tests, seven storage tests, two disposable farm tests, and an inline JavaScript syntax check. Browser visual acceptance and packaging remain open.
+Verified on macOS with seven dashboard tests, seven storage tests, two disposable farm tests, and an inline JavaScript syntax check. Browser visual acceptance remains open.
+
+### 0.4.8 stable publication
+
+Published [v0.4.8](https://github.com/clonegitroot/queuetie/releases/tag/v0.4.8) from `c0ea2919f88afcfd6c56e31eb20ad14ecb984980`. All nine uploaded packages matched their downloaded SHA-256 checksums. The signed macOS archive contained the reviewed dashboard and manager code. [CI](https://github.com/clonegitroot/queuetie/actions/runs/49560980981) passed Linux farm and installer plus Windows launcher and installer. Hosted macOS was still queued. On local macOS, the farm run passed 57 of 58 tests with the opt-in real Blender test skipped. Seven asset path, seven storage and seven dashboard tests passed. Browser visual acceptance remains open.
+
+The 0.4.7 desktop supervisor rolled back a broken candidate and then installed the exact 0.4.8 archive. A disposable queue retained its rendered frame bytes and timestamp. The 0.4.7 updater detected the live update and its digest-qualified runtime. The public README and both Vibes locales now describe the release. Both public listings still include queuetie, and Work visibility was preserved after a private webspace backup.
 
 ## 2026-12-13 — 0.4.0 development · A, delivery protection, open
 
