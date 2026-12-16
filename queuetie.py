@@ -1452,7 +1452,16 @@ def render_loop(blender, cycles_device, pairing, version, shutdown, workstation)
             queue_storage.interrupt_attempts(db, job["id"])
 
     next_cleanup = 0
+    next_presence = 0
     while not shutdown.is_set():
+        if monotonic() >= next_presence:
+            next_presence = monotonic() + 2
+            try:
+                from notifications import observe_workers
+                with database() as db:
+                    observe_workers(db, pairing.listed_workers())
+            except (OSError, sqlite3.Error) as exc:
+                print(f"Worker notification sampling: {exc}", flush=True)
         if monotonic() >= next_cleanup:
             next_cleanup = monotonic() + 3600
             try:
@@ -2456,6 +2465,9 @@ def stage_studio_update(server, root, version):
         with database() as db:
             db.execute("BEGIN IMMEDIATE")
             pairing.draining = previous_drain
+        with database() as db:
+            from notifications import record
+            record(db, "issues", "Manager update failed · check App updates")
         print(f"Manager update failed: {type(exc).__name__}", file=sys.stderr, flush=True)
         message = str(exc) if isinstance(exc, ValueError) else "The update could not be downloaded or staged."
         status(root, "failed", error=message)
@@ -2550,11 +2562,21 @@ class Handler(BaseHTTPRequestHandler):
             return None
         return actor, role
 
+    def notification_member(self, db):
+        queue_id = db.execute("SELECT value FROM notification_identity WHERE name='queue'").fetchone()[0]
+        if self.team_client():
+            digest = hashlib.sha256(self.team_cookie().encode()).hexdigest()
+            member = db.execute("SELECT id FROM team_members WHERE credential_hash=?", (digest,)).fetchone()
+            return "team:" + member[0]
+        if self.server.gateway_key:
+            return "gateway:" + hashlib.sha256((queue_id + self.user()[0]).encode()).hexdigest()
+        return "local:" + queue_id
+
     def forward_team_queue(self, url):
         if self.team_client() or self.server.gateway_key:
             return False
-        reads = {"/jobs", "/workers", "/asset-mappings", "/render-settings", "/attempts", "/activity", "/profiles", "/job-progress"}
-        writes = {"/delete-job", "/jobs", "/asset-jobs", "/asset-check", "/queue-action", "/requeue", "/stop", "/worker-settings", "/revoke-worker", "/worker-command",
+        reads = {"/notifications", "/jobs", "/workers", "/asset-mappings", "/render-settings", "/attempts", "/activity", "/profiles", "/job-progress"}
+        writes = {"/notifications", "/delete-job", "/jobs", "/asset-jobs", "/asset-check", "/queue-action", "/requeue", "/stop", "/worker-settings", "/revoke-worker", "/worker-command",
                   "/render-settings", "/scratch", "/asset-mappings"}
         allowed = (url.path in reads or url.path.startswith(("/files/", "/thumbs/"))) if self.command == "GET" else url.path in writes
         queue = self.server.workstation.queue() if allowed else None
@@ -2689,6 +2711,22 @@ class Handler(BaseHTTPRequestHandler):
                     (identifier,))]
             self.respond(200, entries)
             return
+        if path in ("/design-system.css", "/design-system"):
+            filename = "design-system.css" if path.endswith(".css") else "docs/design-system.html"
+            self.respond(200, (Path(__file__).parent / filename).read_bytes(),
+                         "text/css" if path.endswith(".css") else "text/html")
+            return
+        if path == "/notification-icon.png":
+            self.respond(200, (Path(__file__).parent / "notification-icon.png").read_bytes(), "image/png")
+            return
+        if path == "/notification-worker.js":
+            self.respond(200, (Path(__file__).parent / "notification-worker.js").read_bytes(), "text/javascript")
+            return
+        if path == "/notifications":
+            from notifications import inbox
+            with database() as db:
+                self.respond(200, {"queue_id": db.execute("SELECT value FROM notification_identity WHERE name='queue'").fetchone()[0], "events": inbox(db, self.notification_member(db))})
+            return
         if path == "/activity":
             identifier = parse_qs(urlsplit(self.path).query).get("id", [""])[0]
             with database() as db:
@@ -2714,6 +2752,9 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/workers":
             pairing = self.server.pairing
             workers = pairing.listed_workers()
+            from notifications import observe_workers
+            with database() as db:
+                observe_workers(db, workers)
             with database() as db:
                 names = {row["id"]: row["name"] for row in db.execute(
                     "SELECT id, name FROM jobs WHERE id IN (SELECT value FROM json_each(?))",
@@ -2759,6 +2800,7 @@ class Handler(BaseHTTPRequestHandler):
                     ) AS stopped ON stopped.job_id = jobs.id
                     ORDER BY jobs.rowid DESC
                 """)]
+                output_mappings = configured_mappings(db)
                 local_jobs = {row[0] for row in db.execute(
                     "SELECT job_id FROM attempts WHERE state='Running' AND executor='Manager'")}
             pairing = self.server.pairing
@@ -2791,6 +2833,12 @@ class Handler(BaseHTTPRequestHandler):
                 if output.is_file() and job["mode"] != "test":
                     job["output_path"] = json.loads(output.read_text(encoding="utf-8"))
                 job["output_folder"] = str(job_output_folder(job))
+                source_platform = platform_name()
+                job["output_paths"] = {
+                    system: (job["output_folder"] if system == source_platform else
+                             mapped_path(job["output_folder"], source_platform, system, output_mappings))
+                    for system in PLATFORMS
+                }
                 job["total"] = len(job_frames(job))
                 job["frames"] = sorted(frame_files(folder), key=lambda name: int(name[6:-4]))
             with database() as db:
@@ -2856,6 +2904,21 @@ class Handler(BaseHTTPRequestHandler):
             self.end_headers()
             return
         user = self.user()
+        if url.path == "/notifications" and self.valid_host() and user and self.headers.get("X-Queuetie-Action") == "notifications":
+            from notifications import update
+            params = parse_qs(url.query)
+            action = params.get("action", [""])[0]
+            try:
+                through = int(params.get("through", ["0"])[0])
+                if action not in ("read", "read_one", "clear", "dismiss"):
+                    raise ValueError()
+            except ValueError:
+                self.respond(400, {"error": "Choose a valid notification action."})
+                return
+            with database() as db:
+                update(db, self.notification_member(db), action, through)
+            self.respond(200, {"ok": True})
+            return
         if not self.valid_host() or not user or user[1] == "viewer":
             self.respond(403, {"error": "This action requires an authorized artist or administrator"})
             return

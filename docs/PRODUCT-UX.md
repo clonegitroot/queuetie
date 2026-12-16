@@ -1,4 +1,6 @@
 # Product and UX overhaul
+Use the [queuetie design system](DESIGN_SYSTEM.md) for all user-interface changes.
+
 
 queuetie makes professional render management approachable while keeping the
 controls needed to run a render farm. A normal workflow starts in a creative

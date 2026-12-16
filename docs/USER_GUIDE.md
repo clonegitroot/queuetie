@@ -418,3 +418,7 @@ Look at the queue row for the latest scheduling reason or the names of assigned 
 ### Retrying jobs with Blender passes
 
 For a job blocked by the Blender File Output check, try **Retry remaining frames** first to check the active compositor. If you need the extra passes, verify each worker can access the correct paths, separate them from main frames and back up existing passes. As queue administrator, choose **Retry with File Output nodes** and confirm. Blender writes those files directly for this job and subsequent retries. They can be overwritten and queuetie cannot recover them.
+
+## Notification center and compact controls
+
+The bell collects queue events with personal read and clear state. Enable optional system alerts in Settings → This browser to receive selected events while the dashboard is open in the background. Mobile Queue controls opens filters, search and sort in a sheet. Job details uses Tasks, Output and Job actions tabs with Pause or Resume in the summary. Copy path uses configured platform mappings.

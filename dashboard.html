@@ -600,12 +600,96 @@ button.danger { color:var(--danger); border-color:var(--danger); background:var(
     animation:dashboard-enter var(--motion-exit) var(--motion-easing);
   }
 }
+
+#job-dialog { width:min(760px,calc(100vw - 24px)); height:min(740px,calc(100dvh - 32px)); max-height:calc(100dvh - 32px); overflow:hidden; }
+#job-dialog[open] { display:flex; flex-direction:column; }
+#job-dialog .dialog-heading { flex:none; }
+#job-dialog-body, #job-dialog .job-details { min-height:0; flex:1; display:flex; flex-direction:column; overflow:hidden; }
+.inspector-summary { flex:none; }
+.inspector-summary .job-timing { display:flex; flex-wrap:wrap; gap:3px 12px; }
+.inspector-summary .job-timing dd { margin-inline-end:12px; }
+.inspector-tabs { display:flex; flex:none; border-bottom:1px solid var(--line); margin-top:12px; }
+.inspector-tabs button { flex:1; min-height:44px; border:0; border-radius:0; background:transparent; color:var(--muted); border-bottom:3px solid transparent; text-align:center; }
+.inspector-tabs button[aria-selected="true"] { border-bottom-color:var(--accent); color:var(--text); }
+.inspector-content { overflow:auto; min-height:0; flex:1; scrollbar-gutter:stable; padding-top:16px; }
+#job-dialog .inspector-unwrapped { border:0; margin:0; padding:0; }
+.inspector-unwrapped > summary { display:none; }
+#job-dialog .job-action-list { align-items:flex-start; }
+#job-dialog .job-action-list > .danger { margin-top:12px; }
+@media(prefers-reduced-motion:no-preference) { .inspector-panel:not([hidden]) { animation:dashboard-enter var(--motion-duration) var(--motion-easing); } }
+
+
+#job-dialog { padding:24px; height:min(640px,calc(100dvh - 32px)); }
+#job-dialog h2 { font-size:20px; line-height:1.3; margin:0; overflow-wrap:anywhere; }
+#job-dialog .dialog-heading { align-items:flex-start; gap:16px; }
+#job-dialog .inspector-close { width:44px; height:44px; min-height:44px; padding:0; font-size:26px; text-align:center; border-color:transparent; background:transparent; }
+#job-dialog :is(button,input,select) { min-height:36px; font-size:14px; padding:6px 12px; }
+#job-dialog .inspector-summary > .line { justify-content:flex-start; gap:12px; margin-bottom:8px; }
+.inspector-pause { background:transparent; }
+.inspector-resume { background:var(--accent-wash); color:var(--text); border-color:var(--selected-line); }
+.inspector-summary progress { height:5px; margin:4px 0 12px; }
+.inspector-summary .job-timing { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:4px 16px; }
+.inspector-summary .job-timing dt { grid-row:1; font-size:12px; }
+.inspector-summary .job-timing dd { grid-row:2; margin:0; font-size:12px; overflow-wrap:anywhere; }
+#job-dialog .inspector-tabs button { min-height:44px; border-bottom-width:2px; }
+.inspector-tabs button:focus-visible { outline-offset:-4px; border-radius:4px; }
+#job-dialog .job-action-list { gap:12px; align-items:flex-start; }
+#job-dialog .job-action-list > .danger { margin:0; }
+.inspector-danger { display:flex; flex-wrap:wrap; gap:12px; border-top:1px solid var(--line); padding-top:16px; margin-top:4px; width:100%; }
+#job-dialog .job-action-list > details { margin-top:4px; }
+@media(max-width:500px) { #job-dialog { padding:16px; } .inspector-summary .job-timing { grid-template-columns:auto 1fr; } .inspector-summary .job-timing :is(dt,dd) { grid-row:auto; } }
+@media(pointer:coarse) { #job-dialog :is(button,input,select) { min-height:44px; } }
+
+
+.notification-bell { position:relative; width:44px; height:44px; display:grid; place-items:center; background:transparent; border-color:transparent; }
+.notification-bell[data-unread="true"]::after { content:''; width:6px; height:6px; background:var(--accent); border-radius:50%; position:absolute; top:7px; right:8px; }
+.notification-panel { position:fixed; right:max(12px,calc((100vw - 1720px)/2)); top:84px; width:min(360px,calc(100vw - 24px)); max-height:calc(100dvh - 108px); z-index:40; border:1px solid var(--line); border-radius:14px; background:var(--panel); box-shadow:0 12px 36px #0003; overflow:auto; padding:12px; }
+.notification-panel > .line { justify-content:space-between; padding:0 4px 10px; }
+.notification-panel summary { list-style:none; cursor:pointer; padding:8px; }
+.notification-panel details button { display:block; width:100%; }
+.notification-list { max-height:55dvh; overflow:auto; scrollbar-gutter:stable; }
+.notification-row { display:flex; align-items:flex-start; border-radius:9px; margin-block:3px; }
+.notification-row[data-unread="true"] { background:var(--accent-wash); }
+.notification-target { display:flex; gap:10px; flex:1; min-width:0; background:transparent; border:0; padding:12px 8px; font-size:13px; font-weight:500; text-align:left; }
+.notification-target > span:last-child { min-width:0; }
+.notification-message { display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden; }
+.notification-target small { display:block; color:var(--muted); font-size:11px; margin-top:4px; }
+.notification-icon { width:20px; flex:none; text-align:center; color:var(--muted); }
+.notification-row[data-kind="issues"] .notification-icon { color:var(--danger); }
+.notification-dismiss { background:transparent; border:0; padding:8px; min-width:36px; min-height:44px; color:var(--muted); }
+.notification-toasts { position:fixed; right:20px; top:84px; width:min(360px,calc(100vw - 24px)); z-index:45; pointer-events:none; }
+.notification-toasts .notification-row { background:var(--panel); border:1px solid var(--line); box-shadow:0 8px 24px #0002; pointer-events:auto; margin-bottom:8px; }
+#system-notifications label { display:flex; gap:8px; align-items:center; margin-top:8px; }
+@keyframes notification-in { from {opacity:0;transform:translateY(-6px)} to {opacity:1;transform:translateY(0)} }
+@keyframes notification-out { to {opacity:0} }
+.notification-toasts .notification-row { animation:notification-in 240ms var(--motion-easing); }
+.notification-toasts .leaving { animation:notification-out 200ms ease forwards; }
+@media(prefers-reduced-motion:reduce) { .notification-toasts .notification-row { animation:none; } .notification-toasts .leaving { opacity:0; } }
+
+
+.notification-panel { overflow:visible; display:flex; flex-direction:column; padding:8px; }
+.notification-panel[hidden] { display:none; }
+.notification-panel > .line { height:48px; flex:none; margin:0; padding:0 4px; flex-wrap:nowrap; align-items:center; }
+.notification-heading { font-size:14px; }
+.notification-tools { display:flex; position:relative; flex:none; }
+.notification-panel .notification-icon-button { width:44px; height:44px; min-height:44px; padding:0; text-align:center; font-size:18px; border:0; background:transparent; color:var(--muted); }
+.notification-menu { position:absolute; right:0; top:44px; width:160px; z-index:2; padding:4px; background:var(--panel); border:1px solid var(--line); border-radius:9px; box-shadow:0 6px 20px #0003; }
+.notification-menu button { display:block; width:100%; min-height:36px; border:0; background:transparent; font-size:13px; font-weight:500; text-align:left; padding:8px 10px; }
+.notification-target { font-size:13px; font-weight:500; padding:12px; }
+.notification-icon { width:18px; }
+.notification-row:hover { background:var(--raised); }
+.notification-panel :focus-visible { outline-offset:-3px; }
+.notification-list { display:flex; flex-direction:column; }
+.notification-row { flex:none; }
+.notification-row[data-event] { order:calc(-1 * var(--event-order,0)); }
+
 </style>
+<link rel="stylesheet" href="/design-system.css">
 <header><div class="dashboard-top"><div class="brand"><span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i></span>queuetie</div>
 <nav class="tabs" aria-label="Dashboard sections"><button data-panel="queue" data-tip="See jobs and review rendered frames">Queue</button><button data-panel="workers" data-tip="See computers and manage render participation">Workers</button><button data-panel="settings" data-tip="Configure this queue, computer and browser">Settings</button></nav>
 <label class="queue-switcher" id="queue-switcher" hidden><select id="queue-select" aria-label="Queue connection"></select></label>
 <span class="active-queue-name" id="active-queue-name">Local queue</span>
-<span id="connection" class="connection" role="status">Connecting…</span></div></header>
+<div class="header-connection"><span id="connection" class="connection" role="status">Connecting…</span></div></div></header>
 <p id="queue-switch-status" role="status"></p>
 <dialog id="confirm-action" aria-labelledby="confirm-title" aria-describedby="confirm-message">
   <form method="dialog">
@@ -1037,7 +1121,7 @@ button.danger { color:var(--danger); border-color:var(--danger); background:var(
 <div class="actions"><button type="button" class="primary" id="asset-browser-use" disabled>Use this folder</button></div>
 </dialog>
 <dialog id="job-dialog" aria-labelledby="job-dialog-title">
-  <div class="line dialog-heading"><h2 id="job-dialog-title" tabindex="-1"></h2><form method="dialog"><button>Close</button></form></div>
+  <div class="line dialog-heading"><h2 id="job-dialog-title" tabindex="-1"></h2><form method="dialog"><button class="inspector-close" aria-label="Close job details" title="Close job details">×</button></form></div>
   <div id="job-dialog-body"></div>
 </dialog>
 <div id="priority-picker" role="dialog" aria-labelledby="priority-title" popover="auto" hidden>
@@ -2216,6 +2300,15 @@ function actionButton(label, status, perform, className = '') {
   };
   return button;
 }
+function cardIcon(button, label, type) {
+  button.setAttribute('aria-label', label);
+  button.title = label;
+  button.dataset.cardIcon = type;
+  const path = type === 'priority'
+    ? '<path d="M5 21V3m0 1c5-4 9 4 14 0v10c-5 4-9-4-14 0"/>'
+    : '<path d="M7 3h7l4 4v14H5V3h2Zm7 0v5h4M8 12h7M8 16h7"/>';
+  button.innerHTML = '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' + path + '</svg>';
+}
 function jobActivity(job) {
   const panel = element('details');
   const list = element('ul', '', 'worker-list');
@@ -2419,15 +2512,124 @@ function focusJobTrigger(session) {
   (trigger || queue.querySelector(selector + ' .job-fold') || queue).focus({preventScroll:true});
 }
 
-function showJobInspector(job, trigger, card, details, status) {
-  jobInspection = {id:job.id, role, trigger, card, details, status};
+function updateInspectorSummary() {
+  const session = jobInspection;
+  if (!session) return;
+  const job = jobs.find(item => item.id === session.id) || session.job;
+  session.job = job;
   jobDialogTitle.textContent = job.name;
+  const badge = element('span', {Complete:'Ready to review', Finished:'Done', Failed:'Needs attention'}[job.state] || job.state, 'state');
+  badge.dataset.state = job.state;
+  const row = element('div', '', 'line');
+  row.append(badge);
+  if (canManageJobs() && ['Queued', 'Rendering', 'Paused'].includes(job.state)) {
+    const paused = job.state === 'Paused';
+    const button = element('button', paused ? 'Resume' : 'Pause', paused ? 'inspector-resume' : 'inspector-pause');
+    button.disabled = !!session.pending;
+    button.onclick = async () => {
+      session.pending = true;
+      button.disabled = true;
+      session.status.textContent = '';
+      try {
+        await request('/queue-action', 'queue', {id:job.id, action:paused ? 'resume' : 'pause'});
+        await refreshJobs(true);
+      } catch (error) { session.status.textContent = error.message; }
+      finally { session.pending = false; if (jobInspection === session) updateInspectorSummary(); }
+    };
+    row.append(button);
+  }
+  const progress = element('progress');
+  progress.max = job.total;
+  progress.value = job.frames.length;
+  progress.setAttribute('aria-label', 'Frames rendered');
+  session.summary.replaceChildren(row, element('small', job.frames.length + ' of ' + job.total + ' frames'), progress, job.state === 'Queued' && !job.render_started_at ? element('p', 'Not started', 'muted') : jobTiming(job));
+}
+
+function showJobInspector(job, trigger, card, details, status) {
+  const summary = element('div', '', 'inspector-summary');
+  const tabs = element('div', '', 'inspector-tabs');
+  tabs.setAttribute('role', 'tablist');
+  tabs.setAttribute('aria-label', 'Job details');
+  const content = element('div', '', 'inspector-content');
+  const panels = ['Tasks', 'Output', 'Job actions'].map((label, index) => {
+    const panel = element('section', '', 'inspector-panel');
+    panel.id = 'job-panel-' + index;
+    panel.setAttribute('role', 'tabpanel');
+    panel.setAttribute('aria-labelledby', 'job-tab-' + index);
+    const tab = element('button', label);
+    tab.id = 'job-tab-' + index;
+    tab.type = 'button';
+    tab.setAttribute('role', 'tab');
+    tab.setAttribute('aria-controls', panel.id);
+    tabs.append(tab);
+    content.append(panel);
+    return panel;
+  });
+  const taskDetails = details.querySelector(':scope > details');
+  const output = [...details.children].find(node => node.tagName === 'DETAILS' && node.querySelector('summary')?.textContent === 'Output');
+  const menu = details.querySelector('.job-actions');
+  const settings = [...details.children].find(node => node.tagName === 'DETAILS' && node.querySelector('summary')?.textContent === 'Render settings');
+  for (const note of details.querySelectorAll(':scope > .job-note, :scope > .job-recovery')) panels[0].append(note);
+  taskDetails.classList.add('inspector-unwrapped');
+  panels[0].append(taskDetails);
+  const breakdown = taskDetails.querySelector('details');
+  if (breakdown) breakdown.open = true;
+  if (settings) panels[0].append(settings);
+  output.classList.add('inspector-unwrapped');
+  panels[1].append(output);
+  menu.classList.add('inspector-unwrapped');
+  menu.onkeydown = null;
+  menu.onfocusout = null;
+  menu.open = true;
+  const actionList = menu.querySelector('.job-action-list');
+  for (const button of actionList.querySelectorAll(':scope > button')) {
+    if (['Pause', 'Resume'].includes(button.textContent)) button.remove();
+  }
+  const dangerGroup = element('div', '', 'inspector-danger');
+  for (const button of actionList.querySelectorAll(':scope > .danger')) dangerGroup.append(button);
+  if (dangerGroup.children.length) actionList.append(dangerGroup);
+  panels[2].append(menu);
+  const buttons = [...tabs.children];
+  const select = index => {
+    panels.forEach((panel, i) => {
+      panel.hidden = i !== index;
+      buttons[i].setAttribute('aria-selected', String(i === index));
+      buttons[i].tabIndex = i === index ? 0 : -1;
+    });
+    taskDetails.open = index === 0;
+    output.open = index === 1;
+  };
+  buttons.forEach((tab, index) => {
+    tab.onclick = () => select(index);
+    tab.onkeydown = event => {
+      const keys = {ArrowRight:(index + 1) % 3, ArrowLeft:(index + 2) % 3, Home:0, End:2};
+      if (!(event.key in keys)) return;
+      event.preventDefault();
+      select(keys[event.key]);
+      buttons[keys[event.key]].focus();
+    };
+  });
+  jobInspection = {id:job.id, role, trigger, card, details, status, job, summary, select};
+  details.replaceChildren(summary, status, tabs, content);
   details.hidden = false;
   status.hidden = false;
-  jobDialogBody.replaceChildren(details, status);
+  status.setAttribute('role', 'status');
+  jobDialogBody.replaceChildren(details);
+  select(trigger.dataset.jobEntry === 'frames' ? 1 : trigger.dataset.jobEntry === 'promote' ? 2 : 0);
+  updateInspectorSummary();
   jobDialog.showModal();
   jobDialogTitle.focus();
 }
+let jobBackdropPress = false;
+const outsideJobDialog = event => {
+  const rect = jobDialog.getBoundingClientRect();
+  return event.clientX < rect.left || event.clientX > rect.right || event.clientY < rect.top || event.clientY > rect.bottom;
+};
+jobDialog.addEventListener('pointerdown', event => { jobBackdropPress = event.target === jobDialog && outsideJobDialog(event); });
+jobDialog.addEventListener('click', event => {
+  if (jobBackdropPress && event.target === jobDialog && outsideJobDialog(event)) jobDialog.close();
+  jobBackdropPress = false;
+});
 
 function flushJobPanelRefresh() {
   if (!refreshAfterJobPanel || jobInspection || prioritySelection) return;
@@ -2442,6 +2644,7 @@ jobDialog.addEventListener('close', () => {
   session.details.hidden = true;
   for (const section of session.details.querySelectorAll('details[open]')) section.open = false;
   session.card.append(session.details, session.status);
+  refreshAfterJobPanel = true;
   flushJobPanelRefresh();
   focusJobTrigger(session);
 });
@@ -2495,7 +2698,10 @@ async function savePriority(session, value) {
   }
   if (prioritySelection === session) {
     const name = priorityLevels.find(([key]) => key === value)[1];
-    session.trigger.textContent = 'Priority · ' + name;
+    if (session.trigger.dataset.cardIcon) {
+      cardIcon(session.trigger, 'Priority · ' + name, 'priority');
+      session.trigger.dataset.priority = name.toLowerCase();
+    } else session.trigger.textContent = 'Priority · ' + name;
     session.trigger.setAttribute('aria-label', 'Priority for ' + session.name + ' · ' + name);
     hidePriorityPicker();
   }
@@ -2592,6 +2798,10 @@ function jobCard(job) {
   card.dataset.job = job.id;
   const heading = element('div', '', 'line job-heading');
   const state = element('span', {Complete:'Ready to review', Finished:'Done', Failed:'Needs attention'}[job.state] ?? job.state, 'state');
+  const fullStateLabel = state.textContent;
+  state.textContent = {Complete:'Ready', Failed:'Attention'}[job.state] || fullStateLabel;
+  state.setAttribute('aria-label', fullStateLabel);
+  state.title = fullStateLabel;
   state.dataset.state = job.state;
   const collapsed = collapsedJobs.has(job.id) || (job.state === 'Finished' && !expandedJobs.has(job.id));
   const compact = collapsed && job.state === 'Finished';
@@ -2620,10 +2830,14 @@ function jobCard(job) {
       fold.click();
     };
   }
-  heading.append(fold, element('h3', job.name + (job.mode === 'test' ? ' · Test frames' : '')));
+  const cardHeader = element('div', '', 'job-card-header');
+  const cardTools = element('div', '', 'job-card-tools');
+  cardTools.append(fold);
+  cardHeader.append(state, cardTools);
+  heading.append(element('h3', job.name + (job.mode === 'test' ? ' · Test frames' : '')));
   if (compact) {
     card.classList.add('job-card-compact');
-    card.append(state, heading);
+    card.append(cardHeader, heading);
     return card;
   }
   const missingAsset = job.state !== 'Finished' && /\bmissing (?:linked )?assets?\b/i.test(job.error || '');
@@ -2632,9 +2846,9 @@ function jobCard(job) {
   progress.max = job.total;
   progress.value = job.frames.length;
   progress.setAttribute('aria-label', 'Frames rendered');
-  if (jobSort === 'queue' && canManageJobs() && job.state === 'Queued') addReorderControl(card, heading, job);
+  if (jobSort === 'queue' && canManageJobs() && job.state === 'Queued') addReorderControl(card, cardTools, job);
   const overview = element('div', '', 'job-overview');
-  overview.append(state, heading);
+  overview.append(cardHeader, heading);
   card.append(overview);
   const stats = element('div', '', 'job-stats');
   const format = job.mode === 'test' ? 'PNG' : job.output_format === 'OPEN_EXR' ? 'OpenEXR' : (job.output_format || 'PNG');
@@ -2684,7 +2898,9 @@ function jobCard(job) {
   const options = element('div', '', 'actions');
   output.append(element('summary', 'Output'));
   settings.append(element('summary', 'Render settings'), options);
-  jobDetails.append(state.cloneNode(true));
+  const detailState = state.cloneNode(true);
+  detailState.textContent = fullStateLabel;
+  jobDetails.append(detailState);
   jobDetails.append(jobTiming(job));
   if (job.waiting_for && !job.error) jobDetails.append(element('p', job.waiting_for, 'job-note'));
   if (job.error && !missingAsset) {
@@ -2717,21 +2933,44 @@ function jobCard(job) {
     inspect.type = 'button';
     markInspectorEntry(inspect, 'details');
     inspect.onclick = showJobDetails;
+    cardIcon(inspect, 'View job details', 'details');
     toolbar.append(inspect);
   }
   if (job.output_folder) {
     const row = element('div', '', 'job-output-row');
+    const detected = typeof navigator === 'undefined' ? '' : (navigator.userAgentData?.platform || navigator.platform || navigator.userAgent || '').toLowerCase();
+    let platform = /win/.test(detected) ? 'windows' : /mac|iphone|ipad/.test(detected) ? 'macos' : /linux/.test(detected) ? 'linux' : '';
+    const pathText = element('code', '', 'job-output');
     const copy = element('button', 'Copy folder path');
     copy.type = 'button';
+    const unavailable = element('small', '', 'muted');
+    const updatePath = () => {
+      const resolved = job.output_paths?.[platform];
+      pathText.textContent = resolved || job.output_folder;
+      copy.textContent = resolved ? 'Copy path' : 'Copy original path';
+      unavailable.textContent = resolved ? '' : 'Path for this computer unavailable';
+    };
+    if (!platform) {
+      const choice = element('select');
+      choice.setAttribute('aria-label', 'Path platform');
+      for (const [value, label] of [['', 'Choose platform'], ['macos','macOS'], ['windows','Windows'], ['linux','Linux']]) {
+        const option = element('option', label);
+        option.value = value;
+        choice.append(option);
+      }
+      choice.onchange = () => { platform = choice.value; updatePath(); };
+      row.append(choice);
+    }
+    updatePath();
     copy.onclick = async () => {
       try {
-        await navigator.clipboard.writeText(job.output_folder);
+        await navigator.clipboard.writeText(pathText.textContent);
         status.textContent = 'Folder path copied.';
       } catch {
         status.textContent = 'Select the folder path and copy it manually.';
       }
     };
-    row.append(element('code', job.output_folder, 'job-output'), copy);
+    row.append(pathText, copy, unavailable);
     output.append(row);
     if (job.frames.length && canOpenFolder && canManageJobs()) {
       output.append(actionButton('Open output folder', status, () => request('/open-output','folder',{id:job.id})));
@@ -2766,7 +3005,8 @@ function jobCard(job) {
       return strip;
     };
     if (showPreviews) previews.append(frameButtons(job.frames.slice(-3)));
-    const gallery = element('details');
+    const gallery = element('details', '', 'inspector-unwrapped');
+    gallery.open = true;
     const galleryContent = element('div');
     gallery.append(element('summary', 'Rendered frames'), galleryContent);
     function populateGallery() {
@@ -2801,7 +3041,12 @@ function jobCard(job) {
   const change = (action, value) => request('/queue-action', 'queue', {id: job.id, action, value: value ?? ''});
   if (role !== 'viewer' && activeStates.includes(job.state)) {
     const priority = priorityButton(job);
-    if (job.state === 'Queued') toolbar.prepend(priority);
+    if (job.state === 'Queued') {
+      cardIcon(priority, 'Priority · ' + (job.priority > 0 ? 'High' : job.priority < 0 ? 'Low' : 'Normal'), 'priority');
+      priority.title = priority.getAttribute?.('aria-label') || 'Choose job priority';
+      priority.dataset.priority = job.priority > 0 ? 'high' : job.priority < 0 ? 'low' : 'normal';
+      toolbar.prepend(priority);
+    }
     else advanced.append(priority);
   }
   if (!canManageJobs()) {
@@ -2815,7 +3060,8 @@ function jobCard(job) {
     viewJob.type = 'button';
     markInspectorEntry(viewJob, 'details');
     viewJob.onclick = showJobDetails;
-    actions.append(viewJob);
+    cardIcon(viewJob, 'View job', 'details');
+    toolbar.append(viewJob);
     advanced.append(actionButton('Pause', status, () => change('pause')));
   }
   if (job.state === 'Rendering') actions.append(actionButton('Pause', status, () => change('pause'), 'primary'));
@@ -3207,6 +3453,7 @@ function renderJobs(force = false, revealJob = null, filtering = false) {
     refreshAfterJobPanel = true;
     const jobStillVisible = session => session.role === role && jobs.some(job => job.id === session.id);
     if (jobInspection && !jobStillVisible(jobInspection)) jobDialog.close();
+    else if (jobInspection) updateInspectorSummary();
     if (prioritySelection && !jobStillVisible(prioritySelection)) hidePriorityPicker();
     return;
   }
@@ -3243,7 +3490,7 @@ function renderJobs(force = false, revealJob = null, filtering = false) {
     }
   }
   const visible = matches.slice(0, visibleLimit);
-  document.querySelector('.queue-chrome > .toolbar').hidden = !jobs.length;
+  document.querySelector('.toolbar').hidden = !jobs.length;
   firstRender.hidden = jobs.length > 0 || rendererID !== 'blender' || !canManageJobs();
   const opened = new Map([...queue.querySelectorAll('article')].map(card => [card.dataset.job,
     [...card.querySelectorAll('details')].filter(item => item.open).map(item => item.querySelector('summary').textContent)]));
@@ -3285,6 +3532,7 @@ async function refreshJobs(force = false) {
   document.querySelector('#queue-refresh-status').hidden = true;
   jobs = result.map((job, position) => ({...job, sequence: job.sequence ?? (result.length - position)}));
   renderJobs(force);
+  document.dispatchEvent(new Event('queue-ui-updated'));
 }
 const restartManager = document.querySelector('#restart-manager');
 restartManager.onclick = async () => {
@@ -3811,6 +4059,7 @@ function selectJobFilter(next) {
   remember('filter', filter);
   renderJobs(true, null, true);
   if (layout === 'board' && filterColumns[filter]) jumpToBoardColumn();
+  document.dispatchEvent(new Event('queue-ui-updated'));
 }
 for (const button of filters) button.onclick = () => selectJobFilter(button.dataset.filter);
 for (const button of document.querySelectorAll('[data-stage-filter]')) button.onclick = () => selectJobFilter(button.dataset.stageFilter);
@@ -3977,5 +4226,420 @@ document.addEventListener('focusout', dismissTooltip);
 document.addEventListener('click', dismissTooltip, true);
 document.addEventListener('keydown', event => { if (event.key === 'Escape') dismissTooltip(); });
 window.addEventListener('scroll', dismissTooltip, true);
+const notificationBell = element('button', '♧', 'notification-bell');
+notificationBell.type = 'button';
+notificationBell.title = 'Notifications';
+notificationBell.setAttribute('aria-label', 'Notifications');
+notificationBell.setAttribute('aria-expanded', 'false');
+notificationBell.innerHTML = '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9M10 21h4"/></svg>';
+document.querySelector('.header-connection').append(notificationBell);
+const notificationPanel = element('section', '', 'notification-panel');
+notificationPanel.hidden = true;
+notificationPanel.setAttribute('aria-label', 'Notifications');
+const notificationHeading = element('strong', 'Notifications', 'notification-heading');
+const notificationMenu = element('div', '', 'notification-menu');
+notificationMenu.hidden = true;
+const menuToggle = element('button', '•••', 'notification-icon-button');
+menuToggle.setAttribute('aria-label', 'Notification actions');
+menuToggle.setAttribute('aria-expanded', 'false');
+menuToggle.onclick = () => { notificationMenu.hidden = !notificationMenu.hidden; menuToggle.setAttribute('aria-expanded', String(!notificationMenu.hidden)); };
+const notificationTools = element('div', '', 'notification-tools');
+notificationTools.append(menuToggle, notificationMenu);
+const notificationList = element('div', '', 'notification-list');
+const notificationHeader = element('div', '', 'line');
+notificationHeader.append(notificationHeading, notificationTools);
+notificationPanel.append(notificationHeader, notificationList);
+document.body.append(notificationPanel);
+const toastRegion = element('div', '', 'notification-toasts');
+toastRegion.setAttribute('aria-live', 'polite');
+document.body.append(toastRegion);
+let notificationEvents = [], notificationCursor = null, notificationQueue = '';
+const toastQueue = [];
+let notificationOptions = {enabled:false, issues:true, finished:true, changes:false, workers:false};
+try { Object.assign(notificationOptions, JSON.parse(preference('system-notifications', '{}'))); } catch {}
+function saveNotificationOptions() { remember('system-notifications-' + notificationQueue, JSON.stringify(notificationOptions)); }
+async function notificationChange(action, through) {
+  await request('/notifications', 'notifications', {action, through});
+  await refreshNotifications();
+}
+function closeNotificationPanel() {
+  notificationPanel.hidden = true;
+  notificationBell.setAttribute('aria-expanded', 'false');
+  notificationMenu.hidden = true;
+}
+async function openNotificationEvent(event) {
+  closeNotificationPanel();
+  await notificationChange('read_one', event.id);
+  if (event.job_id) {
+    document.querySelector('[data-panel="queue"]').click();
+    await refreshJobs(true);
+    const job = jobs.find(job => job.id === event.job_id);
+    if (job) {
+      filter = 'all';
+      document.querySelector('#job-search').value = '';
+      search = '';
+      expandedJobs.add(job.id);
+      collapsedJobs.delete(job.id);
+      renderJobs(true);
+      const card = queue.querySelector('[data-job="' + job.id + '"]');
+      card?.scrollIntoView({block:'nearest'});
+      card?.querySelector('[data-job-entry="details"],[data-job-entry="missing"],[data-job-entry="frames"]')?.click();
+      return;
+    }
+  }
+  document.querySelector('[data-panel="' + (event.kind === 'workers' ? 'workers' : 'queue') + '"]').click();
+}
+function notificationRow(event, toast = false) {
+  const row = element('div', '', 'notification-row');
+  row.dataset.kind = event.kind;
+  row.dataset.severity = event.severity || 'neutral';
+  row.dataset.unread = String(event.unread);
+  const target = element('button', '', 'notification-target');
+  const icon = element('span', event.category === 'render' ? '◷' : event.category === 'system' ? '⚙' : 'i', 'notification-icon');
+  const copy = element('span');
+  copy.append(element('span', {render:'Render',system:'System',info:'Info'}[event.category] || 'Info', 'notification-category'), element('span', event.message, 'notification-message'));
+  if (!toast) {
+    const minutes = Math.max(0, Math.floor((Date.now() / 1000 - event.occurred) / 60));
+    copy.append(element('small', minutes ? minutes < 60 ? minutes + ' min ago' : new Date(event.occurred * 1000).toLocaleString() : 'Just now'));
+  }
+  target.append(icon, copy);
+  target.title = event.message;
+  target.onclick = () => openNotificationEvent(event).catch(error => { target.title = error.message; });
+  const dismiss = element('button', '×', 'notification-dismiss');
+  dismiss.setAttribute('aria-label', 'Dismiss notification');
+  row.append(target, dismiss);
+  if (!toast) dismiss.onclick = () => notificationChange('dismiss', event.id);
+  return row;
+}
+function showNextToast() {
+  if (!toastQueue.length || toastRegion.children.length >= 3) return;
+  const event = toastQueue.shift();
+  const row = notificationRow(event, true);
+  toastRegion.append(row);
+  let timer, remaining = 6000, started = 0, hovered = false, focused = false, leaving = false;
+  const dismiss = () => {
+    if (leaving) return;
+    leaving = true;
+    clearTimeout(timer);
+    row.classList.add('leaving');
+    setTimeout(() => { row.remove(); showNextToast(); }, 200);
+  };
+  const pause = () => {
+    if (!started) return;
+    clearTimeout(timer);
+    remaining = Math.max(0, remaining - (Date.now() - started));
+    started = 0;
+  };
+  const resume = () => {
+    if (leaving || hovered || focused || started) return;
+    started = Date.now();
+    timer = setTimeout(dismiss, remaining);
+  };
+  row.onpointerenter = () => { hovered = true; pause(); };
+  row.onpointerleave = () => { hovered = false; resume(); };
+  row.onfocusin = () => { focused = true; pause(); };
+  row.onfocusout = event => { if (!row.contains(event.relatedTarget)) { focused = false; resume(); } };
+  row.querySelector('.notification-dismiss').onclick = dismiss;
+  resume();
+  showNextToast();
+}
+async function notifySystem(event) {
+  if (!notificationOptions.enabled || !notificationOptions[event.kind] || !('Notification' in window) || Notification.permission !== 'granted') return;
+  const deliver = async () => {
+    const key = 'notification-delivered-' + notificationQueue + '-' + event.id;
+    if (preference(key, '') === '1') return;
+
+    if ('serviceWorker' in navigator) {
+      try {
+        const registration = await navigator.serviceWorker.register('/notification-worker.js');
+        await navigator.serviceWorker.ready;
+        await registration.showNotification('queuetie · ' + (event.category || 'info'), {body:event.message, tag:'queuetie-' + event.id, data:{...event, queue_id:notificationQueue, client_url:location.href}, icon:'/notification-icon.png'});
+        remember(key, '1');
+        return;
+      } catch {}
+    }
+    const notification = new Notification('queuetie · ' + (event.category || 'info'), {body:event.message, tag:'queuetie-' + event.id});
+    remember(key, '1');
+    notification.onclick = () => { window.focus(); openNotificationEvent(event); notification.close(); };
+  };
+  if (navigator.locks) await navigator.locks.request('queuetie-system-notification-' + notificationQueue, deliver);
+  else {
+    const database = await new Promise((resolve, reject) => {
+      const open = indexedDB.open('queuetie-notification-claims', 1);
+      open.onupgradeneeded = () => open.result.createObjectStore('claims');
+      open.onsuccess = () => resolve(open.result);
+      open.onerror = () => reject(open.error);
+    });
+    const key = notificationQueue + ':' + event.id;
+    const claimed = await new Promise((resolve, reject) => {
+      const transaction = database.transaction('claims', 'readwrite');
+      const store = transaction.objectStore('claims');
+      const read = store.get(key);
+      let acquired = false;
+      read.onsuccess = () => {
+        if (!read.result || read.result < Date.now()) { store.put(Date.now() + 30000, key); acquired = true; }
+      };
+      transaction.oncomplete = () => resolve(acquired);
+      transaction.onerror = () => reject(transaction.error);
+    });
+    try { if (claimed) await deliver(); } finally { database.close(); }
+  }
+}
+async function refreshNotifications() {
+  try {
+    const {events, queue_id} = await request('/notifications');
+    if (notificationQueue !== queue_id) {
+      notificationQueue = queue_id;
+      notificationCursor = null;
+      notificationOptions = {enabled:false, issues:true, finished:true, changes:false, workers:false};
+      try { Object.assign(notificationOptions, JSON.parse(preference('system-notifications-' + notificationQueue, '{}'))); } catch {}
+      systemNotificationState();
+    }
+    const fresh = notificationCursor === null ? [] : events.filter(event => event.id > notificationCursor).reverse();
+    notificationCursor = Math.max(notificationCursor || 0, ...events.map(event => event.id));
+    notificationEvents = events;
+    const unread = events.filter(event => event.unread).length;
+    notificationBell.dataset.unread = String(unread > 0);
+    notificationBell.setAttribute('aria-label', 'Notifications, ' + unread + ' unread');
+    notificationHeading.textContent = 'Notifications' + (unread ? ' · ' + unread : '');
+    const existing = new Map([...notificationList.children].map(row => [Number(row.dataset.event), row]));
+    for (const event of events) {
+      const row = existing.get(event.id) || notificationRow(event);
+      row.dataset.event = event.id;
+      row.style.setProperty('--event-order', event.id);
+      row.dataset.unread = String(event.unread);
+      if (!row.parentNode) notificationList.append(row);
+      existing.delete(event.id);
+    }
+    for (const row of existing.values()) row.remove();
+    if (!events.length && !notificationList.querySelector('p')) notificationList.append(element('p', 'You’re all caught up', 'notification-empty'));
+    if (events.length) notificationList.querySelector('p')?.remove();
+    for (const event of fresh) {
+      if (document.hidden || !document.hasFocus()) await notifySystem(event).catch(() => {});
+      else toastQueue.push(event);
+    }
+    showNextToast();
+    if (!notificationPanel.hidden && unread) {
+      await request('/notifications', 'notifications', {action:'read', through:notificationEvents[0]?.id || 0});
+    }
+  } catch (error) {
+    if (!notificationPanel.hidden) notificationList.replaceChildren(element('p', error.message, 'muted'));
+  }
+}
+notificationBell.onclick = () => {
+  notificationPanel.hidden = !notificationPanel.hidden;
+  notificationBell.setAttribute('aria-expanded', String(!notificationPanel.hidden));
+  if (!notificationPanel.hidden) refreshNotifications();
+};
+for (const [label, action] of [['Mark all read','read'],['Clear all','clear']]) {
+  const button = element('button', label);
+  button.onclick = () => notificationChange(action, notificationEvents[0]?.id || 0);
+  notificationMenu.append(button);
+}
+document.addEventListener('pointerdown', event => {
+  if (!notificationPanel.contains(event.target) && !notificationBell.contains(event.target)) closeNotificationPanel();
+});
+document.addEventListener('keydown', event => {
+  if (event.key === 'Escape' && !notificationPanel.hidden) { closeNotificationPanel(); notificationBell.focus(); }
+});
+const systemCard = element('section', '', 'settings-card settings-section');
+systemCard.id = 'system-notifications';
+const enableSystem = element('button');
+const systemState = element('p', '', 'muted');
+function systemNotificationState() {
+  const supported = window.isSecureContext && 'Notification' in window;
+  enableSystem.disabled = !supported || Notification.permission === 'denied';
+  enableSystem.textContent = notificationOptions.enabled ? 'Disable system notifications' : 'Enable system notifications';
+  systemState.textContent = !supported ? 'System notifications need a supported browser and a secure connection.' : Notification.permission === 'denied' ? 'Notifications are blocked. Allow them in this site’s browser permissions.' : notificationOptions.enabled ? 'Enabled while this dashboard stays open and your browser runs in the background.' : 'Off. Enable alerts when you’re working in another window.';
+}
+enableSystem.onclick = async () => {
+  if (notificationOptions.enabled) notificationOptions.enabled = false;
+  else notificationOptions.enabled = await Notification.requestPermission() === 'granted';
+  saveNotificationOptions(); systemNotificationState();
+};
+systemCard.append(element('h3', 'System notifications'), systemState, enableSystem);
+for (const [kind,label] of [['issues','Render issues and errors'],['finished','Ready to review and finished jobs'],['changes','Priority and queue changes'],['workers','Worker connections']]) {
+  const labelNode = element('label', label);
+  const input = element('input');
+  input.type = 'checkbox'; input.checked = !!notificationOptions[kind];
+  input.onchange = () => { notificationOptions[kind] = input.checked; saveNotificationOptions(); };
+  labelNode.prepend(input); systemCard.append(labelNode);
+}
+const testSystem = element('button', 'Send test notification');
+testSystem.onclick = () => notifySystem({id:'test-' + Date.now(), kind:'issues', message:'System notifications are ready.'});
+systemCard.append(testSystem);
+document.querySelector('#appearance').closest('.settings-grid').append(systemCard);
+const settingsShortcut = element('button', '⚙', 'notification-icon-button');
+settingsShortcut.setAttribute('aria-label', 'Notification settings');
+settingsShortcut.title = 'Notification settings';
+settingsShortcut.onclick = () => { closeNotificationPanel(); document.querySelector('[data-panel="settings"]').click(); systemCard.scrollIntoView({block:'nearest'}); systemCard.querySelector('h3').setAttribute('tabindex','-1'); systemCard.querySelector('h3').focus(); };
+notificationTools.prepend(settingsShortcut);
+window.addEventListener('focus', systemNotificationState);
+window.addEventListener('storage', () => {
+  try { Object.assign(notificationOptions, JSON.parse(preference('system-notifications-' + notificationQueue, '{}'))); } catch {}
+  systemNotificationState();
+});
+function positionNotifications() {
+  const top = document.querySelector('body > header').getBoundingClientRect().bottom + 10;
+  notificationPanel.style.top = top + 'px';
+  toastRegion.style.top = top + 'px';
+}
+new ResizeObserver(positionNotifications).observe(document.querySelector('body > header'));
+positionNotifications();
+systemNotificationState();
+refreshNotifications();
+setInterval(refreshNotifications, 4000);
+
+if ('serviceWorker' in navigator) navigator.serviceWorker.addEventListener('message', message => {
+  if (message.data?.type === 'notification-open' && message.data.event.queue_id === notificationQueue) openNotificationEvent(message.data.event);
+});
+
+
+const queueSheet = element('dialog', '', 'queue-controls-sheet');
+queueSheet.setAttribute('aria-labelledby', 'queue-controls-title');
+const sheetHeading = element('div', '', 'line');
+const sheetTitle = element('h2', 'Queue controls');
+sheetTitle.id = 'queue-controls-title';
+const sheetClose = element('button', '×');
+sheetClose.setAttribute('aria-label', 'Close Queue controls');
+sheetClose.onclick = () => queueSheet.close();
+sheetHeading.append(sheetTitle, sheetClose);
+queueSheet.append(sheetHeading);
+document.body.append(queueSheet);
+const compactStrip = element('div', '', 'compact-queue-strip');
+const filterChoice = element('select');
+filterChoice.setAttribute('aria-label', 'Filter jobs by status');
+for (const [value,label] of [['all','All jobs'],['attention','Needs attention'],['rendering','Rendering'],['queued','Queued'],['review','Ready to review'],['done','Done']]) {
+  const option = element('option', label);
+  option.value = value;
+  filterChoice.append(option);
+}
+filterChoice.onchange = () => selectJobFilter(filterChoice.value);
+const openControls = element('button', '☷', 'queue-controls-trigger');
+openControls.title = 'Queue controls';
+openControls.setAttribute('aria-label', 'Queue controls');
+openControls.onclick = () => queueSheet.showModal();
+const queueToolbar = document.querySelector('.queue-chrome > .toolbar');
+const queueOverview = document.querySelector('#queue-overview');
+const stageField = document.querySelector('#board-status-field');
+const layoutSwitch = document.querySelector('.view-toggle');
+const slots = [queueOverview,queueToolbar,stageField,layoutSwitch].map(node => {
+  const slot = document.createComment('Queue control position');
+  node.before(slot);
+  return [node,slot];
+});
+compactStrip.append(openControls);
+document.querySelector('.queue-chrome').append(compactStrip);
+let compactQueueMode = false;
+function syncCompactQueue() {
+  const compact = innerWidth <= 850 || innerHeight < 700;
+  if (compact !== compactQueueMode) {
+    compactQueueMode = compact;
+    document.body.classList.toggle('compact-queue', compact);
+    if (compact) {
+      queueSheet.append(queueOverview,queueToolbar);
+      compactStrip.insertBefore(layoutSwitch,openControls);
+      stageField.hidden = true;
+    } else {
+      queueSheet.close();
+      for (const [node,slot] of slots) slot.after(node);
+    }
+  }
+  filterChoice.value = filter;
+  const counts = {all:jobs.length,attention:document.querySelector('#attention-count').textContent,
+    rendering:document.querySelector('#rendering-count').textContent,queued:document.querySelector('#queued-count').textContent,
+    review:document.querySelector('#review-count').textContent,done:document.querySelector('#done-count').textContent};
+  for (const option of filterChoice.options) {
+    const labels = {all:'All jobs',attention:'Needs attention',rendering:'Rendering',queued:'Queued',review:'Ready to review',done:'Done'};
+    option.textContent = labels[option.value] + ' (' + counts[option.value] + ')';
+  }
+  stageField.hidden = compactQueueMode || layout !== 'board';
+  openControls.dataset.active = String(filter !== 'all' || !!search || jobSort !== 'queue');
+  const currentLabel = {all:'All jobs',attention:'Needs attention',rendering:'Rendering',queued:'Queued',review:'Ready to review',done:'Done'}[filter];
+  openControls.setAttribute('aria-label', 'Queue controls · ' + currentLabel);
+  openControls.title = 'Queue controls · ' + currentLabel;
+}
+queueSheet.addEventListener('close', () => openControls.focus({preventScroll:true}));
+let sheetBackdrop = false;
+queueSheet.addEventListener('pointerdown', event => { sheetBackdrop = event.target === queueSheet && event.clientY < queueSheet.getBoundingClientRect().top; });
+queueSheet.addEventListener('click', event => { if (sheetBackdrop && event.target === queueSheet) queueSheet.close(); sheetBackdrop = false; });
+window.addEventListener('resize', syncCompactQueue);
+document.addEventListener('queue-ui-updated', syncCompactQueue);
+document.querySelectorAll('[data-layout]').forEach(button => button.addEventListener('click', syncCompactQueue));
+document.querySelector('#job-search').addEventListener('input', syncCompactQueue);
+document.querySelector('#job-sort').addEventListener('change', syncCompactQueue);
+document.querySelectorAll('[data-stage-filter]').forEach(button => button.addEventListener('click', syncCompactQueue));
+syncCompactQueue();
+
+
+const queueIcon = element('button', '', 'mobile-queue-switch');
+queueIcon.type = 'button';
+queueIcon.innerHTML = '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><rect x="3" y="3" width="18" height="7" rx="2"/><rect x="3" y="14" width="18" height="7" rx="2"/><path d="M7 6h2m-2 11h2"/></svg>';
+queueIcon.setAttribute('aria-haspopup','menu');
+queueIcon.setAttribute('aria-expanded','false');
+document.querySelector('.header-connection').prepend(queueIcon);
+const queueMenu = element('div', '', 'mobile-queue-menu');
+queueMenu.hidden = true;
+queueMenu.setAttribute('role','menu');
+queueMenu.setAttribute('aria-label','Choose queue');
+document.body.append(queueMenu);
+function closeQueueMenu() {
+  queueMenu.hidden = true;
+  queueIcon.setAttribute('aria-expanded','false');
+}
+function updateQueueIcon() {
+  const name = queueSelect.selectedOptions[0]?.textContent || document.querySelector('#active-queue-name').textContent;
+  queueIcon.title = 'Choose queue · ' + name;
+  queueIcon.setAttribute('aria-label',queueIcon.title);
+  queueIcon.disabled = queueSelect.disabled;
+}
+queueIcon.onclick = () => {
+  if (!queueMenu.hidden) { closeQueueMenu(); return; }
+  queueMenu.replaceChildren();
+  for (const option of queueSelect.options) {
+    const button = element('button', (option.selected ? '✓ ' : '') + option.textContent);
+    button.setAttribute('role','menuitemradio');
+    button.setAttribute('aria-checked',String(option.selected));
+    button.disabled = option.disabled;
+    button.onclick = async () => {
+      queueSelect.value = option.value;
+      button.disabled = true;
+      try {
+        await queueSelect.onchange();
+        if (queueSelect.value === option.value) closeQueueMenu();
+        else {
+          const message = element('p','Queue could not be changed. Check the connection and try again.','error');
+          message.setAttribute('role','status');
+          queueMenu.append(message);
+        }
+      } catch (error) {
+        queueMenu.append(element('p',error.message,'error'));
+      } finally { button.disabled = false; updateQueueIcon(); }
+    };
+    queueMenu.append(button);
+  }
+  queueMenu.hidden = false;
+  queueIcon.setAttribute('aria-expanded','true');
+  const rect = queueIcon.getBoundingClientRect();
+  queueMenu.style.top = rect.bottom + 8 + 'px';
+  queueMenu.style.right = Math.max(12,innerWidth - rect.right) + 'px';
+  queueMenu.querySelector('button')?.focus();
+};
+queueMenu.onkeydown = event => {
+  const items = [...queueMenu.querySelectorAll('button:not(:disabled)')];
+  const index = items.indexOf(document.activeElement);
+  if (event.key === 'Escape') { closeQueueMenu(); queueIcon.focus(); }
+  else if (['ArrowDown','ArrowUp','Home','End'].includes(event.key)) {
+    event.preventDefault();
+    const next = event.key === 'Home' ? 0 : event.key === 'End' ? items.length - 1 : (index + (event.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length;
+    items[next]?.focus();
+  }
+};
+document.addEventListener('pointerdown', event => { if (!queueMenu.contains(event.target) && !queueIcon.contains(event.target)) closeQueueMenu(); });
+new MutationObserver(updateQueueIcon).observe(queueSelect,{childList:true,subtree:true,attributes:true,characterData:true});
+queueSelect.addEventListener('change',updateQueueIcon);
+window.addEventListener('resize',closeQueueMenu);
+updateQueueIcon();
+
 </script>
 </html>

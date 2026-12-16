@@ -1,4 +1,6 @@
 # Queuetie contributor instructions
+Use the [queuetie design system](docs/DESIGN_SYSTEM.md) for all user-interface changes.
+
 
 Read [Vision](docs/VISION.md), [Requirements](docs/REQUIREMENTS.md), [Architecture](docs/ARCHITECTURE.md), [Roadmap](docs/ROADMAP.md), [Testing](docs/TESTING.md), and [Progress](docs/PROGRESS.md) before changing code. Use the [audit](docs/AUDIT.md) and [decision records](docs/decisions/README.md) for supporting evidence and trade-offs.
 

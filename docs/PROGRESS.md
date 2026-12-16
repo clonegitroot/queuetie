@@ -1151,3 +1151,83 @@ Published v0.4.9 from 641fef861cabd0232770b5d06123128acd22e8b4. All nine remote 
 Vibes refresh remains blocked because the previously authorized SSH control session is closed and localhost SSH connection was refused. Packaged Windows interactive upgrade/rollback and browser visual acceptance remain open.
 
 The 0.4.9 Vibes refresh is complete after reopening SSH. Verified the site identity, private database and theme backups, English and German public release copy and v0.4.9 guide links, and membership in both Vibes listings. Work visibility, icon and image metadata were preserved.
+
+## 2026-12-16 — Tabbed job inspector candidate
+
+Job details now groups Tasks, Output and Job actions into accessible tabs, with a persistent status, progress, timing and Pause/Resume summary. Tab arrow keys and Home/End work, and outside pointer dismissal requires a press and release on the backdrop. Summary refresh preserves panel nodes and form edits. Task polling follows Tasks visibility. Output opens its gallery directly, and render settings remains secondary.
+
+Seven existing dashboard checks and inline JavaScript syntax passed. A running synthetic queue candidate is available for review. Full browser, touch, theme and live-state interaction acceptance remain open. No publication.
+
+## 2026-12-16 — Inspector polish and platform output paths
+
+The inspector uses a compact close icon, restrained Pause/Resume controls, aligned timing groups, consistent tab focus and button sizes, and grouped destructive actions. Duplicate summary actions are removed from Job actions. Queued jobs without a recorded start show Not started.
+
+The jobs response adds output_paths for macos, windows and linux using existing manager-owned path mapping logic. The dashboard selects the browser platform, displays the exact clipboard path, and offers a platform selector if detection is inconclusive. Unmapped paths retain an explicit Copy original path fallback. Existing role access applies.
+
+Seven dashboard tests, seven path tests, Python compilation and inline JavaScript syntax passed. Browser screenshots, interaction recording, physical clipboard checks and full theme/viewport acceptance remain open. No publication.
+
+## 2026-12-16 — Notification center candidate, open
+
+Added shared bounded event history with per-member read, clear and dismiss state, authenticated inbox endpoints and team forwarding. Manager transitions record confirmed priority, pause/resume, completion, acceptance, failure and queue movement. Worker presence snapshots record offline/online changes without duplicating initial discovery. Additive tables initialize on queue open. The local dashboard uses its existing local operator identity.
+
+The browser provides a bell panel, unread indicator, clickable notifications, timed toasts, individual dismissal and clear/read controls. System alerts are opt-in with event preferences, browser permission handling, test notification, service-worker display and desktop fallback. Web Locks coordinate system alert delivery when available. Runtime packages include the new modules.
+
+Passed two notification tests, seven storage tests, seven dashboard tests, metadata and desktop rollback checks, Python compilation and JavaScript syntax. A live disposable candidate recorded a confirmed pause event through the API. Review candidate http://127.0.0.1:64180.
+
+Open acceptance includes screenshots/recording, desktop/mobile visual review, real browser permissions and clipboard/focus behavior, screen readers and physical touch. Worker events currently follow manager presence snapshots on the workers endpoint. Multiple-tab deduplication without Web Locks, queue-scoped browser delivery markers, per-event read granularity, richer error events and durable member identity beyond the existing authenticated actor require further verification/refinement. No publication.
+
+## 2026-12-16 — Notification refinement candidate
+
+The header uses compact cog and overflow controls. The overflow opens as an overlay without shifting panel contents. Panel/toasts follow actual header height. Rows retain DOM nodes during polling and use aligned text, icon and dismiss targets. Individual read state and immutable member IDs replace name-based inbox identity. A persistent queue ID scopes browser preferences, coordination and delivery markers. Manager scheduling observes worker presence independently of UI polling. Update failures now enter history.
+
+System notification delivery records completion after display and uses queue-scoped Web Locks or IndexedDB claims. Toast hover/focus pauses are independent and dismissal is idempotent. Runtime archives include the icon.
+
+Passed three history tests, seven storage tests, seven dashboard tests and two authenticated disposable farm tests. Browser review confirmed the compact cog and overflow layout on a narrow dark preview; screenshot emitted in chat. Remaining acceptance includes light/desktop comparison, interaction recording, real permission/system delivery tests, full accessibility matrix, worker-specific navigation, repeated error deduplication and additional concurrent/failure paths. Review candidate http://127.0.0.1:51259. No publication.
+
+## 2026-12-16 — Design system candidate
+
+Added docs/DESIGN_SYSTEM.md and linked it from contributor and product UX instructions. Shared design-system.css defines rem-based functional typography, spacing, control dimensions, focus and component alignment. The local /design-system page demonstrates fictional controls, cards, badges, dialog/tabs, notification meanings and empty/error/disabled states.
+
+Cards now have a dedicated badge/tools header and full-width job name below. Notification empty states use dedicated padding. Notification category and severity are additive fields, backfilled without changing IDs or inbox state. Existing system-alert preference groups remain intact. Shared CSS is included in runtime packages.
+
+Passed four notification tests including legacy backfill and all category/severity values, seven dashboard tests, metadata and desktop rollback checks, and JavaScript syntax. Narrow dark browser review confirmed Board title space and notification empty-state alignment, with screenshots emitted in chat. Remaining acceptance includes desktop/light route audit, 200 percent zoom, physical touch, matched screenshots and interaction recording. Candidate http://127.0.0.1:55894 and reference /design-system. Publication pending review.
+
+## 2026-12-16 — Card icon controls and contained toolbar
+
+Centered the badge within the card header and standardized header/action icon targets. Card priority and job details now use flag/document icons with accessible names and hover/focus tooltips. Priority popup choices retain text. The toolbar uses an explicit contained responsive grid with reserved Stage space, fixed field rows and narrow-width stacking.
+
+Updated design-system guidance and component reference. Seven dashboard tests and inline JavaScript syntax passed. Narrow dark Board browser review confirmed aligned header controls and the contained toolbar; screenshot emitted in chat. Remaining acceptance includes all requested viewport/theme/zoom combinations and the interaction recording. Review candidate http://127.0.0.1:60375. Publication pending review.
+
+## 2026-12-16 — Compact toolbar and responsive header
+
+All jobs is content-width, Search fills its row, and Sort shares the next mobile row with a segmented List/Board switch. Stage has no placeholder in List and appears on a full-width third row in narrow Board. Field widths are constrained within grid cells. Header Online and bell share one group, with full-width queue selection and navigation below at narrow widths. Updated design-system guidance; the reference page consumes the revised shared CSS.
+
+Seven dashboard tests and JavaScript syntax passed. Narrow dark browser screenshot confirms the compact toolbar and integrated bell. Full requested viewport/theme/zoom matrix and matched desktop/mobile screenshots remain open. Candidate http://127.0.0.1:62787. Publication pending review.
+
+## 2026-12-16 — Chevron insets
+
+Shared 12 px chevron inset applied to Sort, Stage and queue selects using CSS indicators with native interaction and forced-colors fallback. Card headers constrain tools in an automatic grid column and allow badges to wrap, preserving centered 44 px targets. Updated design-system reference. Seven dashboard tests passed and the narrow dark candidate was reviewed in-browser. Remaining acceptance includes the requested full width/theme/zoom matrix and forced-colors platform checks. No publication.
+
+## 2026-12-16 — Compact badges and mobile Queue sheet
+
+Card badges use Ready and Attention abbreviations at 11/14 px without wrapping; full labels remain in tooltips, accessible names and inspector status. Mobile uses a compact status/count selector, view switch, Queue controls trigger and Board stage picker. Existing overview, search and sort nodes move into a native modal bottom sheet with focus trapping, Escape, close and backdrop handling. Sheet edits retain state and active search/sort is indicated on its trigger. Short windows also use compact mode.
+
+Seven dashboard tests and JavaScript syntax passed. Narrow dark browser review showed a complete expanded representative card in Board and the open controls sheet; screenshots emitted. Corrected repeated select-arrow backgrounds found during review. Remaining acceptance includes the requested full width/theme/zoom matrix and height-trigger refinement to the measured 240 px threshold. Candidate http://127.0.0.1:51798. No publication.
+
+## 2026-12-16 — Mobile density scale
+
+Shared tokens now use 20/26 px page titles, 18/24 dialog titles, 15/20 section headings, 14/19 job names and 13/18 body text on mobile. Card padding and section gaps shrink consistently while controls retain 44 px targets and text entry stays 16 px. Applied compact spacing to header, setup, inspector, notification rows and Queue sheet. Design-system reference documents the mobile scale and examples inherit it.
+
+Seven dashboard tests passed. Narrow dark Board browser review showed two representative expanded cards within the remaining viewport, with no visible clipping in the inspected state. Remaining acceptance includes all requested routes, light theme, 320/390/768 widths and 200 percent zoom. Candidate http://127.0.0.1:51798. Publication pending review.
+
+## 2026-12-16 — Single mobile filter entry
+
+Removed mobile status and Stage dropdowns. The compact row retains List/Board and the Queue controls icon. Filtering, Search, Sort and All jobs reset remain inside its sheet. Active filter/search/sort state marks the icon, whose label and tooltip include the selected status.
+
+Seven dashboard tests and JavaScript syntax passed. Browser review confirmed the dropdowns are absent, all five Board columns remain, the sheet exposes All jobs, and closing returns focus to Queue controls. Screenshot emitted in chat. Full mobile filter/zero-match matrix remains open. No publication.
+
+## 2026-12-16 — Mobile title row and queue-switch icon
+
+Aligned Queue title and compact controls in one row. Added mobile queue-switch icon beside Online with a labelled anchored menu, checked selection, keyboard navigation, Escape focus return and outside dismissal. Existing switching handler and state are reused. Desktop dropdown remains.
+
+Seven dashboard tests and JavaScript syntax passed. Narrow dark browser screenshot confirms reclaimed header space and title alignment. Verified queue menu opens with full current name and Escape returns focus. Multiple-queue failure paths and full theme/viewport coverage remain open. Candidate http://127.0.0.1:51798. No publication.

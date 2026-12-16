@@ -63,6 +63,14 @@ def transition(db, action, job_id=None, *, value=None):
     if changed and action in ("pause", "abort", "cancel", "finish", "assign", "apply_assignment"):
         db.execute("""UPDATE frame_grants SET state = 'Revoked'
                       WHERE job_id = ? AND state != 'Published'""", (job_id,))
+    if changed and job_id and action in ("priority", "complete", "finish", "accept", "fail", "pause", "resume"):
+        from notifications import record
+        job = db.execute("SELECT name FROM jobs WHERE id=?", (job_id,)).fetchone()
+        label = {"priority": "Priority changed", "complete": "Ready to review", "finish": "Marked finished",
+                 "accept": "Render finished", "fail": "Render needs attention", "pause": "Render paused",
+                 "resume": "Render resumed"}[action]
+        kind = "issues" if action == "fail" else "finished" if action in ("complete", "finish", "accept") else "changes"
+        record(db, kind, label + " · " + job[0], job_id)
     return changed
 
 
@@ -99,6 +107,9 @@ def reorder(db, job_id, target, *, after=False):
     ids.remove(job_id)
     ids.insert(ids.index(target) + int(after), job_id)
     db.executemany("UPDATE jobs SET queue_position = ? WHERE id = ?", enumerate(ids, 1))
+    from notifications import record
+    name = db.execute("SELECT name FROM jobs WHERE id=?", (job_id,)).fetchone()[0]
+    record(db, "changes", "Queue position changed · " + name, job_id)
     return True
 
 

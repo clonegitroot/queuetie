@@ -129,9 +129,11 @@ test('job cards group output controls and separate primary actions from secondar
     ['Failed','Retry remaining frames'], ['Complete','Accept render']]) {
     const card = context.jobCard({...model, state});
     const row = find(card, node => node.className === 'job-output-row');
-    assert.deepEqual(row.children.map(node => node.textContent), [model.output_folder, 'Copy folder path']);
+    assert.ok(row.children.some(node => node.textContent === model.output_folder));
+    assert.ok(row.children.some(node => node.textContent === 'Copy original path'));
     const controls = find(card, node => node.className === 'job-controls');
-    assert.deepEqual(controls.children.map(node => node.textContent), [label]);
+    assert.deepEqual(controls.children.map(node => node.textContent), state === 'Queued' ? [] : [label]);
+    if (state === 'Queued') assert.ok(find(card, node => node.dataset.cardIcon === 'details'));
     assert.ok(find(card, node => node.className === 'job-actions'));
   }
   const queued = context.jobCard({...model, state:'Queued'});
@@ -181,7 +183,7 @@ test('job cards group output controls and separate primary actions from secondar
   assert.equal(find(viewerCard, node => node.className === 'job-actions').hidden, true);
   assert.equal(find(viewerCard, node => node.className === 'job-priority'), undefined);
   assert.equal(find(context.jobCard({...model, state:'Failed'}), node => node.textContent === 'Mark finished'), undefined);
-  assert.ok(find(viewerCard, node => node.textContent === 'Copy folder path'));
+  assert.ok(find(viewerCard, node => node.textContent === 'Copy original path'));
 });
 
 test('display sorting orders jobs without mutating queue order', () => {

@@ -25,6 +25,8 @@ def database(path):
 def migrate(db, renderer_id, *, allow_untagged_jobs=True):
     """Upgrade a supported queue atomically. Use a fresh connection."""
     db.execute("BEGIN IMMEDIATE")
+    from notifications import initialize
+    initialize(db)
     version = db.execute("PRAGMA user_version").fetchone()[0]
     if not 0 <= version <= SCHEMA_VERSION:
         raise RuntimeError(f"Unsupported queue schema version {version}. Use a compatible manager.")

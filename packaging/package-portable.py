@@ -23,7 +23,7 @@ def archive_zip(output, directory):
 def copy_runtime(suite, windows=False):
     runtime = suite / "Runtime"
     runtime.mkdir(parents=True)
-    for name in ("lan.py", "queuetie.py", "queue_state.py", "queue_storage.py", "updates.py",
+    for name in ("lan.py", "queuetie.py", "design-system.css", "notification-icon.png", "notification-worker.js", "notifications.py", "queue_state.py", "queue_storage.py", "updates.py",
                  "thumbnails.py", "studio_update.py", "asset_paths.py", "verified_assets.py", "submit.py", "dashboard.html"):
         shutil.copyfile(ROOT / name, runtime / name)
     for name in ("worker_start.py", "manager_start.py", "runtime_paths.py", "desktop_update.py", "queue_copy.py"):

@@ -17,7 +17,7 @@ from queue_storage import SCHEMA_VERSION
 from updates import REPOSITORY, VERSION, github_release, release_opener, studio_asset, version_tuple
 
 REQUIRED_FILES = frozenset({
-    "queuetie.py", "queue_state.py", "queue_storage.py", "lan.py", "updates.py", "studio_update.py",
+    "queuetie.py", "design-system.css", "notification-icon.png", "notification-worker.js", "notifications.py", "queue_state.py", "queue_storage.py", "lan.py", "updates.py", "studio_update.py",
     "thumbnails.py", "asset_paths.py", "verified_assets.py", "dashboard.html",
     "addon/__init__.py", "addon/blender_manifest.toml", "render_modules/__init__.py", "release.json",
 })
