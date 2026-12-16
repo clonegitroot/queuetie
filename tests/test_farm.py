@@ -2164,6 +2164,19 @@ queuetie.main()
         self.until(lambda: any(worker["frame"] == 1 for worker in self.request("/workers")["workers"]))
         self.assertTrue(configure("pause")["shared_queue"])
         self.until(lambda: self.job(job)["state"] == "Complete")
+        with urlopen(workstation + "/notifications", timeout=5) as response:
+            inbox = json.load(response)
+        self.assertTrue(inbox["events"])
+        newest = inbox["events"][0]["id"]
+        for action in ("read_one", "read", "dismiss", "clear"):
+            notification_request = Request(
+                workstation + f"/notifications?action={action}&through={newest}", data=b"",
+                headers={"X-Queuetie-Action": "notifications"})
+            with urlopen(notification_request, timeout=5) as response:
+                self.assertTrue(json.load(response)["ok"])
+        with urlopen(workstation + "/notifications", timeout=5) as response:
+            self.assertFalse(json.load(response)["events"])
+        self.assertTrue(self.request("/notifications")["events"])
         log = (self.root / "queue" / job / "render.log").read_text()
         self.assertIn("rendered by LAN worker", log)
         frame = self.root / "queue" / job / "frame_0001.png"

@@ -2768,7 +2768,8 @@ class Handler(BaseHTTPRequestHandler):
             with database() as db:
                 queue_name = db.execute("SELECT queue_name FROM render_settings WHERE id = 1").fetchone()[0]
             self.respond(200, {"lan_enabled": pairing.listener is not None,
-                               "queue_name": queue_name,
+                               "queue_name": queue_name, "manager_app_version": VERSION,
+                               "capabilities": {"notifications": True},
                                "can_restart_manager": self.user()[1] == "admin" and not self.team_client(),
                                "secure_team_connections": self.server.team.require_tls,
                                "secure_worker_pairing": bool(pairing.strict and pairing.tls and not pairing.setup_error),
@@ -2904,6 +2905,8 @@ class Handler(BaseHTTPRequestHandler):
             self.end_headers()
             return
         user = self.user()
+        if url.path == "/notifications" and self.valid_host() and user and self.forward_team_queue(url):
+            return
         if url.path == "/notifications" and self.valid_host() and user and self.headers.get("X-Queuetie-Action") == "notifications":
             from notifications import update
             params = parse_qs(url.query)

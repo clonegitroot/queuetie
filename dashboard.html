@@ -4257,10 +4257,28 @@ let notificationEvents = [], notificationCursor = null, notificationQueue = '';
 const toastQueue = [];
 let notificationOptions = {enabled:false, issues:true, finished:true, changes:false, workers:false};
 try { Object.assign(notificationOptions, JSON.parse(preference('system-notifications', '{}'))); } catch {}
-function saveNotificationOptions() { remember('system-notifications-' + notificationQueue, JSON.stringify(notificationOptions)); }
+function pruneNotificationAlerts() {
+  for (let index = toastQueue.length - 1; index >= 0; index--) {
+    if (!notificationOptions[toastQueue[index].kind]) toastQueue.splice(index, 1);
+  }
+  for (const row of toastRegion.children) {
+    if (!notificationOptions[row.dataset.kind]) row.remove();
+  }
+}
+function saveNotificationOptions() {
+  remember('system-notifications-' + notificationQueue, JSON.stringify(notificationOptions));
+  pruneNotificationAlerts();
+}
 async function notificationChange(action, through) {
-  await request('/notifications', 'notifications', {action, through});
-  await refreshNotifications();
+  try {
+    await request('/notifications', 'notifications', {action, through});
+    notificationPanel.querySelector('.notification-save-error')?.remove();
+    await refreshNotifications();
+  } catch (error) {
+    let message = notificationPanel.querySelector('.notification-save-error');
+    if (!message) { message = element('p', '', 'notification-save-error error'); message.setAttribute('role','status'); notificationPanel.append(message); }
+    message.textContent = error.status === 403 ? 'Your team access has expired. Reconnect and try again.' : 'Could not save this change. Check the queue connection and try again.';
+  }
 }
 function closeNotificationPanel() {
   notificationPanel.hidden = true;
@@ -4314,6 +4332,7 @@ function notificationRow(event, toast = false) {
 function showNextToast() {
   if (!toastQueue.length || toastRegion.children.length >= 3) return;
   const event = toastQueue.shift();
+  if (!notificationOptions[event.kind]) { showNextToast(); return; }
   const row = notificationRow(event, true);
   toastRegion.append(row);
   let timer, remaining = 6000, started = 0, hovered = false, focused = false, leaving = false;
@@ -4346,6 +4365,7 @@ function showNextToast() {
 async function notifySystem(event) {
   if (!notificationOptions.enabled || !notificationOptions[event.kind] || !('Notification' in window) || Notification.permission !== 'granted') return;
   const deliver = async () => {
+    if (!notificationOptions.enabled || !notificationOptions[event.kind]) return;
     const key = 'notification-delivered-' + notificationQueue + '-' + event.id;
     if (preference(key, '') === '1') return;
 
@@ -4385,7 +4405,9 @@ async function notifySystem(event) {
     try { if (claimed) await deliver(); } finally { database.close(); }
   }
 }
+let notificationUnsupportedQueue = null;
 async function refreshNotifications() {
+  if (notificationUnsupportedQueue === queueSelect.value) return;
   try {
     const {events, queue_id} = await request('/notifications');
     if (notificationQueue !== queue_id) {
@@ -4397,6 +4419,7 @@ async function refreshNotifications() {
     }
     const fresh = notificationCursor === null ? [] : events.filter(event => event.id > notificationCursor).reverse();
     notificationCursor = Math.max(notificationCursor || 0, ...events.map(event => event.id));
+    notificationMenu.querySelectorAll('button').forEach(button => { button.disabled = false; });
     notificationEvents = events;
     const unread = events.filter(event => event.unread).length;
     notificationBell.dataset.unread = String(unread > 0);
@@ -4416,20 +4439,32 @@ async function refreshNotifications() {
     if (events.length) notificationList.querySelector('p')?.remove();
     for (const event of fresh) {
       if (document.hidden || !document.hasFocus()) await notifySystem(event).catch(() => {});
-      else toastQueue.push(event);
+      else if (notificationOptions[event.kind]) toastQueue.push(event);
     }
     showNextToast();
     if (!notificationPanel.hidden && unread) {
       await request('/notifications', 'notifications', {action:'read', through:notificationEvents[0]?.id || 0});
     }
   } catch (error) {
-    if (!notificationPanel.hidden) notificationList.replaceChildren(element('p', error.message, 'muted'));
+    if (error.status === 404) {
+      notificationUnsupportedQueue = queueSelect.value;
+      const host = await request('/workers').catch(() => ({}));
+      notificationList.replaceChildren(element('p', 'Update the queue host to enable notifications.' +
+        (host.manager_app_version ? ' Installed version ' + host.manager_app_version + '.' : ''), 'notification-empty'));
+      const link = element('a', 'Update guide');
+      link.href = 'https://github.com/clonegitroot/queuetie/releases/latest';
+      link.target = '_blank'; link.rel = 'noopener';
+      notificationList.append(link);
+      notificationMenu.querySelectorAll('button').forEach(button => { button.disabled = true; });
+    } else if (!notificationPanel.hidden) {
+      notificationList.replaceChildren(element('p', error.status === 403 ? 'Team access expired. Reconnect to the queue.' : 'The queue host is unavailable. Try again.', 'notification-empty'));
+    }
   }
 }
 notificationBell.onclick = () => {
   notificationPanel.hidden = !notificationPanel.hidden;
   notificationBell.setAttribute('aria-expanded', String(!notificationPanel.hidden));
-  if (!notificationPanel.hidden) refreshNotifications();
+  if (!notificationPanel.hidden) { notificationUnsupportedQueue = null; refreshNotifications(); }
 };
 for (const [label, action] of [['Mark all read','read'],['Clear all','clear']]) {
   const button = element('button', label);
@@ -4457,7 +4492,7 @@ enableSystem.onclick = async () => {
   else notificationOptions.enabled = await Notification.requestPermission() === 'granted';
   saveNotificationOptions(); systemNotificationState();
 };
-systemCard.append(element('h3', 'System notifications'), systemState, enableSystem);
+systemCard.append(element('h3', 'Notifications'), systemState, enableSystem);
 for (const [kind,label] of [['issues','Render issues and errors'],['finished','Ready to review and finished jobs'],['changes','Priority and queue changes'],['workers','Worker connections']]) {
   const labelNode = element('label', label);
   const input = element('input');
@@ -4477,6 +4512,7 @@ notificationTools.prepend(settingsShortcut);
 window.addEventListener('focus', systemNotificationState);
 window.addEventListener('storage', () => {
   try { Object.assign(notificationOptions, JSON.parse(preference('system-notifications-' + notificationQueue, '{}'))); } catch {}
+  pruneNotificationAlerts();
   systemNotificationState();
 });
 function positionNotifications() {
