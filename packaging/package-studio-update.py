@@ -13,12 +13,28 @@ from updates import STUDIO_ASSET, VERSION
 
 
 def package(output):
-    paths = (REQUIRED_FILES - {"release.json"}) | {
+    embedded = {"notifications.py", "design-system.css", "notification-icon.png", "notification-worker.js"}
+    paths = (REQUIRED_FILES - {"release.json"} - embedded) | {
         str(path.relative_to(ROOT)) for path in (ROOT / "render_modules").glob("*.py")
     }
     with ZipFile(output, "w", ZIP_DEFLATED) as archive:
         for path in sorted(paths):
-            archive.write(ROOT / path, path)
+            data = (ROOT / path).read_bytes()
+            if path.endswith(".py"):
+                source = data.decode()
+                source = source.replace("from notifications import", "from render_modules.notifications import")
+                if path == "studio_update.py":
+                    for name in embedded:
+                        source = source.replace('"' + name + '", ', '').replace('"' + name + '",', '')
+                if path == "queuetie.py":
+                    for name in ("notification-worker.js", "notification-icon.png"):
+                        source = source.replace('(Path(__file__).parent / "' + name + '").read_bytes()', repr((ROOT / name).read_bytes()))
+                    source = source.replace('(Path(__file__).parent / filename).read_bytes()', repr((ROOT / "design-system.css").read_bytes()))
+                data = source.encode()
+            if path == "dashboard.html":
+                data = data.replace(b'<link rel="stylesheet" href="/design-system.css">', b'<style>' + (ROOT / "design-system.css").read_bytes() + b'</style>')
+            archive.writestr(path, data)
+        archive.write(ROOT / "notifications.py", "render_modules/notifications.py")
         archive.writestr("release.json", json.dumps({
             "version": VERSION, "queue_schema": SCHEMA_VERSION, "studio_api": 1,
         }))
