@@ -1231,3 +1231,12 @@ Seven dashboard tests and JavaScript syntax passed. Browser review confirmed the
 Aligned Queue title and compact controls in one row. Added mobile queue-switch icon beside Online with a labelled anchored menu, checked selection, keyboard navigation, Escape focus return and outside dismissal. Existing switching handler and state are reused. Desktop dropdown remains.
 
 Seven dashboard tests and JavaScript syntax passed. Narrow dark browser screenshot confirms reclaimed header space and title alignment. Verified queue menu opens with full current name and Escape returns focus. Multiple-queue failure paths and full theme/viewport coverage remain open. Candidate http://127.0.0.1:51798. No publication.
+
+
+## 2026-12-16 — 0.4.10 stable publication
+
+Published https://github.com/clonegitroot/queuetie/releases/tag/v0.4.10 from 9051f342699cb5ac21aeb253c1f87cc4d6f55e24. All nine remote packages matched downloaded SHA-256 checksums. Original UI candidate 615b31a passed every hosted job. The final packaging compatibility correction passed Windows launcher/installer and Linux installer checks; its repeated farm jobs were still running at publication. Local regression passed 136 tests with one optional real-Blender test skipped.
+
+The original 0.4.9 updater rejected new standalone runtime assets. The runtime package now embeds UI resources and carries notification logic within the already-supported render_modules namespace. The exact final archive passed the 0.4.9 supervisor upgrade and forced rollback rehearsal with rendered frame bytes/timestamp preserved. Live 0.4.9 updater detected stable 0.4.10 with its digest-qualified runtime.
+
+Public README links and both Vibes locales updated after verified private database/theme backup. Both public pages and Vibes listings verified. Work visibility and existing media metadata preserved. Full visual matrix, interaction recording and native system-alert platform acceptance remain verification limits.
