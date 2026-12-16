@@ -1240,3 +1240,12 @@ Published https://github.com/clonegitroot/queuetie/releases/tag/v0.4.10 from 905
 The original 0.4.9 updater rejected new standalone runtime assets. The runtime package now embeds UI resources and carries notification logic within the already-supported render_modules namespace. The exact final archive passed the 0.4.9 supervisor upgrade and forced rollback rehearsal with rendered frame bytes/timestamp preserved. Live 0.4.9 updater detected stable 0.4.10 with its digest-qualified runtime.
 
 Public README links and both Vibes locales updated after verified private database/theme backup. Both public pages and Vibes listings verified. Work visibility and existing media metadata preserved. Full visual matrix, interaction recording and native system-alert platform acceptance remain verification limits.
+
+
+## 2026-12-16 — 0.4.11 notification fixes published
+
+Published v0.4.11 from cfde8d3d92c7d10a458f18ca7c1754a733d35f22. Joined-workstation notification writes now forward before local handling, preserving personal state on the selected manager. Disabled event categories suppress queued/visible in-app toasts and system alerts while history remains available. Unsupported host endpoints show update guidance, polling stops until retry/queue change, and failed personal actions report an in-panel error.
+
+The joined-workstation farm regression exercises read_one, read, dismiss and clear through forwarding and confirms the local host inbox remains intact. Toast preference pruning was verified in a VM fixture. Seven dashboard checks passed. Local macOS passed 136 Python tests with one optional real-Blender test skipped. Linux farm/installer and Windows launcher/installer CI passed. Hosted macOS failed test_gateway_producer_prioritizes_without_controlling_jobs_or_workers, which passed locally and on Linux; its failed job was retried and remains a verification limit.
+
+All nine downloaded packages matched their SHA-256 manifest. The exact final archive passed the 0.4.10 supervisor upgrade/forced-rollback rehearsal with frame bytes and timestamp preserved. The live previous updater detected 0.4.11. Public README downloads and both Vibes locales/listings verified after a private webspace backup. Existing Work visibility and media metadata preserved.
