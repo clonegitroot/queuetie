@@ -2155,7 +2155,8 @@ queuetie.main()
         self.request("/worker-settings", "worker", id=worker, pool="", drain=0)
         self.until(lambda: self.job(urgent)["state"] == "Rendering")
         self.assertEqual(self.job(first)["state"], "Queued")
-        self.until(lambda: self.job(first)["state"] == "Complete")
+        # Six separate renderer launches can exceed the default deadline on hosted macOS.
+        self.until(lambda: self.job(first)["state"] == "Complete", timeout=35)
         reference = self.fixture_png()
         for job, count in ((urgent, 4), (first, 2)):
             folder = self.root / "queue" / job
