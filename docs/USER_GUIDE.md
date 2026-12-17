@@ -59,6 +59,12 @@ Start with a simple saved scene so you can verify the workflow before submitting
 
 **Pause** halts unfinished work and preserves published frames. **Resume** and **Retry remaining frames** pick up from those frames. **Mark finished** accepts the frames you have, and **Abort** ends the job. Queued jobs of equal priority start in submission order by default. In the **Queued** board column or **List**, drag the handle above or below a queued job of the same priority. You can also focus the handle and press **↑** or **↓**. Moving a job preserves its priority and affects what starts next.
 
+Full renders longer than ten requested frames start with four production frames distributed across the range. Open **Job details** to see the estimate once those frames have rendered. queuetie updates it as the job continues and available renderers change.
+
+When requeueing a full render, **Keep existing frames** reuses verified frames belonging to the source job. Choose **Overwrite existing frames** to rerender and replace files in the selected range. A job that encounters an existing output without permission to replace it moves to **Needs attention** and sends a render notification that opens the job.
+
+Under **Settings → This browser → Job card shortcuts**, choose up to three icons per dashboard connection. **Job details** is always available on the expanded card.
+
 Use **Settings → Rendering & files → Frames per task** to set the default for new jobs. Choose **Render settings** on a job to override its default.
 
 - **Smart** allocates every remaining frame. One machine gets the whole range. Multiple machines split it by recent render speed, with equal shares until timing is available. If another worker can save enough time or render speeds change substantially, Smart can divide the unfinished frames again after current frames are published. A worker that finishes its range can help an active Smart job before starting a queued job of equal or lower priority. It moves on if the active job has one frame left or the expected gain is too small to justify reloading the scene. Deferred delivery assignments keep their existing behavior.

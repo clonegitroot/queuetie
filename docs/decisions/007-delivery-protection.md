@@ -15,3 +15,9 @@ WinError 1 was reported while linking a synced stage on a Windows output drive. 
 Blender inspection now walks the render scene's compositor and nested enabled groups. Unused groups and muted nodes are excluded. Explicit node detection identifies the tree and node. Other failures direct operators to the inspection log.
 
 For compatibility with 0.3.5, administrators can explicitly resume a job blocked by the compositor check, including the original 0.4.0 error. The additive jobs.allow_file_outputs flag defaults to zero. The exception stays with that job across restarts and retries. Direct Blender outputs bypass the publication journal and may overwrite files. Ordinary retry keeps the check for unapproved jobs.
+
+## Explicit overwrite when requeueing
+
+The dashboard requeue form defaults to keeping verified output from the source job. An explicit overwrite request belongs to the replacement job and its frame range. Keep create-only publication for every other request, including older clients that omit the policy. Overwrite uses the existing checked lease and publication journal. Compare the old destination identity again in the publication transaction, then atomically replace it with the synced stage. An external program writing to the same output path does not share the manager's lock.
+
+The optional requeue policy sidecar requires no queue schema migration and grants no permission to earlier managers. Drain overwrite-enabled jobs before rolling back. Keep a separate backup of external files if a previous render version must remain recoverable.

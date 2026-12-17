@@ -13,7 +13,13 @@ class LanePolicy(unittest.TestCase):
         f = self.farm = test_farm.FarmTest()
         self.addCleanup(f.doCleanups)
         f.setUp()
-        f.start_bars_batch(remote_only=True)
+        # Exercise production lane races with controlled timings and exact task sizes.
+        # The farm sampling tests exercise the barrier and handoff to these lanes.
+        f.start_bars_batch(remote_only=True, bootstrap="""
+import queuetie
+queuetie.sampling_frames = lambda job, retained: ()
+queuetie.main()
+""")
         f.request("/render-settings", "settings", value=-1)
 
     def claim(self, worker):

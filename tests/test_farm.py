@@ -843,10 +843,12 @@ queuetie.main()
                        check=True, capture_output=True, timeout=5)
         return (self.root / "fixture-0001.png").read_bytes()
 
-    def worker_request(self, path, payload=None, identity="publication-worker", batch=False):
+    def worker_request(self, path, payload=None, identity="publication-worker", batch=False, seconds=None):
         headers = {"Authorization": f"Bearer {self.key}", "X-Queuetie-Worker": identity}
         if batch:
             headers["X-Queuetie-Metadata"] = json.dumps({"renderer": "colorbars", "batch": True})
+        if seconds is not None:
+            headers["X-Queuetie-Seconds"] = str(seconds)
         try:
             with urlopen(Request(self.worker_url + path, data=payload, headers=headers), timeout=5) as response:
                 return json.load(response) if response.status == 200 else None
@@ -1038,13 +1040,13 @@ queuetie.main()
         self.assertEqual(stale.exception.code, 410)
         self.assertEqual([frame.read_bytes() for frame in folder.glob("frame_*.png")], [expected])
 
-    def start_bars_batch(self, *, fault=None, remote_only=False):
+    def start_bars_batch(self, *, fault=None, remote_only=False, bootstrap=None):
         self.stop_process(self.manager)
         self.environment.update(QUEUETIE_RENDERER_MODULE="render_modules.colorbars",
                                 QUEUETIE_DATA=str(self.root / "batch-queue"))
         self.blender = sys.executable
         self.manager = self.start_manager({"BATCH_FAULT": fault} if fault else None,
-                                          INTERRUPT_BATCH_TRANSPORT if fault else None)
+                                          INTERRUPT_BATCH_TRANSPORT if fault else bootstrap)
         self.request("/render-settings", "settings", value=4)
         if remote_only:
             self.request("/workstation?action=pause", "workstation")
@@ -1056,6 +1058,131 @@ queuetie.main()
         if output is not None:
             command.extend(("--output", output))
         return subprocess.check_output(command, env=self.environment, text=True, timeout=5).strip()
+
+    def test_full_render_publishes_samples_before_remaining_frames(self):
+        self.start_bars_batch()
+        queue = Path(self.environment["QUEUETIE_DATA"])
+        for total, first_frames in ((10, [1, 2, 3, 4]), (11, [1, 4, 8, 11])):
+            with self.subTest(total=total):
+                job = self.submit_bars(total)
+                self.until(lambda: self.job(job)["state"] == "Complete")
+                with closing(sqlite3.connect(queue / "queue.sqlite")) as db:
+                    order = [row[0] for row in db.execute(
+                        "SELECT frame FROM frame_measurements WHERE job_id = ? ORDER BY rowid", (job,))]
+                self.assertEqual(order[:4], first_frames)
+                self.assertEqual(sorted(order), list(range(1, total + 1)))
+                self.assertEqual(len(self.job(job)["frames"]), total)
+
+    def test_worker_resumes_missing_samples_after_manager_restart(self):
+        self.start_bars_batch(remote_only=True)
+        self.request("/render-settings", "settings", value="smart")
+        self.worker_request("/claim", batch=True)
+        job = self.submit_bars(11)
+        grant = self.until(lambda: self.worker_request("/claim", batch=True))
+        self.assertEqual(grant["frames"], [1, 4, 8, 11])
+
+        def send(task, frame, seconds=2):
+            return self.worker_request(f"/frame/{task['token']}/{frame}",
+                                       render_image(16, 16, frame), batch=True, seconds=seconds)
+
+        send(grant, 1)
+        first = Path(self.environment["QUEUETIE_DATA"]) / job / "frame_0001.png"
+        self.until(first.is_file)
+        before = first.read_bytes(), first.stat().st_mtime_ns
+        self.stop_process(self.manager)
+        self.manager = self.start_manager()
+        with self.assertRaises(HTTPError) as stale:
+            send(grant, 4)
+        self.assertEqual(stale.exception.code, 410)
+        stale.exception.close()
+        resumed = self.until(lambda: self.worker_request("/claim", batch=True))
+        self.assertEqual(resumed["frames"], [4, 8, 11])
+        for frame in resumed["frames"]:
+            send(resumed, frame)
+        production = self.until(lambda: self.worker_request("/claim", batch=True))
+        self.assertEqual(production["frames"], [2, 3, 5, 6, 7, 9, 10])
+        initial = self.job(job)["estimated_render_ended_at"]
+        for frame in production["frames"][:3]:
+            send(production, frame, seconds=30)
+        self.until(lambda: self.job(job).get("estimated_render_ended_at", 0) > initial)
+        for frame in production["frames"][3:]:
+            send(production, frame)
+        self.until(lambda: self.job(job)["state"] == "Complete")
+        self.assertNotIn("estimated_render_ended_at", self.job(job))
+        self.assertEqual((first.read_bytes(), first.stat().st_mtime_ns), before)
+
+    def test_requeue_keeps_or_replaces_existing_frames_and_reports_collisions(self):
+        self.start_bars_batch()
+        output = self.root / "image-####.png"
+        target = self.root / "image-0001.png"
+        blocked = self.root / "image-0002.png"
+        blocked.write_bytes(b"fixture collision")
+        job = self.submit_bars(3, output)
+        self.until(lambda: self.job(job)["state"] == "Failed")
+        notifications = self.request("/notifications")["events"]
+        messages = [event for event in notifications if event["job_id"] == job]
+        self.assertEqual(len([event for event in messages
+                              if "Existing output blocked render" in event["message"]]), 1)
+        self.assertEqual(blocked.read_bytes(), b"fixture collision")
+        first = target.read_bytes(), target.stat().st_mtime_ns
+        blocked.unlink()
+
+        kept = self.request("/requeue", "requeue", id=job, start=1, end=3, output_policy="keep")["id"]
+        self.until(lambda: self.job(kept)["state"] == "Complete")
+        self.assertEqual((target.read_bytes(), target.stat().st_mtime_ns), first)
+        third = self.root / "image-0003.png"
+        outside = third.read_bytes(), third.stat().st_mtime_ns
+        blocked.write_bytes(b"overwrite this")
+        replaced = self.request("/requeue", "requeue", id=kept, start=2, end=2, output_policy="overwrite")["id"]
+        self.until(lambda: self.job(replaced)["state"] == "Complete")
+        self.assertEqual(blocked.read_bytes(), render_image(16, 16, 2))
+        self.assertEqual((target.read_bytes(), target.stat().st_mtime_ns), first)
+        self.assertEqual((third.read_bytes(), third.stat().st_mtime_ns), outside)
+
+    def test_overwrite_recovers_before_and_after_atomic_replace(self):
+        self.start_bars_batch()
+        output = self.root / "image-####.png"
+        target = self.root / "image-0001.png"
+        job = self.submit_bars(1, output)
+        self.until(lambda: self.job(job)["state"] == "Complete")
+        expected = target.read_bytes()
+        bootstrap = """
+import os
+from pathlib import Path
+import queuetie
+
+replace = Path.replace
+phase = os.environ["OVERWRITE_CRASH_PHASE"]
+
+def crash_around_replace(path, target):
+    replacing = path.name.startswith(".queuetie-")
+    if replacing and phase == "before":
+        os._exit(79)
+    result = replace(path, target)
+    if replacing and phase == "after":
+        os._exit(79)
+    return result
+
+Path.replace = crash_around_replace
+queuetie.main()
+"""
+        for phase in ("before", "after"):
+            with self.subTest(phase=phase):
+                self.stop_process(self.manager)
+                target.write_bytes(b"previous output")
+                self.manager = self.start_manager({"OVERWRITE_CRASH_PHASE": phase}, bootstrap)
+                replacement = self.request("/requeue", "requeue", id=job, start=1, end=1,
+                                           output_policy="overwrite")["id"]
+                self.assertEqual(self.manager.wait(timeout=10), 79)
+                self.assertEqual(target.read_bytes(), expected if phase == "after" else b"previous output")
+                stamp = target.stat().st_mtime_ns
+                self.manager = self.start_manager()
+                self.until(lambda: self.job(replacement)["state"] == "Complete")
+                self.assertEqual(target.read_bytes(), expected)
+                if phase == "after":
+                    self.assertEqual(target.stat().st_mtime_ns, stamp)
+                self.assertEqual(list(target.parent.glob(".queuetie-*")), [])
+                job = replacement
 
     def test_batch_restart_recovers_received_frame_before_dispatch(self):
         self.start_bars_batch(fault="received", remote_only=True)
@@ -1421,16 +1548,16 @@ queuetie.main()
         job = submitted.stdout.strip()
         self.until(lambda: self.job(job)["state"] == "Complete", timeout=22)
         progress = self.request("/job-progress", id=job)
-        self.assertEqual([(task["start"], task["end"], task["completed"]) for task in progress["tasks"]],
-                         [(0, 19, 20), (20, 39, 20), (40, 42, 3)])
-        attempts = self.request("/attempts", id=job)
-        packages = [json.loads(row["frames"]) for row in attempts if len(json.loads(row["frames"])) > 1]
-        self.assertEqual(sorted(packages), [list(range(20)), list(range(20, 40)), list(range(40, 43))])
-        local_batches = [row for row in attempts if row["executor"] == "Manager"]
-        self.assertTrue(local_batches)
-        self.assertTrue(all(len(json.loads(row["frames"])) > 1 for row in local_batches))
         self.assertEqual(len(progress["machines"]), 2)
+        self.assertEqual(sum(task["completed"] for task in progress["tasks"]), 43)
+        attempts = self.request("/attempts", id=job)
+        packages = [json.loads(row["frames"]) for row in attempts]
+        self.assertEqual(sorted(frame for frames in packages for frame in frames), list(range(43)))
+        self.assertTrue(all(1 <= len(frames) <= 20 for frames in packages))
         with closing(sqlite3.connect(self.root / "fixed-tasks" / "queue.sqlite")) as db:
+            order = [row[0] for row in db.execute(
+                "SELECT frame FROM frame_measurements WHERE job_id = ? ORDER BY rowid", (job,))]
+            self.assertCountEqual(order[:4], [0, 14, 28, 42])
             tasks = dict(db.execute("SELECT id, frames FROM render_tasks WHERE job_id = ?", (job,)))
             self.assertCountEqual([json.loads(frames) for frames in tasks.values()], packages)
             for attempt, task_id in db.execute("SELECT frames, task_id FROM attempts WHERE job_id = ?", (job,)):
@@ -1629,7 +1756,7 @@ queuetie.main()
         identities = ("left", "right")
         for identity in identities:
             self.worker_request("/claim", identity=identity, batch=True)
-        job = self.submit_bars(12)
+        job = self.submit_bars(10)
 
         def claim(identity):
             return self.until(lambda: self.worker_request("/claim", identity=identity, batch=True))
@@ -1643,13 +1770,13 @@ queuetie.main()
                 self.worker_request(f"/frame/{task['token']}{suffix}", render_image(16, 16, frame),
                                     identity=identity, batch=True)
         grants = [claim(identity) for identity in identities]
-        self.assertEqual([len(task["frames"]) for task in grants], [4, 4])
+        self.assertEqual([len(task["frames"]) for task in grants], [3, 3])
         for identity, task in zip(identities, grants):
             for frame in task["frames"]:
                 self.worker_request(f"/frame/{task['token']}/{frame}", render_image(16, 16, frame),
                                     identity=identity, batch=True)
         self.until(lambda: self.job(job)["state"] == "Complete")
-        self.assertEqual(len(self.job(job)["frames"]), 12)
+        self.assertEqual(len(self.job(job)["frames"]), 10)
 
     def test_smart_batch_replans_missing_frames_after_restart(self):
         self.start_bars_batch(remote_only=True)

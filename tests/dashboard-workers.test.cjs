@@ -107,9 +107,9 @@ test('task size drafts survive row refreshes and clear after saving only that jo
   assert.equal(make('a').children[1].value, 4);
 });
 
-test('job cards group output controls and separate primary actions from secondary actions', () => {
+test('job cards group output controls and separate primary actions from secondary actions', async () => {
   const uiElement = (tag, text, className) => Object.assign(element(tag, text), {
-    className, classList: {add() {}}, prepend(...children) { this.children.unshift(...children); },
+    className, blur() {}, classList: {add() {}}, prepend(...children) { this.children.unshift(...children); },
     cloneNode() { return uiElement(tag, text, className); }
   });
   const context = vm.createContext({
@@ -125,15 +125,19 @@ test('job cards group output controls and separate primary actions from secondar
     output_folder:String.raw`F:\\Projects\\Long_Output_Folder`, has_log:true};
   const find = (root, predicate) => predicate(root) ? root
     : root.children.map(child => find(child, predicate)).find(Boolean);
-  for (const [state, label] of [['Rendering','Pause'], ['Queued','View job'], ['Paused','Resume'],
+  for (const [state, label] of [['Rendering',null], ['Queued',null], ['Paused',null],
     ['Failed','Retry remaining frames'], ['Complete','Accept render']]) {
     const card = context.jobCard({...model, state});
     const row = find(card, node => node.className === 'job-output-row');
     assert.ok(row.children.some(node => node.textContent === model.output_folder));
     assert.ok(row.children.some(node => node.textContent === 'Copy original path'));
     const controls = find(card, node => node.className === 'job-controls');
-    assert.deepEqual(controls.children.map(node => node.textContent), state === 'Queued' ? [] : [label]);
-    if (state === 'Queued') assert.ok(find(card, node => node.dataset.cardIcon === 'details'));
+    assert.deepEqual(controls.children.map(node => node.textContent), label ? [label] : []);
+    const shortcuts = find(card, node => node.className === 'job-shortcuts');
+    const icons = shortcuts.children.map(node => node.dataset.cardIcon);
+    if (['Rendering', 'Queued', 'Paused'].includes(state)) {
+      assert.deepEqual(icons, ['frames', state === 'Paused' ? 'resume' : 'pause', 'priority', 'details']);
+    } else assert.deepEqual(icons, ['frames', 'details']);
     assert.ok(find(card, node => node.className === 'job-actions'));
   }
   const queued = context.jobCard({...model, state:'Queued'});
@@ -141,7 +145,7 @@ test('job cards group output controls and separate primary actions from secondar
   assert.equal(priority.tag, 'button');
   assert.equal(priority.textContent, 'Priority · Normal');
   assert.ok(find(queued, node => node.className === 'job-details').hidden);
-  assert.ok(find(find(queued, node => node.className === 'job-actions'), node => node.textContent === 'Pause'));
+  assert.ok(find(queued, node => node.dataset.cardIcon === 'pause'));
   const failed = context.jobCard({...model, state:'Failed', error:'Missing linked asset · concrete_basecolor.exr'});
   assert.equal(find(failed, node => node.className === 'job-note').textContent, 'Missing linked asset · concrete_basecolor.exr');
   assert.ok(find(find(failed, node => node.className === 'job-controls'), node => node.textContent === 'See what’s missing'));
@@ -177,6 +181,25 @@ test('job cards group output controls and separate primary actions from secondar
   assert.ok(find(historical, node => node.textContent === 'Previous issue · Missing linked asset'));
   assert.ok(find(historical, node => node.textContent === 'Job details'));
   assert.equal(find(historical, node => node.textContent === 'See what’s missing'), undefined);
+  vm.runInContext("jobShortcuts = ['folder', 'finish', 'delete']", context);
+  const iconList = card => find(card, node => node.className === 'job-shortcuts')
+    .children.map(node => node.dataset.cardIcon);
+  const customized = context.jobCard({...model, state:'Queued'});
+  assert.deepEqual(iconList(customized), ['folder', 'finish', 'delete', 'details']);
+  const calls = [];
+  context.request = async (...args) => { calls.push(args); };
+  context.refreshJobs = async () => {};
+  const folderShortcut = find(customized, node => node.dataset.cardIcon === 'folder');
+  const folderInDetails = find(customized, node => node.textContent === 'Open output folder');
+  await folderShortcut.onclick({currentTarget:folderShortcut});
+  await folderInDetails.onclick({currentTarget:folderInDetails});
+  assert.equal(calls.length, 2);
+  assert.deepEqual(calls[0], calls[1]);
+  assert.equal(calls[0][0], '/open-output');
+  assert.equal(calls[0][2].id, model.id);
+  assert.deepEqual(iconList(context.jobCard({...model, state:'Rendering'})), ['folder', 'finish', 'details']);
+  context.canOpenFolder = false;
+  assert.deepEqual(iconList(context.jobCard({...model, state:'Queued'})), ['finish', 'delete', 'details']);
   context.role = 'viewer';
   const viewerCard = context.jobCard({...model, state:'Rendering'});
   assert.equal(find(viewerCard, node => node.className === 'job-controls').children.length, 0);

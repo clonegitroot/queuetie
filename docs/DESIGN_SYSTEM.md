@@ -43,7 +43,7 @@ Compare both themes, narrow and desktop sizes, short windows, long names and 200
 
 ## Card icons and Queue toolbar
 
-Card badges override inherited alignment and center on the same axis as the trailing grab and chevron targets. Use 18 px icons with matching stroke weights inside 44 px targets. The full-width name begins 8 px below the header. Priority uses a flag and job details uses a document icon. High priority has a warning accent and filled flag, Low is muted, and Normal is neutral. Provide accessible names and hover/focus tooltips. Keep text choices in the priority popover.
+Card badges override inherited alignment and center on the same axis as the trailing grab and chevron targets. Use 18 px icons with matching stroke weights inside 44 px targets. The full-width name begins 8 px below the header. Priority uses a flag and Job details uses a circled information icon. High priority has a warning accent and filled flag, Low is muted, and Normal is neutral. Provide accessible names and hover/focus tooltips. Keep text choices in the priority popover.
 
 The Queue toolbar has its own raised container with 12 px padding. Desktop uses a single grid for All jobs, flexible search, reserved Stage, Sort and List/Board. At widths up to 850 px, filters/search occupy row one, Stage/Sort row two and List/Board row three. At 360 px and below, Stage and Sort each have their own row. Reserve Stage space in List. Controls do not remount during view changes.
 
@@ -74,3 +74,10 @@ The compact Queue row contains List/Board and the Queue controls icon. Status fi
 ## Mobile title and queue switching
 
 Align Render queue with List/Board and Queue controls in one row. On mobile replace the full-width queue select with a 44 px icon beside Online. Its anchored menu lists full queue names with the current choice checked. Reuse existing switching behavior, accessible naming and Escape focus return. Desktop retains its select.
+
+
+## Job shortcuts and mobile Board
+
+Place up to three configurable shortcut icons and the always-present Job details icon in one trailing row beneath the expanded card content. Keep names and focus tooltips available, and use the shared 44 px icon targets. Preferences apply to the current dashboard connection in this browser.
+
+On mobile, each Board column fills the scrollport with a gutter between snapped columns. Preserve horizontal touch navigation and reveal the selected stage after a filter change.

@@ -56,7 +56,16 @@ small, .muted, .job-note, .board .job-note, .notification-target small, .connect
 .job-card-tools .job-fold-chevron { width:.5625rem; height:.5625rem; }
 .job-overview { gap:var(--space-2); }
 .job-card .job-toolbar { display:flex; flex-wrap:wrap; justify-content:flex-end; align-items:center; gap:var(--space-2); }
-.job-card [data-card-icon], .job-toolbar > .job-priority[data-card-icon] {
+.job-shortcuts { flex-basis:100%; display:flex; justify-content:flex-end; gap:var(--space-2); }
+.job-shortcuts > button { flex:none; }
+@media (min-width:851px) {
+  .board:has(.job-shortcuts > :nth-child(4)) {
+    /* Four targets plus card padding, column inset, and scrollbar gutter. */
+    --shortcut-column-width:calc(var(--touch-target) * 4 + var(--space-2) * 3 + var(--space-4) * 2 + 46px);
+    grid-template-columns:repeat(5,minmax(var(--shortcut-column-width),1fr));
+  }
+}
+.job-card [data-card-icon] {
   display:inline-grid; place-items:center; width:var(--touch-target); height:var(--touch-target);
   min-height:var(--touch-target); padding:0; border-color:transparent; background:transparent;
 }

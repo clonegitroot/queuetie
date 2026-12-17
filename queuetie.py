@@ -24,6 +24,8 @@ import sys
 import threading
 import tempfile
 from time import monotonic, sleep, time
+from statistics import median
+from math import ceil
 from http.cookies import SimpleCookie, CookieError
 from http.server import BaseHTTPRequestHandler
 from urllib.error import HTTPError
@@ -107,8 +109,59 @@ def job_frames(job):
 
 
 
-def job_tasks(job):
+def requeue_output_policy(folder):
+    config = folder / "requeue-output.json"
+    return json.loads(config.read_text(encoding="utf-8")) if config.is_file() else {}
+
+
+def sampling_frames(job, retained):
     frames = job_frames(job)
+    if job["mode"] != "full" or not INDEPENDENT_FRAMES or len(frames) <= 10:
+        return ()
+    if retained:
+        frames = [frame for frame in frames if str(frame) not in retained]
+    count = len(frames)
+    return tuple(frames[index] for index in sorted({round((count - 1) * part / 3)
+                                                   for part in range(4)})) if count else ()
+
+
+def render_estimate(db, job, now):
+    assigned = job.get("assigned_machines", ())
+    if not assigned or job["finalizing"] or job["render_started_at"] is None:
+        return
+    retained = requeue_output_policy(ROOT / job["id"]).get("retained", {})
+    samples = sampling_frames(job, retained)
+    remaining = job["total"] - len(job["frames"])
+    if not samples or remaining <= 0:
+        return
+    delivered = {int(name[6:-4]) for name in job["frames"]}
+    if not set(samples).issubset(delivered):
+        job["measuring_sample_frames"] = True
+        return
+    timings = db.execute("""
+        SELECT frame, worker, seconds FROM frame_measurements
+        WHERE job_id = ? AND seconds > 0 ORDER BY rowid DESC
+    """, (job["id"],)).fetchall()
+    if not timings:
+        return
+    sample_times = [row["seconds"] for row in timings if row["frame"] in samples]
+    baseline = median(sample_times or [row["seconds"] for row in timings[:20]])
+    rates = []
+    for worker in assigned:
+        recent = [row["seconds"] for row in timings if row["worker"] == worker][:5]
+        rates.append(1 / max(.01, median(recent) if recent else baseline))
+    seconds = remaining / sum(sorted(rates, reverse=True)[:remaining])
+    # Round upwards in five-second increments to keep the display steady.
+    end = ceil((now + seconds) / 5) * 5
+    job["estimated_render_ended_at"] = end
+    job["estimated_render_seconds"] = max(0, end - job["render_started_at"])
+
+
+def job_tasks(job, frames=None):
+    if frames is None:
+        frames = job_frames(job)
+    if not frames:
+        return []
     size = job["batch_size"] or len(frames)
     return [list(frames[start:start + size]) for start in range(0, len(frames), size)]
 
@@ -133,6 +186,37 @@ def frame_complete(folder, frame):
         return preview.is_file()
     except (OSError, ValueError):
         return False
+
+
+def retain_requeued_frames(original, replacement, frames, output_format, same_destination):
+    retained = {}
+    extension = FORMATS[output_format][0]
+    for frame in frames:
+        stem = f"frame_{frame:04d}"
+        reference = original / (stem + ".output")
+        preview = original / (stem + ".png")
+        if reference.is_file():
+            source = Path(reference.read_text(encoding="utf-8"))
+        else:
+            source = original / (stem + extension)
+        if not source.is_file() or source.is_symlink():
+            continue
+        identity = file_identity(source)
+        if identity is None or not valid_frame(source, output_format) or file_identity(source) != identity:
+            continue
+        local = source.is_relative_to(original)
+        if local:
+            os.link(source, replacement / (stem + extension))
+            if extension != ".png":
+                write_publication_file(replacement / reference.name, str(replacement / (stem + extension)))
+        elif same_destination:
+            write_publication_file(replacement / reference.name, str(source))
+        else:
+            continue
+        if preview != source and preview.is_file():
+            os.link(preview, replacement / preview.name)
+        retained[str(frame)] = None if local else identity
+    return retained
 
 
 def run_blender(command, log, active, shutdown, frame, timeout=None, progress=None):
@@ -429,7 +513,13 @@ def publish_receipt(job_id, frame, attempt, receipt, blender, active, shutdown, 
                     raise RetryableRenderError("Waiting for the configured output share to return")
             if not record["identity"] or file_identity(stage) != record["identity"]:
                 raise RetryableRenderError("Staged frame changed before delivery")
-            install_frame_publication(stage, destination)
+            if record.get("replaces") is not None:
+                if destination.is_symlink() or file_identity(destination) != record["replaces"]:
+                    raise ValueError(f"Output already exists: {destination}. The existing file changed during delivery.")
+                stage.replace(destination)
+                sync_folder(destination.parent)
+            else:
+                install_frame_publication(stage, destination)
             finish_frame_publication(db, pending, record)
         pending.unlink(missing_ok=True)
         output.unlink(missing_ok=True)
@@ -811,7 +901,7 @@ class SmartAllocation:
             return gain > max(reload, current * .1)
 
 
-def process_tasks(job, blender, device, stopped, shutdown, broker, workers, local, missing):
+def process_tasks(job, blender, device, stopped, shutdown, broker, workers, local, missing, *, phase_frames):
     def local_task(frames):
         with LOCAL_RENDER:
             process_local_task(job, frames, blender, device, stopped, shutdown)
@@ -859,10 +949,10 @@ def process_tasks(job, blender, device, stopped, shutdown, broker, workers, loca
 
     # Keep fixed task boundaries for retries unless they would strand a machine.
     pending = set(missing)
-    groups = [frames for frames in job_tasks(job) if not pending.isdisjoint(frames)]
+    groups = [frames for frames in job_tasks(job, phase_frames) if not pending.isdisjoint(frames)]
     lanes = min(len(missing), int(local) + min(16, len(workers)))
     # Balance a single wave without adding a scene launch or exceeding Fixed.
-    if len(groups) < lanes or (len(groups) == lanes and lanes > 1 and len(missing) == len(job_frames(job))):
+    if len(groups) < lanes or (len(groups) == lanes and lanes > 1 and len(missing) == len(phase_frames)):
         groups = [missing[i * len(missing) // lanes:(i + 1) * len(missing) // lanes]
                   for i in range(lanes)]
     tasks = Queue()
@@ -1318,7 +1408,26 @@ def render_loop(blender, cycles_device, pairing, version, shutdown, workstation)
             batched = INDEPENDENT_FRAMES and job["batch_size"] != 1
             assets = asset_settings(ROOT / job["id"])
             workers = job["_workers"]
+            folder = ROOT / job["id"]
+            retained = requeue_output_policy(folder).get("retained", {})
+            for frame, identity in retained.items():
+                reference = folder / f"frame_{int(frame):04d}.output"
+                if identity is not None and (not reference.is_file()
+                        or file_identity(Path(reference.read_text(encoding="utf-8"))) != identity):
+                    raise ValueError(f"Kept output for frame {frame} has changed or is unavailable. Requeue to render it again.")
             missing = unrendered_frames(job, job_frames(job))
+            samples = sampling_frames(job, retained)
+            pending = set(missing)
+            sample_missing = [frame for frame in samples if frame in pending]
+            sampling = bool(sample_missing)
+            if sampling:
+                missing = sample_missing
+                phase_frames = samples
+            elif samples or retained:
+                excluded = set(samples) | {int(frame) for frame in retained}
+                phase_frames = [frame for frame in job_frames(job) if frame not in excluded]
+            else:
+                phase_frames = job_frames(job)
             check_outputs = getattr(renderer, "output_check_command", None)
             if missing and check_outputs and not job["allow_file_outputs"] and (local or workers):
                 scene = ROOT / job["id"] / renderer.PROJECT_FILENAME
@@ -1397,7 +1506,8 @@ def render_loop(blender, cycles_device, pairing, version, shutdown, workstation)
             if missing and not local and not workers:
                 outcome, error = "wait", "Waiting for a compatible render worker."
             elif missing and batched:
-                process_tasks(job, blender, local_device, stopped, shutdown, broker, workers, local, missing)
+                process_tasks(job, blender, local_device, stopped, shutdown, broker, workers, local, missing,
+                              phase_frames=phase_frames)
             elif missing:
                 frames = Queue()
                 for frame in missing:
@@ -1409,6 +1519,9 @@ def render_loop(blender, cycles_device, pairing, version, shutdown, workstation)
                     futures.extend(pool.submit(process_frames, job, frames.get_nowait, blender, local_device,
                                                stopped, shutdown, broker) for _ in range(helpers))
                     finish_task_lanes(job, futures, stopped, local, frames)
+            if sampling and not unrendered_frames(job, samples) and unrendered_frames(job, job_frames(job)):
+                # Return through ordinary dispatch to reconsider priority and capacity.
+                outcome, error = "wait", ""
         except WorkerDisconnected as exc:
             outcome, error = ("wait", "") if job["_resize_pending"].is_set() else ("retry", str(exc))
         except RetryableRenderError as exc:
@@ -1679,7 +1792,10 @@ def stage_frame_publication(folder, frame, attempt, output, preview, target, mea
                   measurement=measurement, identity=None)
 
     if os.path.lexists(target):
-        raise ValueError(f"Output already exists: {target}. Keep the original and submit to a new versioned path.")
+        overwrite = requeue_output_policy(folder).get("overwrite", False)
+        if not overwrite or target.is_symlink() or not target.is_file():
+            raise ValueError(f"Output already exists: {target}. Review the destination or requeue with overwrite enabled.")
+        record["replaces"] = file_identity(target)
     # Journal the stage identity before linking so recovery can recognize either name.
     write_publication_file(pending, json.dumps(record))
     with (
@@ -2844,6 +2960,8 @@ class Handler(BaseHTTPRequestHandler):
                 job["frames"] = sorted(frame_files(folder), key=lambda name: int(name[6:-4]))
             with database() as db:
                 for job in jobs:
+                    job["requeue_output_policy_supported"] = True
+                    render_estimate(db, job, time())
                     if job["state"] in ("Queued", "Paused", "Failed", "Complete"):
                         job["recommended_batch"] = batch_recommendation(db, job)
             self.respond(200, jobs)
@@ -3680,6 +3798,9 @@ class Handler(BaseHTTPRequestHandler):
             mode = params.get("mode", [None])[0]
             if mode not in (None, "full"):
                 raise ValueError("Unknown requeue mode")
+            output_policy = params.get("output_policy", [""])[0]
+            if output_policy not in ("", "keep", "overwrite"):
+                raise ValueError("Unknown requeue output policy")
             start, end = int(params["start"][0]), int(params["end"][0])
             if not 0 <= start <= end <= 999999 or end - start >= 10000:
                 raise ValueError("Choose a frame range starting at 0 or later with up to 10,000 frames")
@@ -3702,6 +3823,10 @@ class Handler(BaseHTTPRequestHandler):
                 except ValueError as exc:
                     self.respond(400, {"error": str(exc)})
                     return
+                replacement_mode = mode or original["mode"]
+                if output_policy and replacement_mode != "full":
+                    self.respond(400, {"error": "Output policy requires a full render"})
+                    return
                 original_folder = ROOT / identifier
                 folder.mkdir()
                 created = True
@@ -3723,6 +3848,20 @@ class Handler(BaseHTTPRequestHandler):
                         (folder / "output.json").write_text(json.dumps(output), encoding="utf-8")
                     else:
                         shutil.copyfile(original_folder / "output.json", folder / "output.json")
+                if output_policy:
+                    retained = {}
+                    if output_policy == "keep" and original["mode"] == "full":
+                        old_output = original_folder / "output.json"
+                        new_output = folder / "output.json"
+                        same_destination = (old_output.is_file() and new_output.is_file()
+                                            and old_output.read_bytes() == new_output.read_bytes())
+                        original_frames = job_frames(original)
+                        frames = [frame for frame in range(start, end + 1, original["frame_step"])
+                                  if frame in original_frames]
+                        retained = retain_requeued_frames(original_folder, folder, frames,
+                                                         original["output_format"], same_destination)
+                    write_publication_file(folder / "requeue-output.json",
+                                           json.dumps(dict(overwrite=output_policy == "overwrite", retained=retained)))
                 queue_state.transition(db, "cancel", identifier)
                 queue_state.enqueue(
                     db, replacement, original["name"], start, end, mode=mode or original["mode"],

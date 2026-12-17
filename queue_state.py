@@ -70,6 +70,8 @@ def transition(db, action, job_id=None, *, value=None):
                  "accept": "Render finished", "fail": "Render needs attention", "pause": "Render paused",
                  "resume": "Render resumed"}[action]
         kind = "issues" if action == "fail" else "finished" if action in ("complete", "finish", "accept") else "changes"
+        if action == "fail" and isinstance(value, str) and value.startswith("Output already exists:"):
+            label = "Existing output blocked render"
         record(db, kind, label + " · " + job[0], job_id)
     return changed
 
