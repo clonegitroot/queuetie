@@ -1,5 +1,17 @@
 # Progress
 
+## 2026-12-18 — Conservative Smart scheduling (open)
+
+The manager now requires three timed frames from each busy worker. The proposed integer split must shorten the predicted remaining time by more than 20% and more than the largest estimated startup cost after charging each machine for setup. Each of the last three observations must support that split. The existing 120-second cooldown only applies to speed changes.
+
+Late arrivals need a predicted net gain above 10%. Without history, assume 1.5 times the slowest active frame duration and at least one such active frame of setup. Use the first accepted frame as a baseline for workers without timing reports. Retain 75% of the previous startup estimate as a floor across a planned split. These are initial tuning values. Keep handoffs, priority, worker loss recovery and manual resizing separate.
+
+Smart render logs include first-frame timings, decisions and end-of-batch results. Startup is an estimate that includes transfer, publication and possible renderer warmup. No settings, queue schema, protocol or existing frame migration is required. The changes apply when the updated manager runs. Fixed and Unlimited scheduling retain their prior behavior.
+
+On macOS arm64 with Python 3.12.14, all 147 Python tests passed in three groups of 49, including seven timing tests, 14 lane policy tests and four Smart farm tests. Compilation and all seven dashboard worker tests passed. Two farm scenarios now wait for each simulated frame to publish in a defined order so the intended worker reaches the next frame boundary. A disposable Blender CPU comparison delivered eight 64×64 PNGs in each mode (Smart and Unlimited). The optional Blender worker mapped-share test also passed. Synthetic coverage includes a single decision over 1,449 frames, a transient slowdown, uneven startup costs and sustained speed differences. It does not establish a production speedup.
+
+Windows acceptance remains open. Existing logs showed a roughly 2.7-second median between saves early in the render and 25.6 seconds in the final uninterrupted batch. Missing asset warnings occurred in both sections. The log lacks GPU telemetry and historical decision triggers. Follow the [controlled Windows comparison](TESTING.md#smart-scheduling-and-windows-timing) before attributing the slowdown or claiming a reduction in total render time.
+
 ## 2026-12-15 — Windows online updater file replacement
 
 Close the synced temporary JSON file before atomically replacing update status or marker files. Keep the existing formats and queue storage. Initial failures now record the underlying filesystem error in the manager log. Windows Setup remains linked in the update dialog, and the guide and release checklist explain the one-time manual upgrade from affected Windows versions.

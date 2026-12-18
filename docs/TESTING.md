@@ -337,3 +337,18 @@ In a disposable source copy run `python3.12 -m unittest discover -s tests -p tes
 ### Adaptive Smart scheduling
 
 Run `python3.12 -m unittest discover -s tests -p test_lane_policy.py -v` in the disposable test copy. The fast-worker case holds a slow lease, confirms the extra task is disjoint, then checks every published image. The drain case excludes the drained helper from the next wave. Test local re-entry with rendering initially paused. Repeat on physical machines with expensive loading and variable render costs before making throughput claims.
+
+## Smart scheduling and Windows timing
+
+Run `python3.12 -m unittest discover -s tests -p test_smart_costs.py -v` for the synthetic timings and repeat with `test_lane_policy.py` for live loopback workers. The synthetic 1,449-frame comparison holds speeds fixed after one decision. It measures the effect of that split alone. It cannot predict total savings on a real scene.
+
+Use a disposable manager and a generated animation with a lightweight section and a dense section. Keep Blender version, OptiX device, assets, resolution, seed, samples and output storage constant. Check that the render log has no missing assets. Use separate empty output directories for each run.
+
+1. On Windows alone, render the same dense frames as one Unlimited batch and as several Fixed batches. Compare the first frame with later frames in each batch. Run the same range directly in Blender for a control.
+2. With the same two machines, compare Smart and Unlimited. Repeat in reverse order to expose cold cache effects. For a before/after comparison repeat Smart on the previous manager in a separate disposable queue.
+3. On the Windows host, record GPU use and memory once a second with Task Manager or, if available, `nvidia-smi --query-gpu=timestamp,utilization.gpu,memory.used,memory.total --format=csv -l 1`. Record CPU use, disk and network activity alongside frame saves. Stop collection after each run.
+4. Compare total duration, restart counts, within-batch frame intervals and output contents. Verify no reload for short fluctuations, and confirm a useful late worker still shortens a long job. Check worker loss, stalled uploads, restart recovery and stale publication rejection separately.
+
+Smart writes JSON lines prefixed with `queuetie Smart` to the job render log. Times are in seconds. Each lane is indexed within its batch. The first acceptance includes startup, transfer and publication. The renderer duration includes frame setup and saving. Publication measures the manager's acceptance path. Missing measurements are unknown. The startup estimate can include first-render warmup, transfer and storage delays.
+
+For speed and arrival decisions, compare `keep` and `predicted` against the required `margin`. Repeated identical outcomes are suppressed. Helper and worker loss events identify other causes. Compare the batch summaries through the end of the job with the prediction. A changed assignment alone does not establish a performance improvement.

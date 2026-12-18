@@ -1,4 +1,5 @@
 """Recheck hard assignment constraints and preserve healthy leases."""
+import json
 from pathlib import Path
 import time
 import unittest
@@ -138,12 +139,24 @@ queuetie.main()
 
         for index in range(3):
             send(slow, slow["frames"][index], "slow", 60)
+            # Force the fast worker to trigger the replan. The slow worker
+            # then finishes its already running fourth frame at the boundary.
+            f.until(lambda: len(f.job(job)["frames"]) == index * 2 + 1)
             send(fast, fast["frames"][index], "fast", 10)
             f.until(lambda: len(f.job(job)["frames"]) >= (index + 1) * 2)
         f.until(lambda: f.job(job)["rebalancing"])
         send(slow, slow["frames"][3], "slow", 60)
         new_fast = f.until(lambda: self.claim("fast"))
         new_slow = f.until(lambda: self.claim("slow"))
+        log = Path(f.environment["QUEUETIE_DATA"]) / job / "render.log"
+        events = [json.loads(line.removeprefix("queuetie Smart "))
+                  for line in log.read_text().splitlines() if line.startswith("queuetie Smart ")]
+        decision = next(e for e in events if e["event"] == "speed" and e["change"])
+        self.assertLess(decision["predicted"], decision["keep"] - decision["margin"])
+        end = next(e for e in events if e["event"] == "batch_end")
+        self.assertEqual(end["accepted"], 7)
+        self.assertTrue(end["resize"])
+        self.assertEqual(len(end["lanes"]), 2)
         self.assertEqual(len(new_fast["frames"]) + len(new_slow["frames"]), 93)
         self.assertGreater(len(new_fast["frames"]), len(new_slow["frames"]) * 3)
         f.request("/queue-action", "queue", id=job, action="pause")
@@ -204,11 +217,11 @@ queuetie.main()
         fast, slow = claim_both()
         committed = set()
         for index in range(3):
-            for task, worker, seconds in ((fast, "fast", 60), (slow, "slow", 4)):
+            for task, worker, seconds in ((slow, "slow", 4), (fast, "fast", 60)):
                 frame = task["frames"][index]
                 send(task, frame, worker, seconds)
                 committed.add(frame)
-            f.until(lambda: len(f.job(job)["frames"]) == len(committed))
+                f.until(lambda: len(f.job(job)["frames"]) == len(committed))
         f.until(lambda: f.job(job)["rebalancing"])
         boundary = slow["frames"][3]
         send(slow, boundary, "slow", 4)

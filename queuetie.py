@@ -652,12 +652,13 @@ def process_local_task(job, frames, blender, device, stopped, shutdown):
             if progress is None:
                 return
             target = progress.destination if destination else None
+            publishing = monotonic()
             if not accept_local_frame(job, frame, attempt, output_format, target, device,
                                       progress.seconds, blender, active, shutdown):
                 return
             next_index += 1
             if allocation := job.get("_smart_allocation"):
-                allocation.frame_finished(None, progress.seconds, monotonic())
+                allocation.frame_finished(None, progress.seconds, monotonic(), monotonic() - publishing)
             yield_batch = next_index < len(batch) and not plan_current(job)
 
     with (folder / "render.log").open("ab", buffering=0) as log:
@@ -695,9 +696,10 @@ def process_remote_task(job, frames, blender, device, stopped, shutdown, broker,
 
     def accept(frame, assignment, seconds):
         nonlocal yield_batch, accepted
+        publishing = monotonic()
         accepted = publish_receipt(job_id, frame, attempt, assignment.receipt(frame, seconds), blender, active, shutdown)
         if accepted and (allocation := job.get("_smart_allocation")):
-            allocation.frame_finished(worker_id, seconds, monotonic())
+            allocation.frame_finished(worker_id, seconds, monotonic(), monotonic() - publishing)
         yield_batch = accepted and not plan_current(job)
 
     assignment = broker.render_batch(scene, work, batch, job["mode"], active, accept, job["blender_version"],
@@ -718,7 +720,7 @@ def process_remote_task(job, frames, blender, device, stopped, shutdown, broker,
         raise WorkerDisconnected("The assigned worker disconnected. Waiting to retry the missing batch frames.")
 
 
-def smart_seconds(job, executors):
+def smart_seconds(job, executors, *, known_only=False):
     with database() as db:
         profiles = db.execute("""
             SELECT worker, device, job_id, seconds FROM frame_measurements
@@ -735,7 +737,7 @@ def smart_seconds(job, executors):
     known = sorted(speed for speed in speeds if speed is not None)
     neutral = known[len(known) // 2] if known else 1
     return {entry[0]: 1 / (speed if speed is not None else neutral)
-            for entry, speed in zip(executors, speeds)}
+            for entry, speed in zip(executors, speeds) if speed is not None or not known_only}
 
 
 def smart_shares(profiles, total):
@@ -789,25 +791,43 @@ def smart_batches(job, missing, executors, handoff=None):
 class SmartAllocation:
     """Track remaining frames and recent speeds for an active allocation."""
 
-    def __init__(self, batches, started, fallback=None):
+    def __init__(self, batches, started, fallback=None, previous=None, trace=None):
         self.remaining = {identity: len(frames) for identity, frames in batches}
         self.samples = {identity: [] for identity in self.remaining}
         self.fallback = fallback or {}
         self.helper = ()
         self.started = started
         self.reload_seconds = {}
+        self.previous = previous or {}
+        self.trace = trace
+        self.last_decision = {}
+        self.initial = sum(self.remaining.values())
+        self.planned = None
+        self.first_elapsed = {}
         self.lost = set()
         self.lock = threading.Lock()
 
-    def frame_finished(self, identity, seconds, now):
+    def frame_finished(self, identity, seconds, now, publication=None):
         with self.lock:
             self.remaining[identity] -= 1
+            if identity not in self.first_elapsed:
+                elapsed = self.first_elapsed[identity] = max(.01, now - self.started)
+                if self.trace:
+                    self.trace("first", lane=list(self.remaining).index(identity), elapsed=elapsed,
+                               render=seconds or None, publication=publication)
+                # First acceptance includes setup, transport and publication.
+                if seconds > 0:
+                    overhead = max(0, elapsed - seconds)
+                    self.reload_seconds[identity] = max(overhead, self.previous.get(identity, (0, 0))[1] * .75)
             if not seconds > 0:
                 return
             samples = self.samples[identity]
-            if not samples:
-                self.reload_seconds[identity] = max(0, now - self.started - seconds)
             samples.append(max(.01, seconds))
+            if len(samples) == 3 and identity in self.reload_seconds:
+                # Blender can initialize kernels inside the first timed render.
+                # Estimate that excess once, before the sliding window advances.
+                excess = self.first_elapsed[identity] - median(samples)
+                self.reload_seconds[identity] = max(self.reload_seconds[identity], excess)
             del samples[:-5]
 
     def remaining_count(self):
@@ -827,18 +847,52 @@ class SmartAllocation:
             # range to the queue at the surviving lanes' next safe boundary.
             return lost > 0 and healthy > max(2, lost // 4)
 
-    def should_add_workers(self, count):
-        with self.lock:
-            remaining = sum(self.remaining.values())
-            if remaining <= 1:
+    def _compare(self, reason, active, newcomers=(), history=None):
+        """Called under lock. Compare wall times using the same split as dispatch."""
+        total = sum(self.remaining[k] for k in active)
+        if not active or total <= len(active) + len(newcomers):
+            return False
+        profiles = {}
+        for k in active:
+            samples = self.samples[k]
+            if k not in self.first_elapsed:
                 return False
-            active = sum(frames > 0 for frames in self.remaining.values())
-            measured = sorted(sample for samples in self.samples.values() for sample in samples)
-            if not measured:
-                return True
-            seconds = measured[len(measured) // 2]
-            gain = remaining * seconds * (1 / max(1, active) - 1 / max(1, active + count))
-            return gain > max(self.reload_seconds.values(), default=0)
+            seconds = median(samples) if samples else self.fallback.get(k, self.first_elapsed[k])
+            profiles[k] = (seconds, self.reload_seconds.get(k, self.first_elapsed[k] / 2))
+        current = max(self.remaining[k] * profiles[k][0] for k in active)
+        slow = max(t for t, _ in profiles.values())
+        startup = max(cost for _, cost in profiles.values())
+        for k in newcomers:
+            estimate = (history or {}).get(k) or slow * 1.5
+            profiles[k] = self.previous.get(k, (estimate, max(startup, slow)))
+        shares = list(smart_shares(list(profiles.values()), total))
+        finish = max(cost + n * t for (t, cost), n in zip(profiles.values(), shares))
+        # Demand a larger margin for interrupting two busy machines. Check
+        # adjacent samples too so a brief spike cannot dominate a short window.
+        margin = max(startup, current * .20) if reason == "speed" else current * .10
+        worthwhile = current - finish > margin
+        if reason == "speed" and worthwhile:
+            # Each recent observation must support the same proposed split.
+            for index in (-3, -2, -1):
+                rates = [self.samples[k][index] for k in active]
+                before = max(self.remaining[k] * t for k, t in zip(active, rates))
+                after = max(profiles[k][1] + n * t for k, n, t in zip(active, shares, rates))
+                if before - after <= max(startup, before * .20):
+                    worthwhile = False
+                    break
+        if self.trace and self.last_decision.get(reason) != worthwhile:
+            self.trace(reason, change=worthwhile, keep=current, predicted=finish, margin=margin,
+                       startup=[cost for _, cost in profiles.values()], remaining=total)
+            self.last_decision[reason] = worthwhile
+        if worthwhile:
+            self.planned = profiles
+        return worthwhile
+
+    def should_add_workers(self, count, history=None):
+        with self.lock:
+            active = [k for k, n in self.remaining.items() if n and k not in self.lost]
+            newcomers = [object() for _ in range(count)] if isinstance(count, int) else count
+            return self._compare("arrival", active, newcomers, history)
 
     def reserve_helper(self, helper=()):
         with self.lock:
@@ -885,20 +939,10 @@ class SmartAllocation:
             lanes = [identity for identity, count in self.remaining.items()
                      if count and identity in available and identity not in self.lost]
             if (now - last_rebalance < 120 or len(lanes) < 2
-                    or not any(len(self.samples[identity]) >= 3 for identity in lanes)):
+                    or len(lanes) != sum(n > 0 for n in self.remaining.values())
+                    or any(len(self.samples[k]) < 3 for k in lanes)):
                 return False
-            remaining = sum(self.remaining[identity] for identity in lanes)
-            if remaining < len(lanes):
-                return False
-            known = {identity: sorted(self.samples[identity])[len(self.samples[identity]) // 2]
-                     for identity in lanes if self.samples[identity]}
-            neutral = sorted(known.values())[len(known) // 2]
-            seconds = [known.get(identity, neutral) for identity in lanes]
-            current = max(self.remaining[identity] * cost for identity, cost in zip(lanes, seconds))
-            balanced = max(min(seconds), remaining / sum(1 / cost for cost in seconds))
-            reload = max(self.reload_seconds.values(), default=0)
-            gain = current - balanced
-            return gain > max(reload, current * .1)
+            return self._compare("speed", lanes)
 
 
 def process_tasks(job, blender, device, stopped, shutdown, broker, workers, local, missing, *, phase_frames):
@@ -929,7 +973,16 @@ def process_tasks(job, blender, device, stopped, shutdown, broker, workers, loca
         if not batches:
             return
         fallback = smart_seconds(job, executors) if len(executors) > 1 else {}
-        allocation = SmartAllocation(batches, monotonic(), fallback)
+        started = monotonic()
+
+        def trace(event, **details):
+            try:
+                with (ROOT / job["id"] / "render.log").open("a", encoding="utf-8") as log:
+                    log.write("queuetie Smart " + json.dumps(dict(event=event, **details)) + "\n")
+            except OSError:
+                pass  # Diagnostics must not interrupt publication.
+
+        allocation = SmartAllocation(batches, started, fallback, job.get("_smart_handoff_profiles"), trace)
         job["_smart_allocation"] = allocation
 
         def render_allocation(identity, frames):
@@ -942,9 +995,17 @@ def process_tasks(job, blender, device, stopped, shutdown, broker, workers, loca
                 allocation.worker_lost(identity)
                 raise
 
-        with ThreadPoolExecutor(max_workers=len(batches)) as pool:
-            futures = [pool.submit(render_allocation, identity, frames) for identity, frames in batches]
-            finish_task_lanes(job, futures, stopped, local)
+        try:
+            with ThreadPoolExecutor(max_workers=len(batches)) as pool:
+                futures = [pool.submit(render_allocation, identity, frames) for identity, frames in batches]
+                finish_task_lanes(job, futures, stopped, local)
+        finally:
+            trace("batch_end", elapsed=monotonic() - started,
+                  lanes=[dict(assigned=len(frames), remaining=allocation.remaining[k],
+                              recent_render=median(allocation.samples[k]) if allocation.samples[k] else None,
+                              estimated_startup=allocation.reload_seconds.get(k)) for k, frames in batches],
+                  accepted=allocation.initial - allocation.remaining_count(),
+                  resize=job["_resize_pending"].is_set())
         return
 
     # Keep fixed task boundaries for retries unless they would strand a machine.
@@ -1444,6 +1505,7 @@ def render_loop(blender, cycles_device, pairing, version, shutdown, workstation)
                         detail = renderer.output_check_error(log.read().decode("utf-8", "replace"), exc)
                         raise ValueError(detail) from exc
             initial_capacity = min(16, len(workers))
+            arrival_history = {}
 
             def capacity_grew():
                 allocation = job.get("_smart_allocation")
@@ -1452,7 +1514,7 @@ def render_loop(blender, cycles_device, pairing, version, shutdown, workstation)
                     return False
                 local_joined = (job["_local_paused_at_start"] and workstation.available()
                                 and not LOCAL_RENDER.locked() and not any(w.get("packed_only") for w in workers))
-                if local_joined and (allocation is None or allocation.should_add_workers(1)):
+                if local_joined and allocation is None:
                     return True
                 if target == "local" or not pairing.listener:
                     return False
@@ -1465,27 +1527,47 @@ def render_loop(blender, cycles_device, pairing, version, shutdown, workstation)
                 if allocation is None:
                     return initial_capacity < 16 and len(available) > initial_capacity
                 current = allocation.remaining.keys() - {None}
-                newcomers = len(available - current)
-                if initial_capacity < 16 and newcomers and allocation.should_add_workers(newcomers):
-                    return True
+                newcomers = sorted(available - current)[:max(0, 16 - initial_capacity)]
+                if local_joined:
+                    newcomers.insert(0, None)
+                if newcomers:
+                    candidates = [(w["id"], w["name"], w["device"]) for w in eligible
+                                  if w["id"] in newcomers and w["id"] not in arrival_history]
+                    if local_joined and None not in arrival_history:
+                        candidates.append((None, "Manager", local_device or "SCENE"))
+                    if candidates:
+                        known = smart_seconds(job, candidates, known_only=True)
+                        arrival_history.update({k: known.get(k) for k, _, _ in candidates})
+                    with smart_rebalance_lock:
+                        if job["_resize_pending"].is_set():
+                            return True
+                        if allocation.should_add_workers(newcomers, arrival_history):
+                            smart_handoffs[job["id"]] = allocation.planned
+                            job["_resize_pending"].set()
+                            return True
                 if local and workstation.available():
                     available.add(None)
                 if helper := allocation.pending_helper():
                     if offer := allocation.handoff_offer(available, set(helper) & available):
                         with smart_rebalance_lock:
                             if allocation.pending_helper() == helper:
+                                allocation.trace("helper", gain=offer[0])
                                 smart_handoffs[job["id"]] = offer[2]
                                 job["_resize_pending"].set()
                                 return True
                     allocation.reserve_helper()
                     job["_handoff_pending"].clear()
                 if allocation.needs_loss_replan(available):
+                    allocation.trace("worker_loss")
                     return True
                 now = monotonic()
                 # Serialize the cooldown so two concurrent frame commits cannot
                 # independently request a performance replan.
                 with smart_rebalance_lock:
+                    if job["_resize_pending"].is_set():
+                        return True
                     if allocation.should_rebalance(now, smart_rebalances.get(job["id"], -float("inf")), available):
+                        smart_handoffs[job["id"]] = allocation.planned
                         smart_rebalances[job["id"]] = now
                         job["_resize_pending"].set()
                         return True
