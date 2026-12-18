@@ -20,6 +20,10 @@ def initialize(db):
     db.execute("""CREATE TABLE IF NOT EXISTS notification_members (
         member TEXT PRIMARY KEY, read_through INTEGER NOT NULL DEFAULT 0,
         clear_through INTEGER NOT NULL DEFAULT 0)""")
+    db.execute("CREATE TABLE IF NOT EXISTS upload_policy (id INTEGER PRIMARY KEY, scene INTEGER, snapshot INTEGER, reserve INTEGER)")
+    db.execute("INSERT OR IGNORE INTO upload_policy VALUES(1,0,0,10)")
+    if "recipient" not in columns:
+        db.execute("ALTER TABLE notifications ADD COLUMN recipient TEXT")
     db.execute("CREATE TABLE IF NOT EXISTS notification_workers (id TEXT PRIMARY KEY, online INTEGER NOT NULL)")
     db.execute("""CREATE TABLE IF NOT EXISTS notification_dismissals (
         member TEXT, event_id INTEGER, PRIMARY KEY(member, event_id))""")
@@ -37,25 +41,25 @@ def meaning(kind, message, job_id=None):
     return "info", "neutral"
 
 
-def record(db, kind, message, job_id=None, *, category=None, severity=None):
+def record(db, kind, message, job_id=None, *, category=None, severity=None, recipient=None):
     default_category, default_severity = meaning(kind, message, job_id)
     category, severity = category or default_category, severity or default_severity
     if category not in ("render", "system", "info") or severity not in ("neutral", "success", "warning", "error"):
         raise ValueError("Invalid notification meaning")
-    db.execute("INSERT INTO notifications(kind,message,job_id,occurred,category,severity) VALUES(?,?,?,?,?,?)",
-               (kind, message, job_id, time(), category, severity))
+    db.execute("INSERT INTO notifications(kind,message,job_id,occurred,category,severity,recipient) VALUES(?,?,?,?,?,?,?)",
+               (kind, message, job_id, time(), category, severity, recipient))
     db.execute("DELETE FROM notifications WHERE id <= COALESCE((SELECT MAX(id)-1000 FROM notifications),0)")
     db.execute("DELETE FROM notification_dismissals WHERE event_id NOT IN (SELECT id FROM notifications)")
     db.execute("DELETE FROM notification_reads WHERE event_id NOT IN (SELECT id FROM notifications)")
 
 
-def inbox(db, member):
+def inbox(db, member, admin=False):
     row = db.execute("SELECT read_through,clear_through FROM notification_members WHERE member=?", (member,)).fetchone()
     read, clear = tuple(row) if row else (0, 0)
     individual = {row[0] for row in db.execute("SELECT event_id FROM notification_reads WHERE member=?", (member,))}
     return [dict(row) | {"unread": row["id"] > read and row["id"] not in individual} for row in db.execute(
-        """SELECT * FROM notifications WHERE id>? AND id NOT IN
-        (SELECT event_id FROM notification_dismissals WHERE member=?) ORDER BY id DESC""", (clear, member))]
+        """SELECT id,kind,message,job_id,occurred,category,severity FROM notifications WHERE id>? AND (recipient IS NULL OR recipient=? OR ?) AND id NOT IN
+        (SELECT event_id FROM notification_dismissals WHERE member=?) ORDER BY id DESC""", (clear, member, admin, member))]
 
 
 def update(db, member, action, through):

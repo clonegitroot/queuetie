@@ -11,9 +11,8 @@ import zipfile
 
 MODES = ("managed", "verified-shared")
 MAX_FILES = 256
-MAX_BYTES = 512 * 1024**2
+MAX_BYTES = (1 << 63) - 1
 MAX_MANIFEST = 256 * 1024
-MAX_UPLOAD = MAX_BYTES + 2 * MAX_MANIFEST
 STORE_BYTES = 8 * 1024**3
 CACHE_BYTES = 1024**3
 CHUNK = 1024**2
@@ -67,7 +66,7 @@ def validate(manifest, path_key):
         if blobs.setdefault(digest, size) != size:
             raise ValueError("Conflicting sizes for an asset digest")
     if manifest["project"]["size"] + sum(entry["size"] for entry in manifest["dependencies"]) > MAX_BYTES:
-        raise ValueError("A snapshot can reference up to 512 MiB of files")
+        raise ValueError("Invalid total snapshot size")
     return manifest
 
 
@@ -108,7 +107,7 @@ def store_usage(store):
     return sum(path.stat().st_size for path in store.iterdir() if DIGEST.fullmatch(path.name))
 
 
-def prune_store(store, extra):
+def prune_store(store, extra, *, allow_active=False):
     used = store_usage(store)
     if used + extra <= STORE_BYTES:
         return
@@ -121,6 +120,8 @@ def prune_store(store, extra):
             used -= info.st_size
             if used + extra <= STORE_BYTES:
                 return
+    if allow_active:
+        return  # Pinned files are protected by admission checks on the queue volume.
     raise ValueError("Managed asset storage is full. Delete completed jobs to free their snapshots.")
 
 
@@ -148,7 +149,7 @@ def ingest(root, archive_path, folder, project_name, path_key):
                         check(source, {"sha256": digest, "size": size}, target)
                 with STORE_LOCK:
                     store.mkdir(exist_ok=True)
-                    prune_store(store, sum(size for digest, size in required.items() if not (store / digest).exists()))
+                    prune_store(store, sum(size for digest, size in required.items() if not (store / digest).exists()), allow_active=True)
                     pins = folder / "asset-files"
                     pins.mkdir()
                     for digest, size in required.items():

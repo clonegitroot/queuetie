@@ -329,6 +329,35 @@ def tidy_scratch(db, days, apply=False):
     return total
 
 
+UPLOAD_LOCK = threading.Lock()
+UPLOAD_RESERVATIONS = {}
+
+
+def upload_policy(db):
+    return dict(db.execute("SELECT scene, snapshot, reserve FROM upload_policy WHERE id=1").fetchone())
+
+
+def check_upload(length, snapshot, reservation=None):
+    if not 0 < length < 1 << 63:
+        raise ValueError("Choose a non-empty scene or snapshot and retry.")
+    with UPLOAD_LOCK:
+        with database() as db:
+            policy = upload_policy(db)
+        limit = policy["snapshot" if snapshot else "scene"]
+        if limit and length > limit * 10**9:
+            label = "Snapshot" if snapshot else "Scene"
+            raise ValueError(f"{label} exceeds the {limit} GB queue limit. Reduce the file or ask an admin to raise the limit.")
+        # Stored ZIPs coexist with verified staging files until ingestion ends.
+        needed = length * (2 if snapshot else 1)
+        available = shutil.disk_usage(ROOT).free - sum(UPLOAD_RESERVATIONS.values())
+        deficit = needed + policy["reserve"] * 10**9 - available
+        if deficit > 0:
+            raise ValueError(f"Free {ceil(deficit / 10**7) / 100:.2f} GB on the manager or wait for other uploads. "
+                             f"Queue reserve is {policy['reserve']} GB.")
+        if reservation is not None:
+            UPLOAD_RESERVATIONS[reservation] = needed
+
+
 def job_retention():
     try:
         days, since = json.loads((ROOT / "job-retention.json").read_text(encoding="utf-8"))
@@ -2774,7 +2803,7 @@ class Handler(BaseHTTPRequestHandler):
         if self.team_client() or self.server.gateway_key:
             return False
         reads = {"/notifications", "/jobs", "/workers", "/asset-mappings", "/render-settings", "/attempts", "/activity", "/profiles", "/job-progress"}
-        writes = {"/notifications", "/delete-job", "/jobs", "/asset-jobs", "/asset-check", "/queue-action", "/requeue", "/stop", "/worker-settings", "/revoke-worker", "/worker-command",
+        writes = {"/upload-check", "/upload-policy", "/notifications", "/delete-job", "/jobs", "/asset-jobs", "/asset-check", "/queue-action", "/requeue", "/stop", "/worker-settings", "/revoke-worker", "/worker-command",
                   "/render-settings", "/scratch", "/asset-mappings"}
         allowed = (url.path in reads or url.path.startswith(("/files/", "/thumbs/"))) if self.command == "GET" else url.path in writes
         queue = self.server.workstation.queue() if allowed else None
@@ -2808,7 +2837,10 @@ class Handler(BaseHTTPRequestHandler):
             except HTTPError as exc:
                 upstream = exc
         except (OSError, ValueError):
-            self.respond(502, {"error": "The team host is unavailable. Try again when it is back online."})
+            message = ("Team upload interrupted. Check the queue before retrying. Verify the manager connection and storage."
+                       if url.path in ("/jobs", "/asset-jobs") else
+                       "The team host is unavailable. Try again when it is back online.")
+            self.respond(502, {"error": message})
             return True
         with upstream:
             self.send_response(upstream.code)
@@ -2890,6 +2922,7 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/render-settings":
             with database() as db:
                 settings = dict(db.execute("SELECT batch_size, scratch_days FROM render_settings WHERE id = 1").fetchone())
+                settings["upload_policy"] = upload_policy(db)
                 settings["reclaimable_bytes"] = tidy_scratch(db, settings["scratch_days"])
             settings["finished_days"] = job_retention()[0]
             if not self.team_client() and not self.server.gateway_key:
@@ -2923,7 +2956,7 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/notifications":
             from notifications import inbox
             with database() as db:
-                self.respond(200, {"queue_id": db.execute("SELECT value FROM notification_identity WHERE name='queue'").fetchone()[0], "events": inbox(db, self.notification_member(db))})
+                self.respond(200, {"queue_id": db.execute("SELECT value FROM notification_identity WHERE name='queue'").fetchone()[0], "events": inbox(db, self.notification_member(db), self.user()[1] == "admin")})
             return
         if path == "/activity":
             identifier = parse_qs(urlsplit(self.path).query).get("id", [""])[0]
@@ -3334,9 +3367,31 @@ class Handler(BaseHTTPRequestHandler):
             else:
                 self.respond(201, {"link": link})
             return
-        admin_routes = {"/update-drain", "/pair-worker", "/nearby/approve", "/worker-settings", "/render-settings", "/scratch", "/revoke-worker", "/asset-mappings"}
+        admin_routes = {"/upload-policy", "/update-drain", "/pair-worker", "/nearby/approve", "/worker-settings", "/render-settings", "/scratch", "/revoke-worker", "/asset-mappings"}
         if url.path in admin_routes and user[1] != "admin":
             self.respond(403, {"error": "This action requires an administrator"})
+            return
+        if url.path == "/upload-policy" and self.headers.get("X-Queuetie-Action") == "settings":
+            try:
+                params = parse_qs(url.query)
+                values = [int(params[k][0]) for k in ("scene", "snapshot", "reserve")]
+                if any(v < 0 or v > 9_223_372_036 for v in values):
+                    raise ValueError
+            except (KeyError, ValueError):
+                self.respond(400, {"error": "Enter non-negative whole GB values."})
+                return
+            with database() as db:
+                db.execute("UPDATE upload_policy SET scene=?,snapshot=?,reserve=? WHERE id=1", values)
+            self.respond(200, {"ok": True})
+            return
+        if url.path == "/upload-check" and self.headers.get("X-Queuetie-Action") == "upload-check":
+            try:
+                params = parse_qs(url.query)
+                check_upload(int(params.get("bytes", ["0"])[0]), params.get("snapshot") == ["1"])
+            except (ValueError, OSError) as exc:
+                self.reject_upload(exc)
+                return
+            self.respond(200, {"ok": True})
             return
         if url.path == "/update-drain" and self.headers.get("X-Queuetie-Action") == "update-drain":
             action = parse_qs(url.query).get("action", [""])[0]
@@ -3720,19 +3775,19 @@ class Handler(BaseHTTPRequestHandler):
             validate_frame_range(start, end, step)
             if snapshot and (not source_file or not getattr(renderer, "SUPPORTS_VERIFIED_ASSETS", False)):
                 raise ValueError("Snapshot submission requires a supported Blender project and its original path")
-            if snapshot and length > verified_assets.MAX_UPLOAD:
-                raise ValueError("Snapshot exceeds the bundle size limit")
-            if not 0 < length <= 2 * 1024**3:
+            if module != "blender" and not 0 < length <= 2 * 1024**3:
                 raise ValueError("Scene must be between 1 byte and 2 GiB")
         except (KeyError, ValueError) as exc:
-            self.respond(400, {"error": str(exc)})
+            self.reject_upload(exc)
             return
         identifier = uuid4().hex
         folder = ROOT / identifier
         if snapshot and not verified_assets.UPLOAD_SLOTS.acquire(blocking=False):
-            self.respond(503, {"error": "Snapshot uploads are busy. Try again shortly."})
+            self.reject_upload(ValueError("Snapshot uploads are busy. Try again shortly."), 503)
             return
         try:
+            if module == "blender" or snapshot:
+                check_upload(length, snapshot, identifier)
             self.connection.settimeout(30)
             manifest = None
             if snapshot:
@@ -3781,12 +3836,31 @@ class Handler(BaseHTTPRequestHandler):
                 db.execute("INSERT INTO activity VALUES (?, ?, ?, ?)", (user[0], "Submitted", identifier, time()))
         except (OSError, ValueError, sqlite3.Error) as exc:
             shutil.rmtree(folder, ignore_errors=True)
-            self.respond(400, {"error": str(exc)})
+            self.reject_upload(exc)
             return
         finally:
+            with UPLOAD_LOCK:
+                UPLOAD_RESERVATIONS.pop(identifier, None)
             if snapshot:
                 verified_assets.UPLOAD_SLOTS.release()
         self.respond(201, {"id": identifier})
+
+    def reject_upload(self, exc, status=400):
+        from notifications import record
+        message = str(exc)
+        if isinstance(exc, OSError):
+            message = ("Manager storage is full. Free space and retry." if exc.errno == errno.ENOSPC
+                       else "Upload interrupted. Check the connection and manager storage, then retry.")
+        # Avoid broadcasting project names, paths or database details.
+        notice = message if message.startswith(("Free ", "Scene exceeds the ", "Snapshot exceeds the ",
+                                                "Manager storage", "Upload interrupted", "Snapshot uploads")) else (
+            "Check the scene, shared paths and queue settings in Blender.")
+        try:
+            with database() as db:
+                record(db, "issues", "Submission failed. " + notice, recipient=self.notification_member(db))
+        except sqlite3.Error:
+            pass
+        self.respond(status, {"error": message})
 
     def receive_submission(self, path, length):
         with path.open("wb") as target:

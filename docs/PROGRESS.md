@@ -1,5 +1,11 @@
 # Progress
 
+## 2026-12-18 — Large scene submissions (0.4.14, field verification open)
+
+The manager adds queue-wide upload settings and a notification recipient column on startup. Shared scenes and snapshot archives default to unlimited with a 10 GB reserve. Administrators can adjust whole decimal GB values. Admission accounts for concurrent requests and a second copy for stored ZIP extraction. The 8 GiB store target applies to reclaimable content. Existing pinned inputs stay protected. Upgrade managers, workers and the Blender extension together for large snapshots. Use a stopped-queue backup for rollback because older managers cannot filter private submission notices.
+
+On macOS arm64 with Python 3.12 a disposable manager accepted a generated 2,529,609,064-byte file through both routes. Confirmed stored size, independent limits, concurrent reservations, settings persistence, role enforcement and notification visibility. A physical Windows team transfer and production render remain open.
+
 ## 2026-12-18 — Conservative Smart scheduling (open)
 
 The manager now requires three timed frames from each busy worker. The proposed integer split must shorten the predicted remaining time by more than 20% and more than the largest estimated startup cost after charging each machine for setup. Each of the last three observations must support that split. The existing 120-second cooldown only applies to speed changes.

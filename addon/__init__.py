@@ -3,6 +3,8 @@ from pathlib import Path
 import json
 import os
 import threading
+import textwrap
+import zipfile
 import tempfile
 from urllib.error import HTTPError
 from urllib.parse import urlencode, urlsplit
@@ -211,8 +213,29 @@ class QUEUETIE_OT_submit(bpy.types.Operator):
         panel.uploading = True
 
         def send(file, route):
+            size = file.stat().st_size
+            snapshot = route == "asset-jobs"
+            panel.status = "Checking queue storage…"
+            settings = Request(f"{manager}/render-settings", headers=auth_headers)
+            with open_endpoint(settings, timeout=15) as response:
+                supported = "upload_policy" in json.load(response)
+            if supported:
+                query = urlencode({"bytes": size, "snapshot": int(snapshot)})
+                check = Request(f"{manager}/upload-check?{query}", data=b"",
+                                headers={**auth_headers, "X-Queuetie-Action": "upload-check"})
+                with open_endpoint(check, timeout=15):
+                    pass
+            elif snapshot:
+                with zipfile.ZipFile(file) as archive:
+                    manifest = json.loads(archive.read("manifest.json"))
+                total = manifest["project"]["size"] + sum(d["size"] for d in manifest["dependencies"])
+                if total > 512 * 1024**2:
+                    raise ValueError(f"Snapshot is {total / 1024**2:.1f} MiB. This manager allows 512 MiB. Update the queue manager.")
+            elif size > 2 * 1024**3:
+                raise ValueError(f"Scene is {size / 1024**3:.2f} GiB. This manager allows 2 GiB. Update the queue manager.")
+            panel.status = "Uploading snapshot…" if snapshot else "Uploading scene…"
             with file.open("rb") as source:
-                headers = {"Content-Type": "application/octet-stream", "Content-Length": str(file.stat().st_size),
+                headers = {"Content-Type": "application/octet-stream", "Content-Length": str(size),
                            **auth_headers}
                 request = Request(f"{manager}/{route}?{params}", data=source, headers=headers)
                 with open_endpoint(request, timeout=30):
@@ -235,7 +258,13 @@ class QUEUETIE_OT_submit(bpy.types.Operator):
                 except (ValueError, OSError):
                     panel.status = f"Submission rejected (HTTP {exc.code})"
             except (OSError, ValueError) as exc:
-                panel.status = f"Upload failed: {exc.reason if hasattr(exc, 'reason') else exc}"
+                reason = getattr(exc, "reason", exc)
+                if isinstance(reason, (BrokenPipeError, ConnectionResetError, TimeoutError)):
+                    panel.status = "Upload interrupted. Check the queue before retrying. Verify the manager connection and storage."
+                elif isinstance(reason, OSError) and reason.errno == 28:
+                    panel.status = "Local storage is full. Free space for the snapshot and retry."
+                else:
+                    panel.status = f"Upload failed. {reason}"
             finally:
                 panel.uploading = False
 
@@ -369,7 +398,9 @@ class QUEUETIE_PT_queue(bpy.types.Panel):
         row.operator("queuetie.submit", text="Full Render", icon="RENDER_ANIMATION").test_frames = False
         layout.operator("wm.url_open", text="Open Queue", icon="URL").url = manager_url(context)
         if self.status:
-            layout.label(text=self.status)
+            width = max(20, int(context.region.width / (8 * context.preferences.system.ui_scale)) - 5)
+            for line in textwrap.wrap(self.status, width):
+                layout.label(text=line)
         box = layout.box()
         row = box.row()
         row.enabled = not self.checking_assets

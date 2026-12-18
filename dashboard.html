@@ -1967,6 +1967,32 @@ scratch.ontoggle = async () => {
     panel.replaceChildren(location,
       element('p', 'Change the queue folder from the desktop launcher after stopping the manager. Server and Linux users can set the queue folder at launch.'),
       retention, description, result, form, status);
+    if (settings.upload_policy && role === 'admin') {
+      const limits = element('form', '', 'range');
+      const feedback = element('p', '', 'muted');
+      feedback.setAttribute('role', 'status');
+      for (const [key, title] of [['scene', 'Shared paths'], ['snapshot', 'Managed snapshots'], ['reserve', 'Keep free']]) {
+        const label = element('label', title + ' (GB)');
+        const input = element('input');
+        input.type = 'number';
+        input.name = key;
+        input.min = 0;
+        input.step = 1;
+        input.required = true;
+        input.value = settings.upload_policy[key];
+        label.append(input);
+        limits.append(label);
+      }
+      limits.append(element('button', 'Save limits'));
+      limits.onsubmit = async event => {
+        event.preventDefault();
+        try {
+          await request('/upload-policy', 'settings', Object.fromEntries(new FormData(limits)));
+          feedback.textContent = 'Upload limits saved.';
+        } catch (error) { feedback.textContent = error.message; }
+      };
+      panel.append(element('h3', 'Upload limits'), element('p', 'Use 0 for unlimited uploads. The manager keeps the specified amount of disk space free.'), limits, feedback);
+    }
   } catch (error) { panel.textContent = error.message; }
 };
 function formatBytes(bytes) {
