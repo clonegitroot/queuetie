@@ -1,5 +1,15 @@
 # Progress
 
+## 0.4.15 queue refresh repair
+
+Super Smart's additive fields were only created for unversioned queues. Existing schema 4 queues could start 0.4.15 but fail to list jobs with `KeyError: 'super_smart'`. The joined workstation reported HTTP 502 because the host closed the request. The manager now applies the additive migration on every supported queue startup. The schema version stays at 4 and existing job settings and outputs are preserved.
+
+Verified on the affected Windows host with a backed-up runtime module and a full launcher stop/start. The host displayed 34 existing jobs and the joined macOS workstation returned all 34 through its job endpoint. One existing job still showed its earlier failure and was left available to retry. The checked-in repair still needs a public maintenance release.
+
+## 0.4.15 stable publication
+
+Published [v0.4.15](https://github.com/clonegitroot/queuetie/releases/tag/v0.4.15) from `c6140b15f4d445aa044cbf72f5c66e38ca22e764`. All five [GitHub validation jobs](https://github.com/clonegitroot/queuetie/actions/runs/50490967676) passed. All nine platform and runtime packages matched the downloaded SHA-256 manifest. The 0.4.14 supervisor rejected a broken candidate and installed the tested 0.4.15 runtime while retaining the rendered frame bytes and timestamp. The English and German Vibes project copy was published and verified after private database and theme backups. Physical acceptance remains open as described below.
+
 ## 2026-12-19 — Super Smart Phase 2 (open)
 
 The manager compares even and odd positions in the requested sequence, including stepped jobs. It requires two observations per phase on at least two workers, agreement on the contrast between phases and a consistent pattern within each phase. It rechecks the classification as production frames arrive. A confirmed alternating workload uses the average cost of a cycle for each worker. Uniform and alternating work use contiguous Smart shares with an allowance for time between accepted frames beyond reported rendering. For variable sections the planner compares grouped and contiguous runs against Smart, including observed publication time, with up to 24 target groups per worker before gaps. Groups share a launch. The live ETA follows the largest calibrated remaining lane including estimated delivery. It falls back to regular Smart during incomplete coverage or worker loss.

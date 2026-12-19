@@ -59,6 +59,17 @@ def migrate(db, renderer_id, *, allow_untagged_jobs=True):
     add_columns(db, "jobs", (("accepted_at", "REAL"), ("allow_file_outputs", "INTEGER NOT NULL DEFAULT 0")))
     add_columns(db, "jobs", (("render_started_at", "REAL"), ("render_ended_at", "REAL")))
     add_columns(db, "render_settings", (("queue_name", "TEXT NOT NULL DEFAULT ''"),))
+    add_columns(db, "jobs", (
+        ("super_smart", "INTEGER NOT NULL DEFAULT 0"),
+        ("sample_plan", "TEXT"),
+        ("sample_budget", "INTEGER"),
+        ("calibration_frames", "TEXT"),
+    ))
+    add_columns(db, "render_settings", (("super_smart", "INTEGER NOT NULL DEFAULT 0"),))
+    db.execute("""CREATE TABLE IF NOT EXISTS frame_forecasts (
+        job_id TEXT NOT NULL, frame INTEGER NOT NULL, seconds REAL NOT NULL,
+        PRIMARY KEY (job_id, frame)
+    )""")
     saved_renderer = db.execute("SELECT renderer_id FROM render_settings WHERE id = 1").fetchone()[0]
     if saved_renderer and saved_renderer != renderer_id:
         raise RuntimeError("This queue uses a different renderer module. Select another queue folder.")
@@ -89,10 +100,6 @@ def migrate_unversioned(db):
         ("queue_position", "INTEGER"),
         ("frame_step", "INTEGER NOT NULL DEFAULT 1"),
         ("batch_size", "INTEGER NOT NULL DEFAULT 1"),
-        ("super_smart", "INTEGER NOT NULL DEFAULT 0"),
-        ("sample_plan", "TEXT"),
-        ("sample_budget", "INTEGER"),
-        ("calibration_frames", "TEXT"),
         ("worker_target", "TEXT NOT NULL DEFAULT ''"),
         ("next_worker", "TEXT"),
         ("source_job_id", "TEXT NOT NULL DEFAULT ''"),
@@ -105,7 +112,6 @@ def migrate_unversioned(db):
         ("asset_mappings", "TEXT NOT NULL DEFAULT '[]'"),
         ("renderer_id", "TEXT NOT NULL DEFAULT ''"),
         ("scratch_days", "INTEGER NOT NULL DEFAULT 0"),
-        ("super_smart", "INTEGER NOT NULL DEFAULT 0"),
     ))
     db.execute("CREATE TABLE IF NOT EXISTS activity (actor TEXT, route TEXT, job_id TEXT, occurred REAL)")
     db.execute("CREATE TABLE IF NOT EXISTS worker_tokens (hash TEXT PRIMARY KEY, worker_id TEXT, expires REAL, revoked INTEGER)")
@@ -114,10 +120,6 @@ def migrate_unversioned(db):
     db.execute("""CREATE TABLE IF NOT EXISTS frame_measurements (
         job_id TEXT NOT NULL, frame INTEGER NOT NULL, worker TEXT NOT NULL, version TEXT NOT NULL,
         device TEXT NOT NULL, seconds REAL NOT NULL, PRIMARY KEY (job_id, frame)
-    )""")
-    db.execute("""CREATE TABLE IF NOT EXISTS frame_forecasts (
-        job_id TEXT NOT NULL, frame INTEGER NOT NULL, seconds REAL NOT NULL,
-        PRIMARY KEY (job_id, frame)
     )""")
     db.execute("""CREATE TABLE IF NOT EXISTS render_tasks (
         id INTEGER PRIMARY KEY, job_id TEXT NOT NULL REFERENCES jobs(id), frames TEXT NOT NULL,

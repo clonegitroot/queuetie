@@ -60,6 +60,23 @@ with database(sys.argv[1]) as db:
             self.assertEqual(tuple(db.execute("SELECT name, state FROM jobs WHERE id = 'old'").fetchone()),
                              ("Legacy job", "Finished"))
 
+    def test_current_schema_without_super_smart_fields_migrates(self):
+        with database(self.path) as db:
+            migrate(db, "blender")
+            db.execute("INSERT INTO jobs (id, name, state) VALUES ('saved', 'Saved', 'Complete')")
+            for column in ("super_smart", "sample_plan", "sample_budget", "calibration_frames"):
+                db.execute(f"ALTER TABLE jobs DROP COLUMN {column}")
+            db.execute("ALTER TABLE render_settings DROP COLUMN super_smart")
+            db.execute("DROP TABLE frame_forecasts")
+        for _ in range(2):
+            with database(self.path) as db:
+                migrate(db, "blender")
+                self.assertEqual(tuple(db.execute(
+                    "SELECT name, state, super_smart, sample_plan, sample_budget, calibration_frames FROM jobs"
+                ).fetchone()), ("Saved", "Complete", 0, None, None, None))
+                self.assertEqual(db.execute("SELECT super_smart FROM render_settings").fetchone()[0], 0)
+                self.assertEqual(db.execute("SELECT COUNT(*) FROM frame_forecasts").fetchone()[0], 0)
+
     def test_unknown_schema_version_is_rejected(self):
         with database(self.path) as db:
             db.execute(f"PRAGMA user_version = {SCHEMA_VERSION + 1}")
@@ -74,8 +91,7 @@ with database(sys.argv[1]) as db:
         with database(self.path) as db:
             migrate_unversioned(db)
             db.execute("PRAGMA user_version = 1")
-            queue_state.enqueue(db, "queued", "Saved", 1, 2, mode="full", version="", step=1,
-                                output_format="PNG")
+            db.execute("INSERT INTO jobs (id, name, start, end, state) VALUES ('queued', 'Saved', 1, 2, 'Queued')")
             attempt_id, task_id = begin_attempt(db, "queued", [1], "Manager")
         with database(self.path) as db:
             migrate(db, "blender")
@@ -94,8 +110,8 @@ with database(sys.argv[1]) as db:
                 state TEXT NOT NULL, worker TEXT NOT NULL DEFAULT '', expires REAL,
                 PRIMARY KEY (job_id, frame)
             )""")
-            queue_state.enqueue(db, "saved", "Saved", 1, 5, mode="full", version="", step=2,
-                                output_format="PNG", batch_size=3)
+            db.execute("""INSERT INTO jobs (id, name, start, end, state, frame_step, batch_size)
+                          VALUES ('saved', 'Saved', 1, 5, 'Queued', 2, 3)""")
             original, _ = begin_attempt(db, "saved", [1], "Manager")
             db.execute("UPDATE attempts SET state = 'Published' WHERE id = ?", (original,))
             db.execute("INSERT INTO frame_grants (job_id, frame, attempt_id, state) VALUES ('saved', 1, ?, 'Published')",
