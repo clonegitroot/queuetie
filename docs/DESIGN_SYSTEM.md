@@ -78,11 +78,13 @@ Align Render queue with List/Board and Queue controls in one row. On mobile repl
 
 ## Job shortcuts and mobile Board
 
-Place up to three configurable shortcut icons and the always-present Job details icon in one trailing row beneath the expanded card content. Keep names and focus tooltips available, and use the shared 44 px icon targets. Preferences apply to the current dashboard connection in this browser.
+Place the configured Pause / Resume shortcut immediately before the job chevron in compact and expanded cards when the action is available. Place the other configured shortcuts and the always-present Job details icon in one trailing row beneath the expanded card content. Keep names and focus tooltips available, and use the shared 44 px icon targets. Preferences apply to the current dashboard connection in this browser.
 
 Board order is Attention, Queued, Rendering, Ready to review and Done. Keep each heading and total visible when its stage is closed. Automatically close empty stages until they receive work. Remember manual expansion choices per queue. The desktop uses narrower tracks for closed stages and stable scroll gutters in expanded columns.
 
 On mobile, every Board column fills the scrollport with a gutter between snapped columns, including closed stages. Preserve horizontal touch navigation and reveal the selected stage after a filter change. Tapping the heading expands or collapses that stage.
+
+Ease desktop stage widths and reveal or hide stage content using the shared motion tokens. On mobile, animate the content while keeping the snap tracks full width. With Reduce Motion, apply the new stage state immediately.
 
 
 ## Render controls and Settings

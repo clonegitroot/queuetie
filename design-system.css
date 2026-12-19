@@ -343,6 +343,12 @@ small, .muted, .job-note, .board .job-note, .notification-target small, .connect
 .board-stage-toggle[aria-expanded="true"]::after { transform: translateY(-2px) rotate(45deg); }
 .board-stage-toggle:focus-visible { outline-offset: -2px; }
 .board-entries[hidden] { display: none; }
+.board-entries.board-stage-exit {
+  box-sizing: border-box;
+  flex: none;
+  overflow: hidden;
+  pointer-events: none;
+}
 .queue-controls-sheet #board-status-field:not([hidden]) {
   display: grid !important;
   width: 100%;

@@ -155,10 +155,12 @@ test('job cards group output controls and separate primary actions from secondar
     const controls = find(card, node => node.className === 'job-controls');
     assert.deepEqual(controls.children.map(node => node.textContent), label ? [label] : []);
     const shortcuts = find(card, node => node.className === 'job-shortcuts');
-    const icons = shortcuts.children.map(node => node.dataset.cardIcon);
+    assert.deepEqual(shortcuts.children.map(node => node.dataset.cardIcon), ['frames', 'copyPath', 'details']);
+    const tools = find(card, node => node.className === 'job-card-tools');
+    const fold = tools.children.findIndex(node => node.className === 'job-fold');
     if (['Rendering', 'Queued', 'Paused'].includes(state)) {
-      assert.deepEqual(icons, ['frames', state === 'Paused' ? 'resume' : 'pause', 'copyPath', 'details']);
-    } else assert.deepEqual(icons, ['frames', 'copyPath', 'details']);
+      assert.equal(tools.children[fold - 1].dataset.cardIcon, state === 'Paused' ? 'resume' : 'pause');
+    } else assert.equal(find(tools, node => node.dataset.jobEntry === 'pause'), undefined);
     assert.ok(find(card, node => node.className === 'job-actions'));
   }
   const queued = context.jobCard({...model, state:'Queued'});
@@ -166,7 +168,14 @@ test('job cards group output controls and separate primary actions from secondar
   assert.equal(priority.tag, 'button');
   assert.equal(priority.textContent, 'Priority · Normal');
   assert.ok(find(queued, node => node.className === 'job-details').hidden);
-  assert.ok(find(queued, node => node.dataset.cardIcon === 'pause'));
+  context.collapsedJobs.add(model.id);
+  const compactQueued = context.jobCard({...model, state:'Queued'});
+  assert.ok(find(compactQueued, node => node.dataset.cardIcon === 'pause'));
+  assert.equal(find(compactQueued, node => node.className === 'job-shortcuts'), undefined);
+  vm.runInContext("jobShortcuts = ['frames', '', 'copyPath']", context);
+  assert.equal(find(context.jobCard({...model, state:'Queued'}), node => node.dataset.cardIcon === 'pause'), undefined);
+  vm.runInContext('jobShortcuts = defaultJobShortcuts', context);
+  context.collapsedJobs.delete(model.id);
   const failed = context.jobCard({...model, state:'Failed', error:'Missing linked asset · concrete_basecolor.exr'});
   assert.equal(find(failed, node => node.className === 'job-note').textContent, 'Missing linked asset · concrete_basecolor.exr');
   assert.ok(find(find(failed, node => node.className === 'job-controls'), node => node.textContent === 'See what’s missing'));

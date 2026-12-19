@@ -956,7 +956,7 @@ button.danger { color:var(--danger); border-color:var(--danger); background:var(
 <footer class="dashboard-footer">
   <span id="dashboard-footer">queuetie · Local queue</span>
   <button type="button" class="quiet" id="footer-setup" data-tip="Walk through connection and your first render." hidden>Setup wizard</button>
-  <a class="quiet" href="https://github.com/clonegitroot/queuetie/blob/release/0.4.17/docs/USER_GUIDE.md" target="_blank" rel="noopener" data-tip="Open the queuetie user guide.">User guide</a>
+  <a class="quiet" href="https://github.com/clonegitroot/queuetie/blob/release/0.4.18/docs/USER_GUIDE.md" target="_blank" rel="noopener" data-tip="Open the queuetie user guide.">User guide</a>
 </footer>
 <dialog id="setup-wizard" aria-labelledby="setup-title">
   <div class="setup-shell">
@@ -3256,6 +3256,19 @@ function jobCard(job) {
   }
   const cardHeader = element('div', '', 'job-card-header');
   const cardTools = element('div', '', 'job-card-tools');
+  const status = element('p', '', 'error');
+  status.setAttribute('role', 'status');
+  const change = (action, value) => request('/queue-action', 'queue', {id: job.id, action, value: value ?? ''});
+  const showPause = canManageJobs() && activeStates.includes(job.state) && jobShortcuts.includes('pause');
+  if (showPause) {
+    const paused = job.state === 'Paused';
+    const label = paused ? 'Resume' : 'Pause';
+    const action = paused ? 'resume' : 'pause';
+    const button = actionButton(label, status, () => change(action));
+    button.dataset.jobEntry = 'pause';
+    cardIcon(button, label, action);
+    cardTools.append(button);
+  }
   cardTools.append(fold);
   cardHeader.append(state, cardTools);
   heading.append(element('h3', job.name + (job.mode === 'test' ? ' · Test frames' : '')));
@@ -3296,10 +3309,11 @@ function jobCard(job) {
   } else if (job.rebalancing && job.active_batch_size === -1) {
     overview.append(element('small', 'Rebalancing after current frames'));
   }
-  if (collapsed) return card;
+  if (collapsed) {
+    if (showPause) card.append(status);
+    return card;
+  }
   if (job.allow_file_outputs) card.append(element('small', 'Blender writes extra passes directly. Existing passes may be replaced.'));
-  const status = element('p', '', 'error');
-  status.setAttribute('role', 'status');
   const actions = element('div', '', 'job-controls');
   const menu = element('details', '', 'job-actions');
   const advanced = element('div', '', 'job-action-list');
@@ -3480,7 +3494,6 @@ function jobCard(job) {
     addShortcut('frames', view);
     if (showPreviews) card.append(previews);
   }
-  const change = (action, value) => request('/queue-action', 'queue', {id: job.id, action, value: value ?? ''});
   if (role !== 'viewer' && activeStates.includes(job.state)) {
     advanced.append(priorityButton(job));
     if (jobShortcuts.includes('priority')) {
@@ -3495,12 +3508,6 @@ function jobCard(job) {
     appendShortcuts();
     card.append(toolbar, jobDetails, status);
     return card;
-  }
-  if (activeStates.includes(job.state) && jobShortcuts.includes('pause')) {
-    const paused = job.state === 'Paused';
-    const label = paused ? 'Resume' : 'Pause';
-    const button = actionButton(label, status, () => change(paused ? 'resume' : 'pause'));
-    addShortcut('pause', button, label, paused ? 'resume' : 'pause');
   }
   const settingsShortcut = (key, target) => {
     if (!jobShortcuts.includes(key)) return;
@@ -3730,14 +3737,42 @@ function boardViewportAnchor(board) {
   const anchor = columns.find(column => column.getBoundingClientRect().right > edge);
   return anchor && {stage: anchor.dataset.stage, offset: anchor.getBoundingClientRect().left - frame.left};
 }
+function animateBoardStages(board, priorTracks, transitions) {
+  const stages = [...board.children];
+  const tracks = stages.map(column => column.getBoundingClientRect().width + 'px').join(' ');
+  if (!mobileBoard.matches && priorTracks !== tracks) {
+    board.animate([{gridTemplateColumns:priorTracks}, {gridTemplateColumns:tracks}],
+      {duration:dashboardMotion.duration, easing:dashboardMotion.easing});
+  }
+  for (const {entries, ghost, opacity, clipPath, height, scrollTop} of transitions) {
+    const closed = {opacity:0, clipPath:'inset(0 0 100% 0)'};
+    const start = {opacity, clipPath:clipPath === 'none' ? 'inset(0)' : clipPath};
+    const end = ghost ? closed : {opacity:1, clipPath:'inset(0)'};
+    if (ghost) {
+      entries.after(ghost);
+      start.height = height + 'px';
+      end.height = '0px';
+    }
+    const animation = (ghost || entries).animate([start, end], {
+      duration:ghost ? dashboardMotion.exit : dashboardMotion.duration,
+      easing:dashboardMotion.easing,
+    });
+    if (ghost) {
+      ghost.scrollTop = scrollTop;
+      animation.finished.then(() => ghost.remove(), () => ghost.remove());
+    }
+  }
+}
 function renderBoard(matches, stableBoard = null, filteredJobs = null) {
   const priorBoard = queue.querySelector('.board');
   const anchor = boardViewportAnchor(priorBoard);
+  const priorTracks = priorBoard && !reducedMotion.matches
+    ? [...priorBoard.children].map(column => column.getBoundingClientRect().width + 'px').join(' ') : null;
   const focus = document.activeElement?.closest('.board-column');
   const focusKind = document.activeElement?.matches('.board-stage-toggle') ? '.board-stage-toggle'
     : document.activeElement?.matches('.board-entries') ? '.board-entries' : null;
   const board = element('div', '', 'board');
-  for (const entries of queue.querySelectorAll('.board-entries:not([hidden])')) {
+  for (const entries of queue.querySelectorAll('.board-entries:not([hidden], .board-stage-exit)')) {
     boardVerticalOffsets.set(entries.dataset.column, entries.scrollTop);
   }
   const stageCounts = new Map(boardColumns.map(([key]) => [key, 0]));
@@ -3842,6 +3877,34 @@ function renderBoard(matches, stableBoard = null, filteredJobs = null) {
     if (column) boardStatus.value = boardSelection = column.dataset.stage;
   };
   board.addEventListener('scrollend', syncBoardStage);
+  const transitions = [];
+  if (priorTracks) {
+    for (const [index, column] of [...board.children].entries()) {
+      const entries = column.querySelector('.board-entries');
+      const previous = priorBoard.children[index];
+      const oldEntries = previous.querySelector('.board-entries');
+      if (entries.hidden === oldEntries.hidden) continue;
+      const outgoing = previous.querySelector('.board-stage-exit');
+      const visible = entries.hidden ? oldEntries : outgoing;
+      const appearance = visible && getComputedStyle(visible);
+      const transition = {entries, opacity:appearance?.opacity ?? 0,
+        clipPath:appearance?.clipPath ?? 'inset(0 0 100% 0)'};
+      if (entries.hidden) {
+        const ghost = oldEntries.cloneNode(true);
+        ghost.classList.add('board-stage-exit');
+        ghost.inert = true;
+        ghost.setAttribute('aria-hidden', 'true');
+        ghost.removeAttribute('id');
+        for (const node of ghost.querySelectorAll('[id], [data-job]')) {
+          node.removeAttribute('id');
+          node.removeAttribute('data-job');
+        }
+        Object.assign(transition, {ghost, height:oldEntries.getBoundingClientRect().height,
+          scrollTop:oldEntries.scrollTop});
+      }
+      transitions.push(transition);
+    }
+  }
   queue.replaceChildren(board);
   return () => {
     const visibleStage = anchor?.stage ?? (mobileBoard.matches ? boardSelection : null);
@@ -3858,6 +3921,7 @@ function renderBoard(matches, stableBoard = null, filteredJobs = null) {
       if (target && !target.hidden) target.focus({preventScroll:true});
     }
     syncBoardStage();
+    if (priorTracks) animateBoardStages(board, priorTracks, transitions);
   };
 }
 const foldingCards = new WeakMap();
@@ -4004,7 +4068,7 @@ function renderJobs(force = false, revealJob = null, filtering = false) {
   if (!force && queue.contains(document.activeElement) &&
       document.activeElement.matches('button, select, input, summary, a') &&
       !document.activeElement.matches('.board-stage-toggle')) return;
-  const focusedShortcut = document.activeElement?.closest('.job-shortcuts > button');
+  const focusedShortcut = document.activeElement?.closest('.job-shortcuts > button, .job-card-tools [data-job-entry="pause"]');
   const focusedJob = focusedShortcut?.closest('[data-job]')?.dataset.job;
   previous = current;
   const matches = sortJobMatches((jobsByFilter[filter] || all)
@@ -4063,7 +4127,7 @@ function renderJobs(force = false, revealJob = null, filtering = false) {
   }
   if (focusedJob) {
     const card = queue.querySelector('[data-job="' + CSS.escape(focusedJob) + '"]');
-    const shortcut = card?.querySelector('.job-shortcuts [data-job-entry="' +
+    const shortcut = card?.querySelector('[data-job-entry="' +
       CSS.escape(focusedShortcut.dataset.jobEntry) + '"]');
     (shortcut || card?.querySelector('.job-fold') || queue).focus({preventScroll:true});
   }

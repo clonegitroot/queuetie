@@ -34,6 +34,10 @@ Board stages now appear in this order: Attention, Queued, Rendering, Ready to re
 
 **Migration and remaining acceptance.** Collapse preferences are local to the browser. The queue database needs no migration. Physical-phone touch, native Windows and Linux dashboards, and live mixed-platform coverage remain open. Job details remain a later milestone.
 
+**Motion and shortcut polish.** Desktop Board tracks ease between measured widths. Stage content reveals or fades out on desktop and mobile, and a rapid reversal starts from the current visual state. Mobile tracks keep their full width and snap position. The configured Pause / Resume shortcut sits beside the job chevron in List and Board, including compact cards. Existing shortcut choices apply to the new placement without migration.
+
+**Polish checks.** On macOS in the desktop app browser with 305 synthetic jobs, verified intermediate desktop track widths and keyboard focus during rapid reversal at 1280 px. At 390 px, the Queued track stayed at 358 px and its scroll offset stayed at 366 px through closing and reopening. At 320 px the track measured 288 px and the header action retained a 44 px square target. A disposable fixture with Reduce Motion enabled applied the desktop width immediately. Verified Pause and Resume from a compact job in both views and verified that clearing its shortcut removed the header control. Thirteen dashboard tests and inline JavaScript syntax passed. Physical touch and native Windows and Linux checks remain open.
+
 ## 2026-12-19 — Queue forecast and worker counts (open)
 
 The Queue heading shows projected time to finish and opens a breakdown by hover, keyboard or tap. The breakdown shows combined render time and counts jobs omitted for missing timings, blocked jobs and paused jobs. Approximate values use ≈. An empty queue has no estimate, and a queue with active work but no usable durations shows **Awaiting estimates**. Forecasting uses the entire authorized queue regardless of Board and List filters.
