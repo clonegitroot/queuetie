@@ -297,6 +297,8 @@ class FarmTest(unittest.TestCase):
                                 "X-Queuetie-Role": "admin"}
         self.manager = self.start_manager()
         self.assertEqual(self.request("/studio-rendering"), {"enabled": False})
+        self.assertFalse(self.request("/workers")["local_worker"]["capable"])
+        self.assertIsNone(self.request("/queue-forecast")["remaining_seconds"])
         for headers in ({}, self.gateway_headers | {"X-Queuetie-Role": "artist"}):
             req = Request(self.base + "/studio-rendering?enabled=1", data=b"",
                           headers=headers | {"X-Queuetie-Action": "studio-rendering"})
@@ -307,6 +309,7 @@ class FarmTest(unittest.TestCase):
 
         job = self.submit("Studio mode", end=3)
         self.until(lambda: "Waiting for a compatible render worker" in self.job(job)["error"])
+        self.until(lambda: self.request("/queue-forecast")["blocked_count"] == 1)
         with self.assertRaises(HTTPError) as rejected:
             self.request("/queue-action", "queue", id=job, action="assign", value="local")
         self.assertEqual(rejected.exception.code, 409)
@@ -315,6 +318,10 @@ class FarmTest(unittest.TestCase):
         folder = Path(self.environment["QUEUETIE_DATA"]) / job
         render_log = folder / "render.log"
         self.until(lambda: render_log.exists() and "frame 1" in render_log.read_text())
+        local = self.request("/workers")["local_worker"]
+        self.assertTrue(local["capable"])
+        self.assertTrue(local["busy"])
+        self.assertFalse(local["ready"])
         self.request("/studio-rendering", "studio-rendering", enabled=0)
         self.until(lambda: self.job(job)["state"] == "Queued" and len(self.job(job)["frames"]) == 1)
         published = folder / "frame_0001.png"
@@ -1102,13 +1109,20 @@ queuetie.main()
         production = self.until(lambda: self.worker_request("/claim", batch=True))
         self.assertEqual(production["frames"], [2, 3, 5, 6, 7, 9, 10])
         initial = self.job(job)["estimated_render_ended_at"]
+        forecast = self.request("/queue-forecast")
+        self.assertGreater(forecast["remaining_seconds"], 0)
+        self.assertEqual(forecast["remaining_seconds"], forecast["combined_seconds"])
+        self.assertEqual(forecast["unknown_count"], 0)
         for frame in production["frames"][:3]:
             send(production, frame, seconds=30)
         self.until(lambda: self.job(job).get("estimated_render_ended_at", 0) > initial)
+        self.until(lambda: (self.request("/queue-forecast")["remaining_seconds"] or 0)
+                   > forecast["remaining_seconds"])
         for frame in production["frames"][3:]:
             send(production, frame)
         self.until(lambda: self.job(job)["state"] == "Complete")
         self.assertNotIn("estimated_render_ended_at", self.job(job))
+        self.until(lambda: self.request("/queue-forecast")["remaining_seconds"] is None)
         self.assertEqual((first.read_bytes(), first.stat().st_mtime_ns), before)
 
     def test_requeue_keeps_or_replaces_existing_frames_and_reports_collisions(self):

@@ -58,13 +58,6 @@ small, .muted, .job-note, .board .job-note, .notification-target small, .connect
 .job-card .job-toolbar { display:flex; flex-wrap:wrap; justify-content:flex-end; align-items:center; gap:var(--space-2); }
 .job-shortcuts { flex-basis:100%; display:flex; justify-content:flex-end; gap:var(--space-2); }
 .job-shortcuts > button { flex:none; }
-@media (min-width:851px) {
-  .board:has(.job-shortcuts > :nth-child(4)) {
-    /* Four targets plus card padding, column inset, and scrollbar gutter. */
-    --shortcut-column-width:calc(var(--touch-target) * 4 + var(--space-2) * 3 + var(--space-4) * 2 + 46px);
-    grid-template-columns:repeat(5,minmax(var(--shortcut-column-width),1fr));
-  }
-}
 .job-card [data-card-icon] {
   display:inline-grid; place-items:center; width:var(--touch-target); height:var(--touch-target);
   min-height:var(--touch-target); padding:0; border-color:transparent; background:transparent;
@@ -260,4 +253,180 @@ small, .muted, .job-note, .board .job-note, .notification-target small, .connect
   .compact-queue .page-heading h1 { font-size:1.125rem; }
   .compact-queue-strip .view-toggle button { padding-inline:6px; }
   .compact-queue .queue-chrome { gap:4px; }
+}
+
+.queue-chrome > .page-heading:has(#queue-forecast:not([hidden])) { align-items: center; }
+#queue-forecast {
+  position: relative;
+  justify-self: end;
+  width: max-content;
+  max-width: 100%;
+  margin-inline-start: auto;
+}
+#queue-forecast > summary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  border-radius: 8px;
+  min-height: var(--control-height, 36px);
+  padding-inline: 8px;
+  color: var(--muted);
+  cursor: pointer;
+  font-size: var(--type-control);
+  font-variant-numeric: tabular-nums;
+}
+#queue-forecast > summary::-webkit-details-marker { display: none; }
+#queue-forecast > summary::after {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border: solid currentColor;
+  border-width: 0 1px 1px 0;
+  transform: translateY(-2px) rotate(45deg);
+}
+#queue-forecast[open] > summary::after { transform: translateY(2px) rotate(225deg); }
+#queue-forecast::details-content { transition: none; }
+.queue-forecast-details {
+  position: absolute;
+  z-index: 8;
+  inset-inline-end: 0;
+  width: max-content;
+  max-width: min(280px, calc(100vw - 32px));
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--panel);
+  font-size: var(--type-body);
+}
+.compact-queue .queue-chrome > .page-heading:has(#queue-forecast:not([hidden])) {
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0;
+}
+.compact-queue #queue-forecast { margin-inline-start: 0; }
+.compact-queue #queue-forecast > summary { min-height: 44px; }
+.compact-queue .queue-forecast-details { inset-inline: 0 auto; }
+
+/* Board track widths depend on the stage, independently of card content. */
+.board {
+  --board-stage-width: 15rem;
+  --board-collapsed-width: 9.5rem;
+  grid-template-columns: var(--board-tracks);
+}
+.board-column > h2 { flex: none; padding: 0; }
+.board-stage-collapsed { align-self: start; }
+.board-stage-toggle {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  width: 100%;
+  min-height: 36px;
+  padding: 6px 8px;
+  text-align: start;
+  border-color: transparent;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+}
+.board-stage-toggle::after {
+  content: "";
+  flex: none;
+  width: 6px;
+  height: 6px;
+  margin-inline-end: 2px;
+  border: solid currentColor;
+  border-width: 0 1px 1px 0;
+  transform: rotate(-45deg);
+}
+.board-stage-toggle[aria-expanded="true"]::after { transform: translateY(-2px) rotate(45deg); }
+.board-stage-toggle:focus-visible { outline-offset: -2px; }
+.board-entries[hidden] { display: none; }
+.queue-controls-sheet #board-status-field:not([hidden]) {
+  display: grid !important;
+  width: 100%;
+  gap: 4px;
+}
+.queue-controls-sheet #board-status { width: 100%; max-width: none; }
+@media (max-width: 850px) {
+  .board { grid-template-columns: repeat(5, 100%); }
+  .board-stage-toggle { min-height: 44px; }
+}
+
+.batch-control, .settings-grid form.batch-control {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  width: 100%;
+  min-width: 0;
+  margin-block: var(--space-2);
+}
+.batch-modes {
+  display: inline-flex;
+  max-width: 100%;
+  padding: var(--space-1);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-control);
+  background: var(--raised);
+}
+.batch-modes [role="radio"],
+#job-dialog .batch-modes [role="radio"],
+#job-dialog :is(.inspector-pause, .inspector-resume) {
+  display: inline-grid;
+  place-items: center;
+  width: var(--touch-target);
+  min-height: var(--touch-target);
+  padding: 0;
+  border-color: transparent;
+}
+.batch-modes [aria-checked="false"] { background: transparent; color: var(--muted); }
+.batch-modes [aria-checked="true"] {
+  color: var(--text);
+  background: var(--accent-wash);
+  border-color: var(--accent);
+}
+.batch-selected { font-size: var(--type-control); }
+.batch-help { display: none; }
+.batch-save { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
+.batch-save input { width: 6rem; }
+#panel-settings .settings-grid { min-width: 0; padding: var(--space-4); }
+#panel-settings .settings-grid :is(.settings-section, #scratch-settings) { margin-block-start: var(--space-3); }
+#job-shortcut-settings {
+  display: grid;
+  gap: var(--space-2);
+  min-width: 0;
+  margin: var(--space-3) 0 0;
+  padding: var(--space-3) 0 0;
+  border: 0;
+  border-block-start: 1px solid var(--line);
+}
+#job-shortcut-settings > label {
+  display: grid;
+  grid-template-columns: minmax(max-content, 1fr) minmax(0, 2fr);
+  align-items: center;
+  gap: var(--space-2);
+}
+#job-shortcut-settings select { min-width: 0; width: 100%; }
+.job-shortcut-preview {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: var(--space-2);
+  padding: var(--space-2);
+  background: var(--raised);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-panel);
+}
+.job-shortcut-preview span { display: grid; place-items: center; width: 44px; height: 44px; }
+.job-shortcuts { flex-wrap: wrap; }
+@media (max-width: 850px), (pointer: coarse) {
+  .batch-help { display: block; flex-basis: 100%; }
+  .batch-save input { font-size: 1rem; }
+  .batch-save :is(button,input), #job-dialog .batch-save :is(button,input),
+  #job-shortcut-settings select { min-height: var(--touch-target); }
+}
+@media (max-width: 850px) {
+  #panel-settings .settings-grid { padding: var(--space-3); }
 }

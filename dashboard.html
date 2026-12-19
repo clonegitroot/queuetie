@@ -153,7 +153,6 @@ article, .empty { margin-bottom: 7px; }
 .complexity-heatmap canvas { display: block; width: 100%; height: 44px; margin-block: 8px; cursor: crosshair; }
 .complexity-heatmap input[type=range] { width: 100%; margin-inline: 0; min-height: 44px; accent-color: var(--accent); }
 .complexity-detail { font-variant-numeric: tabular-nums; min-height: 40px; }
-.super-smart-setting:not([hidden]) { display: flex; align-items: center; min-height: 44px; }
 progress { width: 100%; height: 5px; accent-color: var(--accent); display: block; }
 .state, .board-column > h2 {
   color: var(--state-text, var(--muted));
@@ -632,8 +631,8 @@ button.danger { color:var(--danger); border-color:var(--danger); background:var(
 .inspector-pause { background:transparent; }
 .inspector-resume { background:var(--accent-wash); color:var(--text); border-color:var(--selected-line); }
 .inspector-summary progress { height:5px; margin:4px 0 12px; }
-.inspector-summary .job-timing { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:4px 16px; }
-.inspector-summary .job-timing.has-estimate { grid-template-columns:repeat(5,minmax(0,1fr)); }
+.inspector-summary .job-timing { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:4px 16px; }
+.inspector-summary .job-timing.has-estimate { grid-template-columns:repeat(3,minmax(0,1fr)); }
 .inspector-summary .job-timing dt { grid-row:1; font-size:12px; }
 .inspector-summary .job-timing dd { grid-row:2; margin:0; font-size:12px; overflow-wrap:anywhere; }
 #job-dialog .inspector-tabs button { min-height:44px; border-bottom-width:2px; }
@@ -726,7 +725,11 @@ button.danger { color:var(--danger); border-color:var(--danger); background:var(
 <div id="update-links" class="actions"></div></dialog>
 <main>
 <section id="panel-queue" aria-labelledby="queue-title"><div class="queue-chrome">
-<div class="page-heading"><h1 id="queue-title">Render queue</h1></div>
+<div class="page-heading"><h1 id="queue-title">Render queue</h1>
+<details id="queue-forecast" hidden>
+  <summary id="queue-forecast-label" aria-controls="queue-forecast-details"></summary>
+  <div id="queue-forecast-details" class="queue-forecast-details"></div>
+</details></div>
 <div class="queue-overview" id="queue-overview" aria-label="Queue at a glance" hidden>
   <button type="button" data-stage-filter="attention" data-state="Attention"><strong id="attention-count">0</strong>Needs attention</button>
   <button type="button" data-stage-filter="rendering" data-state="Rendering"><strong id="rendering-count">0</strong>Rendering</button>
@@ -739,7 +742,7 @@ button.danger { color:var(--danger); border-color:var(--danger); background:var(
   <div class="controls">
     <button type="button" data-filter="all">All jobs</button>
     <input id="job-search" type="search" aria-label="Search jobs" placeholder="Search jobs">
-    <label id="board-status-field" class="queue-select" hidden>Stage <select id="board-status" data-tip="Jump to a Board column."></select></label>
+    <label id="board-status-field" class="queue-select" hidden>Jump to stage <select id="board-status" data-tip="Jump to a Board column."></select></label>
   </div>
   <div class="controls">
     <label class="queue-select">Sort by <select id="job-sort" data-tip="Change the display order. Render priority and dispatch order stay the same."></select></label>
@@ -855,7 +858,7 @@ button.danger { color:var(--danger); border-color:var(--danger); background:var(
           <button type="button" id="save-assets">Save mappings</button></div>
         <p id="asset-status" role="status"></p>
       </details>
-      <details><summary>Frames per task</summary><div id="default-batch"></div><p><small>Default for new jobs. Smart uses render speed and shares long jobs in rounds. Unlimited splits evenly. Fixed sets a maximum per task.</small></p></details>
+      <details><summary>Frames per task</summary><div id="default-batch"></div><p><small>Default for new jobs.</small></p></details>
     </details>
     <details id="scratch-settings"><summary>Queue storage</summary><div id="scratch-form"></div></details>
     <section class="settings-card settings-section" id="team-section" hidden>
@@ -935,7 +938,10 @@ button.danger { color:var(--danger); border-color:var(--danger); background:var(
     <section class="settings-card settings-section">
       <label>Appearance <select id="appearance"><option value="system">System</option><option value="light">Light</option><option value="dark">Dark</option></select></label>
       <label><input id="show-previews" type="checkbox"> Show frame previews in the queue</label>
-      <fieldset id="job-shortcut-settings"><legend>Job card shortcuts</legend></fieldset>
+      <fieldset id="job-shortcut-settings">
+        <legend>Job card shortcuts</legend>
+        <div id="job-shortcut-preview" class="job-shortcut-preview" aria-hidden="true"></div>
+      </fieldset>
     </section>
   </div>
   <div class="settings-grid">
@@ -950,7 +956,7 @@ button.danger { color:var(--danger); border-color:var(--danger); background:var(
 <footer class="dashboard-footer">
   <span id="dashboard-footer">queuetie · Local queue</span>
   <button type="button" class="quiet" id="footer-setup" data-tip="Walk through connection and your first render." hidden>Setup wizard</button>
-  <a class="quiet" href="https://github.com/clonegitroot/queuetie/blob/release/0.4.16/docs/USER_GUIDE.md" target="_blank" rel="noopener" data-tip="Open the queuetie user guide.">User guide</a>
+  <a class="quiet" href="https://github.com/clonegitroot/queuetie/blob/release/0.4.17/docs/USER_GUIDE.md" target="_blank" rel="noopener" data-tip="Open the queuetie user guide.">User guide</a>
 </footer>
 <dialog id="setup-wizard" aria-labelledby="setup-title">
   <div class="setup-shell">
@@ -1342,9 +1348,9 @@ const jobsPageSize = 20;
 let visibleLimit = jobsPageSize;
 const boardLimits = new Map();
 const boardColumns = [
-  ['Attention', 'Needs attention', ['Paused', 'Failed', 'Canceled', 'Aborted']],
-  ['Rendering', 'Rendering', ['Rendering']],
+  ['Attention', 'Attention', ['Paused', 'Failed', 'Canceled', 'Aborted']],
   ['Queued', 'Queued', ['Queued']],
+  ['Rendering', 'Rendering', ['Rendering']],
   ['Complete', 'Ready to review', ['Complete']],
   ['Finished', 'Done', ['Finished']],
 ];
@@ -1357,6 +1363,20 @@ const sortOptions = [
 ];
 const listSortOptions = [...sortOptions, ['done-first', 'Done first'], ['done-last', 'Done last']];
 let boardSelection = 'Attention';
+const boardVerticalOffsets = new Map();
+let boardStageChoices = {};
+function readBoardStageChoices(queueKey) {
+  try {
+    const saved = JSON.parse(preference('board-stage-v1-' + queueKey, '{}'));
+    return Object.fromEntries(boardColumns.filter(([key]) => typeof saved?.[key] === 'boolean')
+      .map(([key]) => [key, saved[key]]));
+  } catch {
+    return {};
+  }
+}
+function boardStageOpen(key, count, choices = boardStageChoices) {
+  return choices[key] ?? (count > 0);
+}
 const mobileBoard = matchMedia('(max-width: 850px)');
 const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
 const motionStyles = getComputedStyle(document.documentElement);
@@ -1379,6 +1399,7 @@ function updateSortControl() {
 function resetJobPages() {
   visibleLimit = jobsPageSize;
   boardLimits.clear();
+  boardVerticalOffsets.clear();
   for (const entries of document.querySelectorAll('.board-entries')) entries.scrollTop = 0;
 }
 updateSortControl();
@@ -1391,6 +1412,7 @@ sortSelect.onchange = () => {
 boardStatus.onchange = () => {
   boardSelection = boardStatus.value;
   jumpToBoardColumn();
+  if (queueSheet.open) queueSheet.close();
 };
 mobileBoard.addEventListener('change', () => renderJobs(true));
 let activePanel = 'queue';
@@ -1561,6 +1583,7 @@ const workstationLinkLabel = document.querySelector('#workstation-link-label').f
 let workstationSnapshot = '';
 let activeWorkstationQueue;
 let shortcutQueue = 'local';
+boardStageChoices = readBoardStageChoices(shortcutQueue);
 let workstationActionInFlight = false;
 let workstationStateRevision = 0;
 
@@ -1612,13 +1635,17 @@ function showWorkstation(state) {
   if (activeWorkstationQueue !== undefined && activeWorkstationQueue !== selected.id) {
     jobs = [];
     previous = '';
+    boardSelection = 'Attention';
+    boardVerticalOffsets.clear();
     renderJobs(true);
   }
   activeWorkstationQueue = selected.id;
   const dashboardQueue = selected.mode === 'team' ? selected.id : 'local';
   if (dashboardQueue !== shortcutQueue) {
     shortcutQueue = dashboardQueue;
+    boardStageChoices = readBoardStageChoices(shortcutQueue);
     loadJobShortcuts();
+    loadDefaultBatch();
   }
   const snapshot = JSON.stringify([choices, selected.id, switching]);
   if (snapshot !== workstationSnapshot) {
@@ -1858,58 +1885,87 @@ pairButton.onclick = async () => {
 };
 const batchDrafts = new Map();
 function batchControl(label, value, save, jobID = null, superSmart = null) {
-  const box = element('form', '', 'range');
-  const wrapper = element('label', label);
-  const mode = element('select');
-  for (const [key, name] of [['smart', 'Smart'], ['0', 'Unlimited'], ['fixed', 'Fixed']]) {
-    const option = element('option', name);
-    option.value = key;
-    mode.append(option);
-  }
-  mode.value = value === -1 ? 'smart' : value === 0 ? '0' : 'fixed';
+  const box = element('form', '', 'batch-control');
+  const choices = [
+    ['0', 'Unlimited', 'Split the remaining frames evenly across workers.', 'unlimited'],
+    ['fixed', 'Fixed', 'Set a maximum number of frames per task.', 'batch'],
+    ['smart', 'Smart', 'Share the remaining frames using measured worker speed.', 'smart'],
+  ];
+  if (superSmart != null) choices.push(
+    ['super', 'Super Smart', 'Sample the animation and give heavier sections to faster workers.', 'super']);
+  const group = element('div', '', 'batch-modes');
+  group.setAttribute('role', 'radiogroup');
+  group.setAttribute('aria-label', label);
+  const selected = element('strong', '', 'batch-selected');
+  const help = element('small', '', 'batch-help');
   const input = element('input');
   input.type = 'number';
   input.min = 1;
   input.max = 10000;
-  input.value = value > 0 ? value : 1;
   input.required = true;
   input.setAttribute('aria-label', 'Fixed frames per task');
-  const smartLabel = element('label', 'Super Smart', 'super-smart-setting');
-  const smart = element('input');
-  smart.type = 'checkbox';
-  smart.checked = Boolean(superSmart);
-  smartLabel.append(smart);
-  smartLabel.title = 'Sample the animation and give heavier sections to faster workers.';
-  const updateInput = () => {
-    smartLabel.hidden = superSmart == null || mode.value !== 'smart';
-    input.disabled = mode.value !== 'fixed';
-    input.hidden = input.disabled;
-  };
   const draft = batchDrafts.get(jobID);
-  if (draft) {
-    mode.value = draft.mode;
-    input.value = draft.input;
-    smart.checked = draft.superSmart ?? smart.checked;
-  }
+  const initialMode = value === -1 ? (superSmart ? 'super' : 'smart') : value === 0 ? '0' : 'fixed';
+  let mode = choices.some(([key]) => key === draft?.mode) ? draft.mode : initialMode;
+  input.value = draft?.input ?? (value > 0 ? value : 1);
   const rememberDraft = () => {
-    if (jobID) batchDrafts.set(jobID, {mode: mode.value, input: input.value, superSmart: smart.checked});
+    if (jobID) batchDrafts.set(jobID, {mode, input: input.value});
   };
-  mode.onchange = () => { updateInput(); rememberDraft(); };
-  input.oninput = rememberDraft;
-  smart.onchange = rememberDraft;
-  updateInput();
-  wrapper.append(mode);
   const button = element('button', 'Save');
+  button.type = 'submit';
   const message = element('small');
   message.setAttribute('role', 'status');
-  box.append(wrapper, input, smartLabel, button, message);
+  const radios = choices.map(([key, name, help, icon], index) => {
+    const radio = element('button');
+    radio.type = 'button';
+    cardIcon(radio, name, icon);
+    radio.dataset.tip = help;
+    radio.setAttribute('role', 'radio');
+    radio.onclick = () => selectMode(key);
+    radio.onkeydown = event => {
+      const count = choices.length;
+      const next = {ArrowRight:(index + 1) % count, ArrowDown:(index + 1) % count,
+        ArrowLeft:(index + count - 1) % count, ArrowUp:(index + count - 1) % count,
+        Home:0, End:count - 1}[event.key];
+      if (next === undefined) return;
+      event.preventDefault();
+      selectMode(choices[next][0]);
+      radios[next].focus();
+    };
+    return radio;
+  });
+  const update = () => {
+    radios.forEach((radio, index) => {
+      const active = choices[index][0] === mode;
+      radio.tabIndex = active ? 0 : -1;
+      radio.setAttribute('aria-checked', String(active));
+    });
+    const choice = choices.find(([key]) => key === mode);
+    selected.textContent = choice[1];
+    help.textContent = choice[2];
+    input.disabled = input.hidden = mode !== 'fixed';
+  };
+  function selectMode(key) {
+    mode = key;
+    message.textContent = '';
+    rememberDraft();
+    update();
+  }
+  input.oninput = () => { message.textContent = ''; rememberDraft(); };
+  group.append(...radios);
+  const saveRow = element('div', '', 'batch-save');
+  saveRow.append(input, button, message);
+  box.append(group, selected, help, saveRow);
+  update();
   box.onsubmit = async event => {
     event.preventDefault();
+    if (button.disabled || (mode === 'fixed' && !input.reportValidity())) return;
     button.disabled = true;
     try {
       const submitted = batchDrafts.get(jobID);
-      await save(mode.value === 'fixed' ? input.value : mode.value,
-        superSmart == null || mode.value !== 'smart' ? {} : {super_smart: Number(smart.checked)});
+      const options = superSmart != null && (mode === 'smart' || mode === 'super')
+        ? {super_smart: Number(mode === 'super')} : {};
+      await save(mode === 'fixed' ? input.value : mode === 'super' ? 'smart' : mode, options);
       if (batchDrafts.get(jobID) === submitted) batchDrafts.delete(jobID);
       message.textContent = 'Saved';
     } catch (error) {
@@ -1927,14 +1983,26 @@ function showDefaultBatch(settings) {
     : settings.batch_size === 0 ? 'Unlimited' : 'Fixed · ' + settings.batch_size;
 }
 
-request('/render-settings').then(settings => {
-  showDefaultBatch(settings);
-  document.querySelector('#default-batch').append(batchControl('Frames per task', settings.batch_size,
-    async (value, options) => showDefaultBatch(await request('/render-settings', 'settings', {value, ...options})),
-    null, settings.super_smart));
-}).catch(error => {
-  document.querySelector('#default-batch').textContent = error.message;
-});
+let defaultBatchRevision = 0;
+async function loadDefaultBatch() {
+  const panel = document.querySelector('#default-batch');
+  const revision = ++defaultBatchRevision;
+  const draftKey = 'default:' + shortcutQueue;
+  panel.textContent = '';
+  document.querySelector('#rendering-settings-summary').textContent = '';
+  try {
+    const settings = await request('/render-settings');
+    if (revision !== defaultBatchRevision) return;
+    showDefaultBatch(settings);
+    panel.append(batchControl('Frames per task', settings.batch_size, async (value, options) => {
+      const updated = await request('/render-settings', 'settings', {value, ...options});
+      if (revision === defaultBatchRevision) showDefaultBatch(updated);
+    }, draftKey, settings.super_smart));
+  } catch (error) {
+    if (revision === defaultBatchRevision) panel.textContent = error.message;
+  }
+}
+loadDefaultBatch();
 
 const scratch = document.querySelector('#scratch-settings');
 scratch.ontoggle = async () => {
@@ -2364,6 +2432,10 @@ function cardIcon(button, label, type) {
     priority: '<path d="M5 21V3m0 1c5-4 9 4 14 0v10c-5 4-9-4-14 0"/>',
     details: '<circle cx="12" cy="12" r="9"/><path d="M12 11v5m0-8h.01"/>',
     frames: '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="m3 17 5-5 4 4 3-3 6 6m-5-10h.01"/>',
+    copyPath: '<rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V5a1 1 0 0 0-1-1H5a1 1 0 0 0-1 1v10a1 1 0 0 0 1 1h3"/>',
+    unlimited: '<path d="M12 12c-2-3-3-5-6-5a5 5 0 0 0 0 10c3 0 4-2 6-5s3-5 6-5a5 5 0 0 1 0 10c-3 0-4-2-6-5Z"/>',
+    smart: '<path d="m13 2-8 12h6l-1 8 9-12h-7Z"/>',
+    super: '<path d="m10 3 2 6 6 2-6 2-2 6-2-6-6-2 6-2Zm9 11 1 2 2 1-2 1-1 2-1-2-2-1 2-1Z"/>',
     folder: '<path d="M3 19V5h6l2 3h10v11Z"/>',
     pause: '<path d="M9 5v14m6-14v14"/>',
     resume: '<path d="m8 5 11 7-11 7Z"/>',
@@ -2781,6 +2853,7 @@ function updateInspectorSummary() {
   if (!session) return;
   const job = jobs.find(item => item.id === session.id) || session.job;
   session.job = job;
+  if (session.settings) session.settings.hidden = !canManageJobs() || ![...activeStates, 'Failed'].includes(job.state);
   jobDialogTitle.textContent = job.name;
   const badge = element('span', {Complete:'Ready to review', Finished:'Done', Failed:'Needs attention'}[job.state] || job.state, 'state');
   badge.dataset.state = job.state;
@@ -2789,6 +2862,8 @@ function updateInspectorSummary() {
   if (canManageJobs() && ['Queued', 'Rendering', 'Paused'].includes(job.state)) {
     const paused = job.state === 'Paused';
     const button = element('button', paused ? 'Resume' : 'Pause', paused ? 'inspector-resume' : 'inspector-pause');
+    button.type = 'button';
+    cardIcon(button, paused ? 'Resume' : 'Pause', paused ? 'resume' : 'pause');
     button.disabled = !!session.pending;
     button.onclick = async () => {
       session.pending = true;
@@ -2834,14 +2909,12 @@ function showJobInspector(job, trigger, card, details, status, focusTarget = nul
   const menu = details.querySelector('.job-actions');
   const settings = [...details.children].find(node => node.tagName === 'DETAILS' && node.querySelector('summary')?.textContent === 'Render settings');
   for (const note of details.querySelectorAll(':scope > .job-note, :scope > .job-recovery')) panels[0].append(note);
-  taskDetails.classList.add('inspector-unwrapped');
-  panels[0].append(taskDetails);
-  const breakdown = taskDetails.querySelector('details');
-  if (breakdown) breakdown.open = true;
   if (settings) {
     panels[0].append(settings);
     if (focusTarget) settings.open = true;
   }
+  taskDetails.classList.add('inspector-unwrapped');
+  panels[0].append(taskDetails);
   output.classList.add('inspector-unwrapped');
   panels[1].append(output);
   menu.classList.add('inspector-unwrapped');
@@ -2876,7 +2949,7 @@ function showJobInspector(job, trigger, card, details, status, focusTarget = nul
       buttons[keys[event.key]].focus();
     };
   });
-  jobInspection = {id:job.id, role, trigger, card, details, status, job, summary, select};
+  jobInspection = {id:job.id, role, trigger, card, details, status, job, summary, settings, select};
   details.replaceChildren(summary, status, tabs, content);
   details.hidden = false;
   status.hidden = false;
@@ -3041,9 +3114,9 @@ function priorityButton(job) {
 const shortcutLabels = {
   frames:'View frames', folder:'Open output folder', delete:'Delete job',
   finish:'Mark finished', pause:'Pause / Resume', priority:'Priority',
-  assign:'Render on', batch:'Frames per task'
+  assign:'Render on', batch:'Frames per task', copyPath:'Copy path'
 };
-const defaultJobShortcuts = ['frames', 'pause', 'priority'];
+const defaultJobShortcuts = ['frames', 'pause', 'copyPath'];
 let jobShortcuts = defaultJobShortcuts;
 
 function loadJobShortcuts() {
@@ -3063,15 +3136,23 @@ function loadJobShortcuts() {
     const label = element('label', 'Shortcut ' + (index + 1));
     const select = element('select');
     label.append(select);
-    panel.append(label);
+    panel.querySelector('#job-shortcut-preview').before(label);
     selects.push(select);
   }
-  const syncOptions = () => selects.forEach((select, index) => {
-    const choices = Object.entries(shortcutLabels).filter(
-      ([value]) => value === jobShortcuts[index] || !jobShortcuts.includes(value));
-    select.replaceChildren(new Option('None', ''), ...choices.map(([value, name]) => new Option(name, value)));
-    select.value = jobShortcuts[index];
-  });
+  const syncOptions = () => {
+    selects.forEach((select, index) => {
+      const choices = Object.entries(shortcutLabels).filter(
+        ([value]) => value === jobShortcuts[index] || !jobShortcuts.includes(value));
+      select.replaceChildren(new Option('None', ''), ...choices.map(([value, name]) => new Option(name, value)));
+      select.value = jobShortcuts[index];
+    });
+    const preview = panel.querySelector('#job-shortcut-preview');
+    preview.replaceChildren(...[...jobShortcuts.filter(Boolean), 'details'].map(key => {
+      const icon = element('span');
+      cardIcon(icon, '', key);
+      return icon;
+    }));
+  };
   selects.forEach((select, index) => {
     select.onchange = () => {
       jobShortcuts = jobShortcuts.map((value, slot) => slot === index ? select.value : value);
@@ -3083,28 +3164,55 @@ function loadJobShortcuts() {
   syncOptions();
 }
 
-function jobTiming(job) {
+function outputPlatform(browser) {
+  const detected = (browser?.userAgentData?.platform || browser?.platform || browser?.userAgent || '').toLowerCase();
+  if (/android/i.test(browser?.userAgent || detected)) return '';
+  if (/win/.test(detected)) return 'windows';
+  if (/mac|iphone|ipad|ios/.test(detected)) return 'macos';
+  return /linux/.test(detected) ? 'linux' : '';
+}
+
+function resolveOutputPath(job, platform) {
+  const mapped = job.output_paths?.[platform];
+  return {path: mapped || job.output_folder, original: !mapped};
+}
+
+async function copyOutputPath(resolved, clipboard, status) {
+  try {
+    await clipboard.writeText(resolved.path);
+    status.textContent = resolved.original ? 'Original folder path copied.' : 'Folder path copied.';
+  } catch {
+    status.textContent = 'Clipboard unavailable. Select the folder path in Job details → Output to copy it manually.';
+  }
+}
+
+function jobTiming(job, now = Date.now() / 1000) {
   const timing = element('dl', '', 'job-timing');
-  const {render_started_at: start, render_ended_at: end} = job;
-  const timestamp = seconds => Number.isFinite(seconds) ? new Date(seconds * 1000).toLocaleString() : '—';
+  const {render_started_at: start, render_ended_at: end, estimated_render_ended_at: estimate} = job;
+  const valid = value => Number.isFinite(value) && value > 0;
+  const timestamp = seconds => new Date(seconds * 1000).toLocaleString();
   const duration = value => {
-    if (!Number.isFinite(value) || value < 0) return '—';
     const seconds = Math.floor(value);
     const hours = Math.floor(seconds / 3600);
     const minutes = Math.floor(seconds / 60) % 60;
     return [hours && hours + ' h', (hours || minutes) && minutes + ' min', seconds % 60 + ' s']
       .filter(Boolean).join(' ');
   };
-  const fields = [
-    ['Render started', timestamp(start)],
-    ['Render ended', timestamp(end)],
-    ['Elapsed duration', duration(Number.isFinite(start) && Number.isFinite(end) ? end - start : NaN)],
-  ];
-  if (Number.isFinite(job.estimated_render_seconds) || job.measuring_sample_frames) {
-    timing.classList.add('has-estimate');
-    fields.push(['Estimated duration', job.measuring_sample_frames ? 'Measuring sample frames' : duration(job.estimated_render_seconds)],
-      ['Estimated end', timestamp(job.estimated_render_ended_at)]);
+  const fields = [];
+  if (job.state === 'Rendering' && valid(start)) {
+    fields.push(['Render started', timestamp(start)]);
+    if (!job.measuring_sample_frames && valid(estimate) && estimate >= start) {
+      timing.classList.add('has-estimate');
+      fields.push(['Estimated remaining', duration(Math.max(0, estimate - now))],
+        ['Estimated end', timestamp(estimate)]);
+    } else {
+      fields.push(['Estimated remaining', job.measuring_sample_frames ? 'Measuring sample frames…' : 'Estimating…']);
+    }
+  } else if (['Complete', 'Finished'].includes(job.state) && valid(end)) {
+    fields.push(['Render ended', timestamp(end)]);
+    if (valid(start) && end >= start) fields.push(['Actual duration', duration(end - start)]);
   }
+  timing.hidden = !fields.length;
   for (const [label, value] of fields) timing.append(element('dt', label), element('dd', value));
   return timing;
 }
@@ -3272,17 +3380,21 @@ function jobCard(job) {
   addShortcut('details', inspect, 'Job details');
   if (job.output_folder) {
     const row = element('div', '', 'job-output-row');
-    const detected = typeof navigator === 'undefined' ? '' : (navigator.userAgentData?.platform || navigator.platform || navigator.userAgent || '').toLowerCase();
-    let platform = /win/.test(detected) ? 'windows' : /mac|iphone|ipad/.test(detected) ? 'macos' : /linux/.test(detected) ? 'linux' : '';
+    const browser = typeof navigator === 'undefined' ? null : navigator;
+    let platform = outputPlatform(browser);
     const pathText = element('code', '', 'job-output');
     const copy = element('button', 'Copy folder path');
     copy.type = 'button';
     const unavailable = element('small', '', 'muted');
+    const shortcut = element('button');
+    shortcut.type = 'button';
     const updatePath = () => {
-      const resolved = job.output_paths?.[platform];
-      pathText.textContent = resolved || job.output_folder;
-      copy.textContent = resolved ? 'Copy path' : 'Copy original path';
-      unavailable.textContent = resolved ? '' : 'Path for this computer unavailable';
+      const resolved = resolveOutputPath(job, platform);
+      const label = resolved.original ? 'Copy original path' : 'Copy path';
+      pathText.textContent = resolved.path;
+      copy.textContent = label;
+      unavailable.textContent = resolved.original ? 'Path for this computer unavailable' : '';
+      cardIcon(shortcut, label, 'copyPath');
     };
     if (!platform) {
       const choice = element('select');
@@ -3296,14 +3408,8 @@ function jobCard(job) {
       row.append(choice);
     }
     updatePath();
-    copy.onclick = async () => {
-      try {
-        await navigator.clipboard.writeText(pathText.textContent);
-        status.textContent = 'Folder path copied.';
-      } catch {
-        status.textContent = 'Select the folder path and copy it manually.';
-      }
-    };
+    copy.onclick = shortcut.onclick = () => copyOutputPath(resolveOutputPath(job, platform), browser?.clipboard, status);
+    if (jobShortcuts.includes('copyPath')) addShortcut('copyPath', shortcut, copy.textContent);
     row.append(pathText, copy, unavailable);
     output.append(row);
     if (job.frames.length && canOpenFolder && canManageJobs()) {
@@ -3556,7 +3662,7 @@ function jobCard(job) {
       (value, options) => request('/queue-action', 'queue', {id: job.id, action: 'batch', value, ...options}),
       job.id, job.super_smart);
     batch.append(control);
-    if (jobShortcuts.includes('batch')) settingsShortcut('batch', control.querySelector('select'));
+    if (jobShortcuts.includes('batch')) settingsShortcut('batch', control.querySelector('[aria-checked=true]'));
     const suggestion = job.recommended_batch;
     if (job.state === 'Rendering') {
       batch.append(element('p', 'Size changes apply after current frames finish and may reload the scene.'));
@@ -3613,42 +3719,75 @@ function jumpToBoardColumn() {
   if (bounds.left >= frame.left - 1 && bounds.right <= frame.right + 1) return;
   board.scrollTo({
     left: board.scrollLeft + bounds.left - frame.left,
-    behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth',
+    behavior: mobileBoard.matches || reducedMotion.matches ? 'instant' : 'smooth',
   });
 }
+function boardViewportAnchor(board) {
+  if (!board) return null;
+  const frame = board.getBoundingClientRect();
+  const columns = [...board.children];
+  const edge = mobileBoard.matches ? frame.left + board.clientWidth / 2 : frame.left + 1;
+  const anchor = columns.find(column => column.getBoundingClientRect().right > edge);
+  return anchor && {stage: anchor.dataset.stage, offset: anchor.getBoundingClientRect().left - frame.left};
+}
 function renderBoard(matches, stableBoard = null, filteredJobs = null) {
-  const horizontalOffset = queue.querySelector('.board')?.scrollLeft ?? 0;
+  const priorBoard = queue.querySelector('.board');
+  const anchor = boardViewportAnchor(priorBoard);
+  const focus = document.activeElement?.closest('.board-column');
+  const focusKind = document.activeElement?.matches('.board-stage-toggle') ? '.board-stage-toggle'
+    : document.activeElement?.matches('.board-entries') ? '.board-entries' : null;
   const board = element('div', '', 'board');
-  const offsets = new Map([...queue.querySelectorAll('.board-entries')].map(entries =>
-    [entries.dataset.column, entries.scrollTop]));
-  const focusedColumn = document.activeElement?.classList.contains('board-entries')
-    ? document.activeElement.dataset.column : null;
+  for (const entries of queue.querySelectorAll('.board-entries:not([hidden])')) {
+    boardVerticalOffsets.set(entries.dataset.column, entries.scrollTop);
+  }
+  const stageCounts = new Map(boardColumns.map(([key]) => [key, 0]));
   const grouped = new Map(boardColumns.map(([key]) => [key, []]));
+  for (const job of jobs) {
+    const key = boardGroup(job);
+    if (stageCounts.has(key)) stageCounts.set(key, stageCounts.get(key) + 1);
+  }
   for (const job of matches) grouped.get(boardGroup(job))?.push(job);
-
-  boardStatus.replaceChildren(...boardColumns.map(([key, label]) =>
-    new Option(label + ' (' + grouped.get(key).length + ')', key)));
+  const tracks = [];
+  if (!boardStatus.options.length) {
+    boardStatus.replaceChildren(...boardColumns.map(([key, label]) => new Option(label, key)));
+  }
   boardStatus.value = boardSelection;
   for (const [key, label] of boardColumns) {
+    const count = stageCounts.get(key);
     const cards = grouped.get(key);
+    const expanded = boardStageOpen(key, count);
     const column = element('section', '', 'board-column');
     column.dataset.stage = key;
-    const excluded = (filter === 'attention' && key !== 'Attention')
-      || (filter === 'done' && key !== 'Finished')
-      || (filter === 'rendering' && key !== 'Rendering')
-      || (filter === 'queued' && key !== 'Queued')
-      || (filter === 'review' && key !== 'Complete');
-    const title = element('h2', excluded ? label : label + ' · ' + cards.length);
+    column.classList.toggle('board-stage-collapsed', !expanded);
+    tracks.push(expanded ? 'minmax(var(--board-stage-width), 1fr)' : 'var(--board-collapsed-width)');
+    const labelText = label + ' · ' + count;
+    const option = [...boardStatus.options].find(item => item.value === key);
+    if (option.textContent !== labelText) option.textContent = labelText;
+    const title = element('h2');
     title.dataset.state = key;
     title.id = 'board-heading-' + key;
+    const toggle = element('button', labelText, 'board-stage-toggle');
+    toggle.type = 'button';
+    toggle.setAttribute('aria-expanded', String(expanded));
+    toggle.setAttribute('aria-controls', 'board-entries-' + key);
+    toggle.onclick = () => {
+      boardStageChoices[key] = !expanded;
+      remember('board-stage-v1-' + shortcutQueue, JSON.stringify(boardStageChoices));
+      renderJobs(true);
+    };
+    title.append(toggle);
     const entries = element('div', '', 'board-entries');
+    entries.id = 'board-entries-' + key;
     entries.dataset.column = key;
     entries.setAttribute('role', 'region');
     entries.setAttribute('aria-labelledby', title.id);
-    if (cards.length) entries.tabIndex = 0;
+    entries.hidden = !expanded;
+    if (expanded && cards.length) entries.tabIndex = 0;
     let limit = boardLimits.get(key) ?? jobsPageSize;
-    entries.append(...cards.slice(0, limit).map(jobCard));
-    if (!cards.length) entries.append(element('p', excluded ? 'Filtered out' : search ? 'No matching jobs' : 'No jobs', 'muted'));
+    if (expanded) {
+      entries.append(...cards.slice(0, limit).map(jobCard));
+      if (!cards.length) entries.append(element('p', count ? 'No matching jobs' : 'No jobs', 'muted'));
+    }
     const more = element('button', 'Show more', 'jobs-more');
     more.type = 'button';
     more.setAttribute('aria-label', 'Show more ' + label + ' jobs');
@@ -3673,29 +3812,52 @@ function renderBoard(matches, stableBoard = null, filteredJobs = null) {
     column.append(title, entries);
     board.append(column);
   }
-  if (stableBoard) {
-    // Keep headings, scroll regions and visible cards mounted during a filter.
-    for (const column of stableBoard.children) {
-      const replacement = board.querySelector('[data-stage="' + column.dataset.stage + '"]');
-      const heading = column.firstElementChild;
-      if (heading.textContent !== replacement.firstElementChild.textContent) {
-        heading.textContent = replacement.firstElementChild.textContent;
-      }
+  board.style.setProperty('--board-tracks', tracks.join(' '));
+  const sameStages = stableBoard && [...stableBoard.children].every((column, index) => {
+    const current = column.querySelector('.board-stage-toggle');
+    const next = board.children[index].querySelector('.board-stage-toggle');
+    return current.textContent === next.textContent &&
+      current.getAttribute('aria-expanded') === next.getAttribute('aria-expanded');
+  });
+  if (sameStages) {
+    // Keep card transitions and scroll regions mounted during filtering.
+    for (const [index, column] of [...stableBoard.children].entries()) {
+      const replacement = board.children[index];
       const entries = column.lastElementChild;
+      if (entries.hidden) continue;
       const next = replacement.lastElementChild;
       updateFilteredCards(entries, next, next.lastElementChild, filteredJobs);
       entries.tabIndex = next.tabIndex;
       entries.onscroll = next.onscroll;
     }
-    return () => {};
+    return;
   }
+  const syncBoardStage = () => {
+    if (!mobileBoard.matches) return;
+    const center = board.getBoundingClientRect().left + board.clientWidth / 2;
+    const column = [...board.children].find(item => {
+      const bounds = item.getBoundingClientRect();
+      return bounds.left <= center && bounds.right >= center;
+    });
+    if (column) boardStatus.value = boardSelection = column.dataset.stage;
+  };
+  board.addEventListener('scrollend', syncBoardStage);
   queue.replaceChildren(board);
   return () => {
-    board.scrollLeft = horizontalOffset;
-    for (const entries of board.querySelectorAll('.board-entries')) {
-      if (focusedColumn === entries.dataset.column && entries.tabIndex === 0) entries.focus({preventScroll:true});
-      entries.scrollTop = offsets.get(entries.dataset.column) ?? 0;
+    const visibleStage = anchor?.stage ?? (mobileBoard.matches ? boardSelection : null);
+    const column = visibleStage && board.querySelector('[data-stage="' + visibleStage + '"]');
+    if (column) {
+      const offset = mobileBoard.matches ? 0 : (anchor?.offset ?? 0);
+      board.scrollLeft += column.getBoundingClientRect().left - board.getBoundingClientRect().left - offset;
     }
+    for (const entries of board.querySelectorAll('.board-entries:not([hidden])')) {
+      entries.scrollTop = boardVerticalOffsets.get(entries.dataset.column) ?? 0;
+    }
+    if (focusKind && focus) {
+      const target = board.querySelector('[data-stage="' + focus.dataset.stage + '"] ' + focusKind);
+      if (target && !target.hidden) target.focus({preventScroll:true});
+    }
+    syncBoardStage();
   };
 }
 const foldingCards = new WeakMap();
@@ -3812,7 +3974,7 @@ function renderJobs(force = false, revealJob = null, filtering = false) {
     queued: active.filter(job => job.state === 'Queued' && !job.error),
     review: history.filter(job => job.state === 'Complete'),
   };
-  const current = JSON.stringify([filter, jobs, workerOptions, role, rendererID, search, layout, showPreviews, canOpenFolder, visibleLimit, jobSort, boardSelection]);
+  const current = JSON.stringify([filter, jobs, workerOptions, role, rendererID, search, layout, showPreviews, canOpenFolder, visibleLimit, jobSort]);
   if (!force && previous === current) return;
   if (jobInspection || prioritySelection) {
     refreshAfterJobPanel = true;
@@ -3840,7 +4002,8 @@ function renderJobs(force = false, revealJob = null, filtering = false) {
     button.setAttribute('aria-pressed', String(selected));
   }
   if (!force && queue.contains(document.activeElement) &&
-      document.activeElement.matches('button, select, input, summary, a')) return;
+      document.activeElement.matches('button, select, input, summary, a') &&
+      !document.activeElement.matches('.board-stage-toggle')) return;
   const focusedShortcut = document.activeElement?.closest('.job-shortcuts > button');
   const focusedJob = focusedShortcut?.closest('[data-job]')?.dataset.job;
   previous = current;
@@ -3893,6 +4056,11 @@ function renderJobs(force = false, revealJob = null, filtering = false) {
     }
   }
   restoreBoardScroll?.();
+  if (revealJob && layout === 'board') {
+    boardSelection = boardGroup(revealJob);
+    boardStatus.value = boardSelection;
+    jumpToBoardColumn();
+  }
   if (focusedJob) {
     const card = queue.querySelector('[data-job="' + CSS.escape(focusedJob) + '"]');
     const shortcut = card?.querySelector('.job-shortcuts [data-job-entry="' +
@@ -3900,6 +4068,66 @@ function renderJobs(force = false, revealJob = null, filtering = false) {
     (shortcut || card?.querySelector('.job-fold') || queue).focus({preventScroll:true});
   }
 }
+function formatQueueDuration(seconds) {
+  const minutes = Math.ceil(seconds / 60);
+  if (!minutes) return '0 min';
+  if (minutes < 60) return minutes + 'm';
+  const hours = Math.floor(minutes / 60);
+  const rest = minutes % 60;
+  return hours + 'h' + (rest ? ' ' + rest + 'm' : '');
+}
+
+function queueForecastCopy(forecast) {
+  if (!forecast || (forecast.remaining_seconds == null &&
+      !forecast.unknown_count && !forecast.blocked_count && !forecast.paused_count)) return null;
+  const time = seconds => (forecast.approximate ? '≈' : '') + formatQueueDuration(seconds);
+  const partial = forecast.unknown_count > 0 || forecast.uncertain_capacity;
+  const label = forecast.remaining_seconds == null ? 'Awaiting estimates'
+    : time(forecast.remaining_seconds) + ' left' + (partial ? ' · partial' : '');
+  const lines = [
+    forecast.combined_seconds == null ? 'Combined render time unavailable'
+      : time(forecast.combined_seconds) + ' combined render time',
+    forecast.unknown_count ? forecast.unknown_count + ' awaiting render timings or worker availability' : '',
+    forecast.uncertain_capacity && !forecast.unknown_count ? 'Some worker release times are unknown' : '',
+    forecast.blocked_count ? forecast.blocked_count + ' blocked' : '',
+    forecast.paused_count ? forecast.paused_count + ' paused' : '',
+  ].filter(Boolean);
+  return {label, lines};
+}
+
+function showQueueForecast(forecast) {
+  const control = document.querySelector('#queue-forecast');
+  const copy = queueForecastCopy(forecast);
+  control.hidden = !copy;
+  if (!copy) {
+    control.open = false;
+    return;
+  }
+  const label = control.querySelector('summary');
+  const details = control.querySelector('.queue-forecast-details');
+  if (label.textContent !== copy.label) label.textContent = copy.label;
+  const description = copy.lines.join('. ') + '.';
+  if (description !== control.dataset.description) {
+    control.dataset.description = description;
+    details.replaceChildren(...copy.lines.map(line => element('div', line)));
+  }
+  label.dataset.tip = control.open ? '' : description;
+}
+const queueForecastControl = document.querySelector('#queue-forecast');
+queueForecastControl.addEventListener('toggle', () => {
+  queueForecastControl.querySelector('summary').dataset.tip = queueForecastControl.open
+    ? '' : queueForecastControl.dataset.description || '';
+});
+queueForecastControl.addEventListener('keydown', event => {
+  if (event.key === 'Escape' && queueForecastControl.open) {
+    queueForecastControl.open = false;
+    queueForecastControl.querySelector('summary').focus();
+  }
+});
+document.addEventListener('pointerdown', event => {
+  if (!queueForecastControl.contains(event.target)) queueForecastControl.open = false;
+});
+
 async function refreshJobs(force = false) {
   const result = await request('/jobs');
   document.querySelector('#queue-refresh-status').hidden = true;
@@ -3966,21 +4194,24 @@ function showWorkers(status) {
   const rendering = worker => worker.rendering ?? worker.frame != null;
   const compatible = worker => !worker.version || !status.manager_version || worker.version === status.manager_version;
   const ready = worker => worker.online && (!worker.packed_only || worker.deferred_available) && !rendering(worker) && !worker.draining && !worker.paused && compatible(worker);
-  const readyCount = helpers.filter(ready).length;
-  document.querySelector('#ready-worker-count').textContent = readyCount + ' / ' + (status.workers || []).length;
+  const localWorker = status.local_worker;
+  const readyCount = helpers.filter(ready).length + Number(!!localWorker?.ready);
+  const totalCount = helpers.length + Number(!!localWorker?.capable);
+  document.querySelector('#ready-worker-count').textContent = readyCount + ' / ' + totalCount;
   document.querySelector('#ready-workers').hidden = false;
   const onlineCount = helpers.filter(worker => worker.online).length;
-  const summary = helpers.length ? [
-    readyCount + ' ready',
-    helpers.filter(worker => worker.online && rendering(worker)).length + ' rendering',
-    (helpers.length - onlineCount) + ' offline'
-  ].join(' · ') : 'No remote workers connected yet.';
+  const busyCount = helpers.filter(worker => worker.online && rendering(worker)).length + Number(!!localWorker?.busy);
+  const pausedCount = Number(!!localWorker?.capable && !localWorker.ready && !localWorker.busy);
+  const summary = totalCount ? [
+    readyCount + ' ready', busyCount + ' rendering', (helpers.length - onlineCount) + ' offline',
+    pausedCount ? pausedCount + ' unavailable' : ''
+  ].filter(Boolean).join(' · ') : 'No remote workers connected yet.';
   document.querySelector('#worker-summary').textContent = summary;
   if (connection.textContent !== 'Online') connection.textContent = 'Online';
   connection.dataset.online = 'true';
   workersList.hidden = false;
   const current = JSON.stringify([
-    status.manager_name, status.manager_version, status.renderer_name, status.studio_rendering,
+    status.manager_name, status.manager_version, status.renderer_name, status.studio_rendering, status.local_worker,
     role, strictPairing, helpers
   ]);
   if (current === previousWorkers || confirmDialog.open || workerEdit.open) return;
@@ -3988,6 +4219,8 @@ function showWorkers(status) {
     .map(details => details.parentElement.dataset.worker));
   const local = element('li');
   local.append(element('span', status.manager_name || 'Queue host', 'worker-name'), element('small', status.manager_version ? 'Queue host · ' + (status.renderer_name || 'Blender') + ' ' + status.manager_version : 'Queue host'));
+  if (localWorker?.capable) local.append(element('small', localWorker.busy ? 'Rendering'
+    : localWorker.ready ? 'Ready to render' : 'Unavailable'));
   if (status.studio_rendering) local.append(element('small', studioRenderingLabel(status.studio_rendering)));
   workersList.replaceChildren(local, ...helpers.slice().sort((a, b) =>
     Number(b.online) - Number(a.online) || Number(rendering(b)) - Number(rendering(a))
@@ -4519,11 +4752,13 @@ async function poll() {
       workerRefreshStatus.hidden = false;
     }
     if (activePanel === 'queue' || (setup.open && setupStep === 'test')) {
+      const forecast = status.capabilities?.queue_forecast ? request('/queue-forecast').catch(() => null) : null;
       await refreshJobs().catch(() => {
         const message = document.querySelector('#queue-refresh-status');
         message.textContent = 'Queue could not refresh. Retrying…';
         message.hidden = false;
       });
+      showQueueForecast(await forecast);
     }
     updateSetupStatus();
     if (!setupLaunchChecked && activePanel === 'queue') {
@@ -4540,6 +4775,7 @@ async function poll() {
     workersList.hidden = true;
     document.querySelector('#worker-refresh-status').hidden = true;
     document.querySelector('#ready-workers').hidden = true;
+    showQueueForecast(null);
     document.querySelector('#worker-summary').textContent = 'Worker status unavailable.';
     connection.dataset.online = 'false';
     connection.textContent = error.status === 502 ? 'Team host unavailable' : error.status === 403 ? 'Team access unavailable' : 'Manager disconnected';
@@ -4964,7 +5200,7 @@ function syncCompactQueue() {
     const labels = {all:'All jobs',attention:'Needs attention',rendering:'Rendering',queued:'Queued',review:'Ready to review',done:'Done'};
     option.textContent = labels[option.value] + ' (' + counts[option.value] + ')';
   }
-  stageField.hidden = compactQueueMode || layout !== 'board';
+  stageField.hidden = layout !== 'board' || !jobs.length;
   openControls.dataset.active = String(filter !== 'all' || !!search || jobSort !== 'queue');
   const currentLabel = {all:'All jobs',attention:'Needs attention',rendering:'Rendering',queued:'Queued',review:'Ready to review',done:'Done'}[filter];
   openControls.setAttribute('aria-label', 'Queue controls · ' + currentLabel);

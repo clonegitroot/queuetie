@@ -41,6 +41,10 @@ Click **Open output folder** on a rendered job to reveal its destination on the 
 
 On macOS, **Open Workers** in the launcher goes directly to pairing and controls for this computer. The Workers page uses the computer name by default and adds a suffix when names collide. To set a persistent display name, open a worker’s settings and choose **Rename**. Settings groups shared folders and advanced rendering, team access, appearance, and updates.
 
+Open the queue forecast for combined render time and counts of blocked, paused, or unmeasured jobs. On Board, empty stages collapse automatically. A manual choice stays with that queue. On a phone, swipe between stages or use **Queue controls → Jump to stage**.
+
+Use **Copy path** on a job card or in **Job details → Output**. If the dashboard has no mapping for your computer, **Copy original path** copies the manager’s path. In **Job details → Tasks**, Render settings sit above Frame breakdown. When a job is rendering, the inspector shows its estimated remaining time as timings become available. Ready to review and Done show the actual end and duration.
+
 ## Render a shot
 
 A fresh local Blender queue opens the setup wizard. Choose **One machine** to work and render on the same computer, **My own machines** to add helpers, or **Studio with a server** if a dedicated computer hosts the shared queue. You can reopen it from **Settings → Setup wizard**.

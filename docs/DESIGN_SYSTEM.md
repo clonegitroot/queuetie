@@ -69,7 +69,7 @@ Use 12 px card padding, 8 px section gaps and 16 px major gaps. Header, sheets, 
 
 ## Single mobile filter entry
 
-The compact Queue row contains List/Board and the Queue controls icon. Status filtering, All jobs, Search and Sort live inside the sheet. No separate mobile status or stage dropdown is shown. Status selection filters cards in place and reveals its Board column. Keep all five column headings and horizontal navigation. The icon indicates active filtering, search or non-default sort and exposes the current filter through its accessible label and tooltip.
+The compact Queue row contains List/Board and the Queue controls icon. Status filtering, All jobs, Search and Sort live inside the sheet. Board also offers Jump to stage inside the sheet. It moves to a stage without filtering its cards. Status selection filters cards in place and reveals its Board column. Keep all five column headings and horizontal navigation. The icon indicates active filtering, search or non-default sort and exposes the current filter through its accessible label and tooltip.
 
 ## Mobile title and queue switching
 
@@ -80,4 +80,11 @@ Align Render queue with List/Board and Queue controls in one row. On mobile repl
 
 Place up to three configurable shortcut icons and the always-present Job details icon in one trailing row beneath the expanded card content. Keep names and focus tooltips available, and use the shared 44 px icon targets. Preferences apply to the current dashboard connection in this browser.
 
-On mobile, each Board column fills the scrollport with a gutter between snapped columns. Preserve horizontal touch navigation and reveal the selected stage after a filter change.
+Board order is Attention, Queued, Rendering, Ready to review and Done. Keep each heading and total visible when its stage is closed. Automatically close empty stages until they receive work. Remember manual expansion choices per queue. The desktop uses narrower tracks for closed stages and stable scroll gutters in expanded columns.
+
+On mobile, every Board column fills the scrollport with a gutter between snapped columns, including closed stages. Preserve horizontal touch navigation and reveal the selected stage after a filter change. Tapping the heading expands or collapses that stage.
+
+
+## Render controls and Settings
+
+Group batch modes into one row of icon buttons with accessible names and tooltips. Show the selected mode beside the group, with a description at phone widths. Show the frame count only for Fixed. Keep controls at least 44 px on touch layouts and align the Pause, Resume and Copy path icons with other card actions. In Settings, show the selected shortcuts in card order alongside the saved controls.

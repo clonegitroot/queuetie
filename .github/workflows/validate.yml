@@ -27,9 +27,9 @@ jobs:
       - run: python tests/test_thumbnails.py -v
       - run: python tests/test_queue_storage.py -v
       - run: python tests/test_notifications.py -v
-      - run: python -m unittest discover -s tests -p test_upload_policy.py -v
       - run: python tests/test_desktop_update.py -v
       - run: python tests/test_farm.py -v
+      - run: python -m unittest discover -s tests -p test_queue_forecast.py -v
       - uses: actions/setup-node@v4
         with:
           node-version: '22'

@@ -1,10 +1,58 @@
 # Progress
 
+## 2026-12-19 — Integrated queue dashboard acceptance (open)
+
+The same disposable 305-job queue exercised the partial queue forecast, Board, Copy path, queue defaults, per-job batch controls and the job inspector. At 1280 px, expanding and collapsing a job left Board tracks unchanged. At 320 px the stage picker snapped Rendering to a full-width 288 px track. The forecast breakdown fit the phone viewport, Copy path reported success, and the per-job Fixed value saved on desktop persisted on phone. The inspector updated from estimated timing to actual timing when polling saw Ready to review and kept Frame breakdown open. At 390 px in the light theme, saving the Smart default and reopening the completed inspector passed without horizontal overflow. iPhone 17e Simulator Safari on iOS 27.2 rendered the live Queue and forecast. The interaction checks used the in-app desktop browser at responsive widths.
+
+The integrated phone check exposed a 36 px height on the inspector batch buttons. The style now provides 44 × 44 px mode targets and a 44 px Save target in the inspector. The macOS and Linux Validate lanes now explicitly run the forecast regressions.
+
+**Automated checks.** All 172 Python tests passed on macOS with installed Blender, including the mapped-share case. All 13 dashboard tests passed. Python compilation, inline JavaScript syntax, release shell syntax and macOS plist validation passed.
+
+**Before release.** Verify physical-phone touch, swipe and clipboard behavior. Check the Windows and Linux dashboards and clipboard, native browser zoom and system reduced motion, and forecast calibration on mixed physical workers. Reconcile this source snapshot with the last shipped ref and choose the next release version. Run Validate on the reviewed release commit, verify the installers and archive checksums, and rehearse the updater with the prepared runtime before publishing. Verify the release assets, live updater and both Vibes locales after publication.
+
+## 2026-12-19 — Job details and timing
+
+Render settings appear above Frame breakdown. The breakdown starts closed for each job and keeps its open state while the inspector refreshes. Rendering shows the start, estimated remaining time and estimated end when available. Jobs with a completed render show the actual end and duration. Stale estimates are hidden after pause, failure or completion.
+
+**Checks.** All 13 dashboard tests and the inline JavaScript syntax check passed. On macOS, the disposable dashboard showed the correct Rendering, Ready to review and Done timing fields at 1280 and 320 CSS pixels without inspector horizontal overflow. An open breakdown stayed open as live polling changed Rendering to Ready to review. Opening another job started with its breakdown closed. Native phone hardware was outside this browser viewport check. The manager data and API need no migration.
+
+## 2026-12-19 — Render controls and Settings (open)
+
+Queue defaults and per-job render settings now share an icon selector for Unlimited, Fixed, Smart and Super Smart. The selected mode has a visible label. Arrow keys move through the selector and only Fixed shows a frame count. Older managers without the Super Smart setting offer the three supported modes. Pending selections survive dashboard refreshes, and default drafts follow the selected queue.
+
+New browser shortcut layouts include Copy path. Existing layouts keep their selected actions and order. The card and Output inspector resolve the same platform path and label the original-path fallback. The inspector Pause and Resume controls use the same accessible icons as the cards. Settings uses the shared spacing scale and previews the selected shortcut icons.
+
+**Checks.** Twelve dashboard tests passed, including legacy mode handling, draft isolation, platform resolution on macOS, Windows, Linux and iPhone, original-path fallback and clipboard denial. Inline JavaScript syntax and Python compilation passed. On the disposable macOS dashboard at 1280, 320 and 390 CSS pixels, verified 44 px mode and Copy path targets, no page overflow, keyboard mode selection, persisted queue defaults and shortcut order, a saved per-job Fixed value, and Copy path feedback from the List, Board and Output panel. Verified Pause and Resume from the phone-width Board. Captures used synthetic data in the light and dark themes.
+
+**Migration and remaining acceptance.** The current settings API and browser preference format carry the new actions without a queue migration. Physical-phone touch and native Windows and Linux clipboard checks remain open.
+
+## 2026-12-19 — Board stage stability (open)
+
+Board stages now appear in this order: Attention, Queued, Rendering, Ready to review and Done. Empty stages close automatically and reopen when work arrives. Manual choices are stored per queue and override automatic behavior. Headings retain their total counts during search. Desktop stages use stable track sizes and scroll gutters. Mobile stages use one full-width track each and the Queue controls sheet can jump to any stage, including a closed one.
+
+**Checks.** On macOS with a 305-job disposable queue, expanding and collapsing a long-name job moved all desktop column edges by 0 CSS px at 1280 px. At 320 px, expanding a Done job left all five 288 px tracks and the 1184 px horizontal offset unchanged. At 390 px, the browser's horizontal gesture moved from Queued to Rendering and snapped the sole visible stage at the left edge of the 358 px scrollport. The picker jumped directly to collapsed and expanded stages. Live polling opened Rendering at one job and closed it again at zero. A manually closed Attention stage stayed closed when its count grew from one to two. Verified keyboard disclosure and focus, reload persistence, a no-match search, pointer drag reorder and keyboard reorder. Eleven dashboard tests, inline JavaScript syntax and Python compilation passed.
+
+**Migration and remaining acceptance.** Collapse preferences are local to the browser. The queue database needs no migration. Physical-phone touch, native Windows and Linux dashboards, and live mixed-platform coverage remain open. Job details remain a later milestone.
+
+## 2026-12-19 — Queue forecast and worker counts (open)
+
+The Queue heading shows projected time to finish and opens a breakdown by hover, keyboard or tap. The breakdown shows combined render time and counts jobs omitted for missing timings, blocked jobs and paused jobs. Approximate values use ≈. An empty queue has no estimate, and a queue with active work but no usable durations shows **Awaiting estimates**. Forecasting uses the entire authorized queue regardless of Board and List filters.
+
+The manager overlays projected job order on a snapshot of compatible workers, current owners, retry delays and output directory occupancy. Live jobs reuse the existing ETA and Super Smart tail. Inferred work uses recent same-job timings and can reuse history from an identical managed requeue snapshot on a matching executor. Missing timings and uncertain releases reduce forecast coverage. The forecast serializes use of busy lanes through the estimated job finish, so it can miss capacity released early by an individual lane. Unmeasured queued jobs and restart or transfer costs without evidence can also move the actual finish outside the estimate. The worker summary counts the render-enabled manager once and excludes a busy or unavailable manager from ready capacity.
+
+**Migration.** The forecast route uses the existing authorized queue scope, including saved team connections. Its cached calculations are read-only and expire after two seconds. The existing jobs array and saved queue schema need no migration. Older managers keep serving the dashboard with the estimate hidden.
+
+**Checks.** Nine Python forecast cases and ten dashboard tests passed on macOS with Python 3.12. The deterministic fixture verified 3h to finish and 6h combined on three workers, and 6h for both on one worker. Tests also checked unequal speeds, reload costs, managed history, lost capacity, retained frames and read-only database state. The targeted loopback runs passed for desktop and studio worker counts and for a live forecast that refined after a manager restart while preserving frame bytes and rejecting a stale grant. The full regression run completed with 168 tests and one optional Blender case skipped. That mapped-share case passed separately with the installed Blender. The nine forecast cases and two targeted loopback runs passed again against the final forecast code. In both themes with 305 synthetic jobs, keyboard and pointer opened the breakdown at 1280 and 320 CSS pixels. Escape dismissed it, the mobile target measured 44 px, and the page had zero horizontal overflow at both sizes. A fresh forecast request took 9.74 ms in that fixture. Twenty-five successive cached HTTP reads shared one snapshot and took 0.22 ms median and 0.33 ms maximum. With 305 unfinished jobs and one simulated local worker, three fresh HTTP reads took 27.78–47.91 ms and 25 cached reads took 0.27 ms median and 0.59 ms maximum.
+
+**Follow-up checks.** The forecast opened by keyboard and closed with Escape in a 2× CSS zoom fixture without horizontal overflow. Its disclosure used a zero-second transition and opened in the simulated reduced-motion fixture. All nine forecast tests passed again.
+
+**Remaining acceptance.** Physical touch, native browser zoom and system reduced-motion settings, native Windows and Linux, and forecast calibration over a physically mixed farm remain open.
+
 ## 0.4.15 queue refresh repair
 
 Super Smart's additive fields were only created for unversioned queues. Existing schema 4 queues could start 0.4.15 but fail to list jobs with `KeyError: 'super_smart'`. The joined workstation reported HTTP 502 because the host closed the request. The manager now applies the additive migration on every supported queue startup. The schema version stays at 4 and existing job settings and outputs are preserved.
 
-Verified on the affected Windows host with a backed-up runtime module and a full launcher stop/start. The host displayed 34 existing jobs and the joined macOS workstation returned all 34 through its job endpoint. One existing job still showed its earlier failure and was left available to retry. The checked-in repair still needs a public maintenance release.
+Verified on the affected Windows host with a backed-up runtime module and a full launcher stop/start. The host displayed 34 existing jobs and the joined macOS workstation returned all 34 through its job endpoint. One existing job still showed its earlier failure and was left available to retry. Published [0.4.16](https://github.com/clonegitroot/queuetie/releases/tag/v0.4.16) from `64bcf4f4e94c05bf506f079a188787936efffe61`. All five GitHub jobs passed and nine downloaded packages matched their checksums. The exact runtime upgraded a disposable 0.4.14 queue and preserved its saved job, frame bytes and timestamp. The stable updater detected 0.4.16, and both Vibes locales were updated after private backups.
 
 ## 0.4.15 stable publication
 

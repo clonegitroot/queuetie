@@ -94,27 +94,38 @@ test('shows assigned job without replacing worker state', () => {
 
 test('task size drafts survive row refreshes and clear after saving only that job', async () => {
   const start = dashboard.indexOf('const batchDrafts');
-  const ctx = vm.createContext({element});
-  vm.runInContext(dashboard.slice(start, dashboard.indexOf("request('/render-settings').then(settings", start)), ctx);
+  const ctx = vm.createContext({element, cardIcon() {}});
+  vm.runInContext(dashboard.slice(start, dashboard.indexOf("function showDefaultBatch", start)), ctx);
+  const number = form => form.children[3].children[0];
   const make = id => ctx.batchControl('Size', 4, async () => {}, id);
   const form = make('a');
-  form.children[1].value = '23';
-  form.children[1].oninput();
-  assert.equal(make('b').children[1].value, 4);
+  number(form).value = '23';
+  number(form).reportValidity = () => true;
+  number(form).oninput();
+  assert.equal(number(make('b')).value, 4);
   const restored = make('a');
-  assert.equal(restored.children[1].value, '23');
+  number(restored).reportValidity = () => true;
+  assert.equal(number(restored).value, '23');
   await restored.onsubmit({preventDefault() {}});
-  assert.equal(make('a').children[1].value, 4);
+  assert.equal(number(make('a')).value, 4);
 
   const submissions = [];
   const smart = ctx.batchControl('Size', -1, (...args) => submissions.push(args), 'smart', true);
-  const choice = smart.children[2].children[0];
-  assert.equal(choice.checked, true);
-  choice.checked = false;
-  choice.onchange();
+  const radios = smart.children[0].children;
+  assert.equal(radios.length, 4);
+  assert.equal(smart.children[1].textContent, 'Super Smart');
+  assert.equal(number(smart).hidden, true);
+  radios[2].onclick();
   await smart.onsubmit({preventDefault() {}});
   assert.equal(submissions[0][0], 'smart');
   assert.equal(submissions[0][1].super_smart, 0);
+  radios[3].onclick();
+  await smart.onsubmit({preventDefault() {}});
+  assert.equal(submissions[1][1].super_smart, 1);
+  const legacy = ctx.batchControl('Size', -1, (...args) => submissions.push(args));
+  assert.equal(legacy.children[0].children.length, 3);
+  await legacy.onsubmit({preventDefault() {}});
+  assert.deepEqual(Object.keys(submissions[2][1]), []);
 });
 
 test('job cards group output controls and separate primary actions from secondary actions', async () => {
@@ -146,8 +157,8 @@ test('job cards group output controls and separate primary actions from secondar
     const shortcuts = find(card, node => node.className === 'job-shortcuts');
     const icons = shortcuts.children.map(node => node.dataset.cardIcon);
     if (['Rendering', 'Queued', 'Paused'].includes(state)) {
-      assert.deepEqual(icons, ['frames', state === 'Paused' ? 'resume' : 'pause', 'priority', 'details']);
-    } else assert.deepEqual(icons, ['frames', 'details']);
+      assert.deepEqual(icons, ['frames', state === 'Paused' ? 'resume' : 'pause', 'copyPath', 'details']);
+    } else assert.deepEqual(icons, ['frames', 'copyPath', 'details']);
     assert.ok(find(card, node => node.className === 'job-actions'));
   }
   const queued = context.jobCard({...model, state:'Queued'});
@@ -181,7 +192,7 @@ test('job cards group output controls and separate primary actions from secondar
   assert.equal(progress.max, 20);
   const timing = find(expanded, node => node.className === 'job-timing');
   assert.deepEqual(timing.children.filter(node => node.tag === 'dt').map(node => node.textContent),
-    ['Render started', 'Render ended', 'Elapsed duration']);
+    ['Render ended', 'Actual duration']);
   assert.equal(timing.children.at(-1).textContent, '1 h 2 min 4 s');
   const starting = context.jobCard({...model, state:'Rendering', frames:[]});
   const startingProgress = find(starting, node => node.tag === 'progress');
@@ -276,4 +287,95 @@ test('complexity chart preserves peaks, worker colors and selected frame across 
   assert.match(detail.textContent, /Frame 801 .*Forecast 3.00 s .*Actual 2.00 s/);
   actions.children[1].onclick();
   assert.equal(slider.max, 1448);
+});
+
+test('counts a render-enabled queue host once and excludes a busy host from ready workers', () => {
+  const {context, summary, workersList} = fixture();
+  context.showWorkers({...status, local_worker: {capable:true, busy:true, ready:false}});
+  assert.equal(summary.textContent, '1 ready · 1 rendering · 1 offline');
+  assert.equal(workersList.children.length, 3);
+  assert.equal(workersList.children[0].children[2].textContent, 'Rendering');
+  context.showWorkers({...status, local_worker: {capable:true, busy:false, ready:true}});
+  assert.equal(summary.textContent, '2 ready · 0 rendering · 1 offline');
+  context.showWorkers({...status, local_worker: {capable:false, busy:false, ready:false}});
+  assert.equal(summary.textContent, '1 ready · 0 rendering · 1 offline');
+});
+
+test('queue forecast distinguishes parallel finish from cumulative duration', () => {
+  const context = vm.createContext({});
+  vm.runInContext(dashboard.slice(dashboard.indexOf('function formatQueueDuration('),
+    dashboard.indexOf('function showQueueForecast(')), context);
+  const copy = context.queueForecastCopy({
+    remaining_seconds: 10800, combined_seconds: 21600, approximate: true,
+    unknown_count: 1, blocked_count: 2, paused_count: 3,
+  });
+  assert.equal(copy.label, '≈3h left · partial');
+  assert.deepEqual(Array.from(copy.lines), ['≈6h combined render time',
+    '1 awaiting render timings or worker availability', '2 blocked', '3 paused']);
+  assert.equal(context.queueForecastCopy({remaining_seconds:null, unknown_count:1}).label, 'Awaiting estimates');
+  assert.equal(context.queueForecastCopy({remaining_seconds:null}), null);
+});
+
+test('Board stage order and collapse choices follow queue membership and saved overrides', () => {
+  const values = {
+    'board-stage-v1-local': '{"Queued":false,"Rendering":true,"Finished":"false","Unknown":true}',
+    'board-stage-v1-team': '{"Queued":true}',
+    'board-stage-v1-bad': '{',
+  };
+  const ctx = vm.createContext({preference: (key, fallback) => values[key] || fallback});
+  const columns = dashboard.slice(dashboard.indexOf('const boardColumns = '),
+    dashboard.indexOf('const boardStatus = '));
+  const prefs = dashboard.slice(dashboard.indexOf('function readBoardStageChoices('),
+    dashboard.indexOf('const mobileBoard = '));
+  vm.runInContext(columns + prefs, ctx);
+  const state = expression => vm.runInContext(expression, ctx);
+  assert.deepEqual(Array.from(state('boardColumns.map(([key]) => key)')),
+    ['Attention', 'Queued', 'Rendering', 'Complete', 'Finished']);
+  assert.equal(state('boardStageOpen("Queued", 2, readBoardStageChoices("local"))'), false);
+  assert.equal(state('boardStageOpen("Rendering", 0, readBoardStageChoices("local"))'), true);
+  assert.equal(state('boardStageOpen("Finished", 0, readBoardStageChoices("local"))'), false);
+  assert.equal(state('boardStageOpen("Finished", 1, readBoardStageChoices("local"))'), true);
+  assert.equal(state('boardStageOpen("Queued", 0, readBoardStageChoices("team"))'), true);
+  assert.equal(state('boardStageOpen("Queued", 0, readBoardStageChoices("bad"))'), false);
+});
+
+
+test('Copy path resolves the browser platform, labels fallback and reports clipboard denial', async () => {
+  const ctx = vm.createContext({});
+  vm.runInContext(dashboard.slice(dashboard.indexOf('function outputPlatform('),
+    dashboard.indexOf('function jobTiming(')), ctx);
+  const job = {output_folder:'/studio/original', output_paths:{
+    macos:'/Volumes/Studio/render', windows:'Z:/Studio/render', linux:'/mnt/studio/render',
+  }};
+  const paths = [];
+  const clipboard = {async writeText(path) { paths.push(path); }};
+  const status = {};
+  for (const [platform, expected] of [['MacIntel', job.output_paths.macos], ['Win32', job.output_paths.windows],
+    ['Linux x86_64', job.output_paths.linux], ['iPhone', job.output_paths.macos], ['', job.output_folder]]) {
+    await ctx.copyOutputPath(ctx.resolveOutputPath(job, ctx.outputPlatform({platform})), clipboard, status);
+    assert.equal(paths.at(-1), expected);
+  }
+  assert.equal(ctx.outputPlatform({platform:'Linux armv8', userAgent:'Android 15'}), '');
+  assert.equal(status.textContent, 'Original folder path copied.');
+  await ctx.copyOutputPath(ctx.resolveOutputPath(job, 'macos'),
+    {async writeText() { throw Error('Denied'); }}, status);
+  assert.match(status.textContent, /Clipboard unavailable.*Job details/);
+});
+
+test('job timing switches from live remaining time to actual duration', () => {
+  const ctx = vm.createContext({element: (...args) => Object.assign(element(...args), {classList:{add(){}}})});
+  vm.runInContext(dashboard.slice(dashboard.indexOf('function jobTiming('), dashboard.indexOf('function jobCard(')), ctx);
+  const job = {state:'Rendering', render_started_at:100, estimated_render_ended_at:400, estimated_render_seconds:300};
+  const fields = j => ctx.jobTiming(j, 340).children.map(node => node.textContent);
+  assert.deepEqual(fields(job).filter((value, i) => i % 2 === 0),
+    ['Render started', 'Estimated remaining', 'Estimated end']);
+  assert.equal(fields(job)[3], '1 min 0 s');
+  assert.equal(fields({...job, measuring_sample_frames:true})[3], 'Measuring sample frames…');
+  for (const state of ['Paused', 'Failed', 'Queued']) assert.equal(fields({...job, state}).length, 0);
+  for (const state of ['Complete', 'Finished']) {
+    const actual = fields({...job, state, render_ended_at:350});
+    assert.deepEqual(actual.filter((value, i) => i % 2 === 0), ['Render ended', 'Actual duration']);
+    assert.equal(actual[3], '4 min 10 s');
+  }
+  assert.equal(fields({...job, state:'Finished', render_ended_at:null}).length, 0);
 });

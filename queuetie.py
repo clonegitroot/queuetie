@@ -1606,6 +1606,218 @@ def matching_workers(workers, version, output_format, target, batched, assets):
                                    (assets or {}).get("manifest", {}).get("mode") == "managed")]
 
 
+def projected_render_duration(groups, speeds, startup):
+    """Project a job's task waves on the workers available at its start."""
+    if not groups or not speeds:
+        return None
+    if isinstance(groups, int):  # Smart divides work in proportion to measured speed.
+        rates = sorted((1 / seconds for seconds in speeds.values()), reverse=True)[:groups]
+        return groups / sum(rates) + max((startup.get(worker, 0) for worker in speeds), default=0)
+    lanes = {worker: 0. for worker in speeds}
+    for size in groups:
+        worker = min(lanes, key=lambda key: (lanes[key], speeds[key]))
+        lanes[worker] += size * speeds[worker] + startup.get(worker, 0)
+    return max(lanes.values())
+
+
+def project_queue(jobs, releases, now):
+    """A read-only projection of queue order on distinct worker slots."""
+    releases = dict(releases)
+    outputs = {}
+    combined = end = 0.
+    estimated = 0
+    uncertain_capacity = False
+    counts = dict(unknown_count=0, blocked_count=0, paused_count=0)
+    for job in jobs:
+        state = job["state"]
+        if state == "Paused":
+            counts["paused_count"] += 1
+            continue
+        if state == "Rendering":
+            duration = job["duration"]
+            for worker in job["owners"]:
+                releases[worker] = duration
+            outputs[job["output"]] = duration
+            finish = duration
+        else:
+            eligible = job["eligible"]
+            if not eligible or job["blocked"]:
+                counts["blocked_count"] += 1
+                continue
+            available = {worker: releases.get(worker, 0.) for worker in eligible}
+            uncertain_capacity |= any(at is None for at in available.values())
+            available = {worker: at for worker, at in available.items() if at is not None}
+            output_ready = outputs.get(job["output"], 0.)
+            durations_known = job["speeds"]
+            duration = finish = None
+            if available and output_ready is not None and durations_known:
+                start = max(min(available.values()), output_ready, job["retry_in"])
+                lanes = [worker for worker, at in available.items() if at <= start]
+                lanes = lanes[:(17 if None in lanes else 16)]
+                if all(worker in durations_known for worker in lanes):
+                    groups = job["groups"](len(lanes))
+                    if not isinstance(groups, int):
+                        lanes = lanes[:len(groups)]
+                    else:
+                        lanes = sorted(lanes, key=durations_known.__getitem__)[:groups]
+                    speeds = {worker: durations_known[worker] for worker in lanes}
+                    duration = projected_render_duration(groups, speeds, job["startup"])
+                    if duration is not None:
+                        finish = start + duration
+                        for worker in lanes:
+                            releases[worker] = finish
+                        outputs[job["output"]] = finish
+        if duration is None:
+            counts["unknown_count"] += 1
+        else:
+            estimated += 1
+            combined += duration
+            end = max(end, finish)
+    return dict(as_of=now, remaining_seconds=end if estimated else None,
+                combined_seconds=combined if estimated else None,
+                approximate=bool(estimated), uncertain_capacity=uncertain_capacity, **counts)
+
+
+def forecast_groups(job, missing, lanes):
+    if not missing:
+        return []
+    size = job["batch_size"]
+    if INDEPENDENT_FRAMES and size == -1:
+        return len(missing)
+    if not INDEPENDENT_FRAMES or size == 1:
+        return [1] * len(missing)
+    pending = set(missing)
+    groups = [len(pending.intersection(frames)) for frames in job_tasks(job)]
+    groups = [group for group in groups if group]
+    lanes = min(lanes, len(missing))
+    if len(groups) < lanes or (len(groups) == lanes and lanes > 1 and len(missing) == len(job_frames(job))):
+        return [(index + 1) * len(missing) // lanes - index * len(missing) // lanes
+                for index in range(lanes)]
+    return groups
+
+
+def forecast_speeds(db, job, executors, version, assets):
+    # A requeue hardlinks the project. Compare history only for an identical
+    # managed snapshot with the same renderer version and output settings.
+    source = None
+    folder = ROOT / job["id"]
+    if job["source_job_id"] and (assets or {}).get("manifest", {}).get("mode") == "managed":
+        original = ROOT / job["source_job_id"]
+        try:
+            if ((folder / renderer.PROJECT_FILENAME).samefile(original / renderer.PROJECT_FILENAME)
+                    and (folder / "assets.json").read_bytes() == (original / "assets.json").read_bytes()):
+                source = db.execute("""
+                    SELECT id FROM jobs WHERE id=? AND mode=? AND output_format=? AND allow_file_outputs=?
+                """, (job["source_job_id"], job["mode"], job["output_format"], job["allow_file_outputs"])).fetchone()
+        except OSError:
+            pass
+    timings = db.execute("""
+        SELECT job_id, worker, device, seconds FROM frame_measurements
+        WHERE job_id IN (?, ?) AND version=? AND seconds > 0
+          AND frame BETWEEN ? AND ? AND (frame - ?) % ? = 0
+        ORDER BY (job_id = ?) DESC, rowid DESC LIMIT 200
+    """, (job["id"], source[0] if source else job["id"], version,
+          job["start"], job["end"], job["start"], job["frame_step"], job["id"])).fetchall()
+    result = {}
+    for identity, name, device in executors:
+        samples = [row["seconds"] for row in timings if row["worker"] == name
+                   and (row["device"] == device or (identity is None and device is None and row["job_id"] == job["id"]))]
+        if samples:
+            result[identity] = median(samples[:5])
+    return result
+
+
+def forecast_missing_frames(db, identifier, frames, delivered):
+    delivered.update(row[0] for row in db.execute(
+        "SELECT frame FROM frame_grants WHERE job_id=? AND state='Published'", (identifier,)))
+    return [frame for frame in frames if frame not in delivered]
+
+
+def queue_forecast(db, pairing, workers, local, version, now):
+    jobs = []
+    releases = {worker["id"]: None for worker in workers if worker["rendering"]}
+    if local["busy"]:
+        releases[None] = None
+    active = pairing.running_jobs.copy()
+    unsettled = bool(active) and spare_capacity(active, pairing.broker) is None
+    local_owners = {row[0] for row in db.execute(
+        "SELECT job_id FROM attempts WHERE state='Running' AND executor='Manager'")}
+    rows = db.execute(f"""
+        SELECT * FROM jobs WHERE state IN ('Rendering', 'Queued', 'Paused')
+        ORDER BY CASE state WHEN 'Rendering' THEN 0 WHEN 'Queued' THEN 1 ELSE 2 END,
+                 retry_at > ?, {queue_state.QUEUE_ORDER}
+    """, (now,)).fetchall()
+    for row in rows:
+        job = dict(row)
+        identifier = job["id"]
+        forecast = {"state": job["state"], "duration": None, "owners": []}
+        jobs.append(forecast)
+        if job["state"] == "Paused":
+            continue
+        folder = ROOT / identifier
+        forecast.update(output=folder, eligible=[], blocked=False)
+        try:
+            forecast["output"] = job_output_folder(job).resolve()
+            if job["state"] == "Rendering":
+                frames = job_frames(job)
+                job["frames"] = [name for name in frame_files(folder) if name[6:-4].lstrip("-").isdigit()
+                                 and int(name[6:-4]) in frames]
+                job["total"] = len(frames)
+                owners = [worker for worker in workers if worker["job_id"] == identifier]
+                local_owner = identifier in local_owners
+                forecast["owners"] = ([None] if local_owner else []) + [worker["id"] for worker in owners]
+                job["assigned_machines"] = (["Manager"] if local_owner else []) + [worker["name"] for worker in owners]
+                job["finalizing"] = identifier in pairing.pending_finalizations
+                running = active.get(identifier, {})
+                allocation = running.get("_smart_allocation")
+                planned = {worker["id"] for worker in running.get("_workers", ())}
+                if running.get("_allow_local") and job["worker_target"] in ("", "local"):
+                    planned.add(None)
+                # The scheduler can have offers before a worker claims them.
+                # A slot with an unconfirmed release cannot host queued work.
+                if unsettled:
+                    for worker in planned.difference(forecast["owners"]):
+                        releases.setdefault(worker, None)
+                if any(not worker["online"] for worker in owners):
+                    continue
+                render_estimate(db, job, now, allocation)
+                if job.get("estimated_render_ended_at") is not None:
+                    forecast["duration"] = max(0., job["estimated_render_ended_at"] - now)
+                elif job["assigned_machines"] and not job["finalizing"]:
+                    executors = [(None, "Manager", pairing.forecast_local_device)] if local_owner else []
+                    executors.extend((worker["id"], worker["name"], worker["device"]) for worker in owners)
+                    speeds = forecast_speeds(db, job, executors, job["blender_version"] or version, None)
+                    if len(speeds) == len(executors):
+                        delivered = {int(name[6:-4]) for name in job["frames"]}
+                        missing = forecast_missing_frames(db, identifier, frames, delivered)
+                        startup = allocation.reload_seconds.copy() if allocation else {}
+                        forecast["duration"] = projected_render_duration(
+                            forecast_groups(job, missing, len(speeds)), speeds, startup)
+                continue
+            target = job["worker_target"]
+            assets = asset_settings(folder) if target != "local" else None
+            required = job["blender_version"] or version
+            output = "PNG" if job["mode"] == "test" else job["output_format"]
+            candidates = matching_workers(workers, required, output, target,
+                                          INDEPENDENT_FRAMES and job["batch_size"] != 1, assets) if target != "local" else []
+            allow_local = local["available"] and target in ("", "local") and required == version
+            executors = [(None, "Manager", pairing.forecast_local_device)] if allow_local else []
+            executors.extend((worker["id"], worker["name"], worker["device"]) for worker in candidates)
+            blocked = not executors or pairing.draining or pairing.dispatch_blocked
+            speeds = forecast_speeds(db, job, executors, required, assets) if not blocked else {}
+            missing = []
+            if speeds:
+                delivered = {int(name[6:-4]) for name in frame_files(folder) if name[6:-4].lstrip("-").isdigit()}
+                missing = forecast_missing_frames(db, identifier, job_frames(job), delivered)
+            forecast.update(eligible=[entry[0] for entry in executors], blocked=blocked,
+                            retry_in=max(0., job["retry_at"] - now), startup={}, speeds=speeds,
+                            groups=lambda lanes, job=job, missing=missing: forecast_groups(job, missing, lanes))
+        except (OSError, ValueError):
+            if job["state"] == "Queued":
+                forecast["blocked"] = True
+    return project_queue(jobs, releases, now)
+
+
 def pairing_match(pin, identifier, identity):
     digest = hashlib.sha256(f"{pin}:{identifier}:{identity}".encode()).hexdigest().upper()
     return digest[:5] + " " + digest[5:10]
@@ -2019,6 +2231,7 @@ def render_loop(blender, cycles_device, pairing, version, shutdown, workstation)
             if local and not local_device_resolved:
                 local_device = resolve_device(blender, cycles_device)
                 local_device_resolved = True
+                pairing.forecast_local_device = local_device or "SCENE"
             batched = INDEPENDENT_FRAMES and job["batch_size"] != 1
             assets = asset_settings(ROOT / job["id"])
             workers = job["_workers"]
@@ -2740,6 +2953,9 @@ class Pairing:
         self.broker = Broker(self.update_lease)
         self.active_jobs = set()
         self.running_jobs = {}
+        self.forecast_local_device = None
+        self.forecast_lock = threading.Lock()
+        self.forecast_snapshot = None
         self.active_sizes = {}
         self.replanning = {}
         self.handoff_pending = {}
@@ -3286,6 +3502,17 @@ def stage_studio_update(server, root, version):
 
 
 class Handler(BaseHTTPRequestHandler):
+    def local_worker(self):
+        station = self.server.workstation
+        capable = platform_name() in SUPPORTED_PLATFORMS and station.studio_rendering()
+        active = self.server.pairing.running_jobs.copy()
+        busy = LOCAL_RENDER.locked() or any(
+            job.get("_allow_local") and job["worker_target"] in ("", "local")
+            and (not job.get("_lanes") or (job["_lanes"][1] is not None and not job["_lanes"][1].done()))
+            for job in active.values())
+        available = capable and station.available()
+        return dict(capable=capable, busy=busy, available=available, ready=available and not busy)
+
     def team_session_cookie(self, token):
         return TEAM_COOKIE.format(token) + ("; Secure" if self.server.team.require_tls else "")
 
@@ -3384,7 +3611,7 @@ class Handler(BaseHTTPRequestHandler):
     def forward_team_queue(self, url):
         if self.team_client() or self.server.gateway_key:
             return False
-        reads = {"/notifications", "/jobs", "/workers", "/asset-mappings", "/render-settings", "/attempts", "/activity", "/profiles", "/job-progress"}
+        reads = {"/notifications", "/jobs", "/queue-forecast", "/workers", "/asset-mappings", "/render-settings", "/attempts", "/activity", "/profiles", "/job-progress"}
         writes = {"/upload-check", "/upload-policy", "/notifications", "/delete-job", "/jobs", "/asset-jobs", "/asset-check", "/queue-action", "/requeue", "/stop", "/worker-settings", "/revoke-worker", "/worker-command",
                   "/render-settings", "/scratch", "/asset-mappings"}
         allowed = (url.path in reads or url.path.startswith(("/files/", "/thumbs/"))) if self.command == "GET" else url.path in writes
@@ -3565,6 +3792,20 @@ class Handler(BaseHTTPRequestHandler):
                 return
             self.respond(200, {"enabled": self.server.workstation.studio_rendering()})
             return
+        if path == "/queue-forecast":
+            pairing = self.server.pairing
+            with pairing.forecast_lock:
+                cached = pairing.forecast_snapshot
+                if cached is None or monotonic() - cached[0] >= 2:
+                    workers = pairing.broker.snapshot() if pairing.listener else []
+                    with database() as db:
+                        summary = queue_forecast(db, pairing, workers, self.local_worker(),
+                                                 self.server.blender_version, time())
+                    pairing.forecast_snapshot = (monotonic(), summary)
+                else:
+                    summary = cached[1]
+            self.respond(200, summary)
+            return
         if path == "/workers":
             pairing = self.server.pairing
             workers = pairing.listed_workers()
@@ -3585,12 +3826,12 @@ class Handler(BaseHTTPRequestHandler):
                 queue_name = db.execute("SELECT queue_name FROM render_settings WHERE id = 1").fetchone()[0]
             self.respond(200, {"lan_enabled": pairing.listener is not None,
                                "queue_name": queue_name, "manager_app_version": VERSION,
-                               "capabilities": {"notifications": True, "super_smart": True},
+                               "capabilities": {"notifications": True, "super_smart": True, "queue_forecast": True},
                                "can_restart_manager": self.user()[1] == "admin" and not self.team_client(),
                                "secure_team_connections": self.server.team.require_tls,
                                "secure_worker_pairing": bool(pairing.strict and pairing.tls and not pairing.setup_error),
                                "lan_online": any(worker["online"] for worker in workers),
-                               "workers": workers, "manager_version": self.server.blender_version,
+                               "workers": workers, "local_worker": self.local_worker(), "manager_version": self.server.blender_version,
                                "renderer_name": renderer.DISPLAY_NAME, "renderer_id": renderer.MODULE_ID,
                                "strict_pairing": pairing.strict, "role": self.user()[1],
                                "nearby_workers": nearby,
