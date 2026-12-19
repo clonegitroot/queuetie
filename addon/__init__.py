@@ -117,6 +117,8 @@ class QUEUETIE_OT_submit(bpy.types.Operator):
     queue_default: bpy.props.BoolProperty(name="Use queue default", default=True)
     smart_tasks: bpy.props.BoolProperty(name="Smart task size", default=False,
                                         description="Split frames based on available workers and their render speeds")
+    super_smart: bpy.props.BoolProperty(name="Super Smart", default=False,
+                                        description="Sample the animation and give heavier sections to faster workers")
     frames_per_task: bpy.props.IntProperty(name="Frames per task", default=8, min=0, max=10000,
                                           description="Set a maximum per task or use zero to split frames evenly across available machines")
 
@@ -142,6 +144,8 @@ class QUEUETIE_OT_submit(bpy.types.Operator):
         row.prop(self, "smart_tasks")
         if not self.smart_tasks:
             row.prop(self, "frames_per_task")
+        elif not self.queue_default:
+            layout.prop(self, "super_smart")
         entry = context.preferences.addons.get(__package__)
         if not entry or entry.preferences.asset_mode == "shared":
             layout.prop(self, "ignore_missing_assets")
@@ -185,6 +189,8 @@ class QUEUETIE_OT_submit(bpy.types.Operator):
             arguments["priority"] = self.priority
         if not self.queue_default:
             arguments["batch_size"] = "smart" if self.smart_tasks else self.frames_per_task
+            if self.smart_tasks:
+                arguments["super_smart"] = int(self.super_smart)
         entry = context.preferences.addons.get(__package__)
         asset_mode = entry.preferences.asset_mode if entry else "shared"
         if self.ignore_missing_assets and asset_mode != "shared":
@@ -218,7 +224,10 @@ class QUEUETIE_OT_submit(bpy.types.Operator):
             panel.status = "Checking queue storage…"
             settings = Request(f"{manager}/render-settings", headers=auth_headers)
             with open_endpoint(settings, timeout=15) as response:
-                supported = "upload_policy" in json.load(response)
+                policy = json.load(response)
+            if arguments.get("super_smart") and not policy.get("capabilities", {}).get("super_smart"):
+                raise ValueError("This manager needs an update to use Super Smart.")
+            supported = "upload_policy" in policy
             if supported:
                 query = urlencode({"bytes": size, "snapshot": int(snapshot)})
                 check = Request(f"{manager}/upload-check?{query}", data=b"",

@@ -1,5 +1,7 @@
 """Recheck hard assignment constraints and preserve healthy leases."""
 import json
+import sqlite3
+from contextlib import closing
 from pathlib import Path
 import time
 import unittest
@@ -25,6 +27,69 @@ queuetie.main()
 
     def claim(self, worker):
         return self.farm.worker_request("/claim", identity=worker, batch=True)
+
+    def test_super_smart_step_restart_and_mid_render_toggle(self):
+        f = self.farm
+        f.request("/render-settings", "settings", value=-1, super_smart=1)
+        self.claim("fast")
+        self.claim("slow")
+        job = f.submit_bars(45, step=2)
+        first = f.until(lambda: self.claim("fast"))
+        other = f.until(lambda: self.claim("slow"))
+        self.assertEqual(sorted(first["frames"] + other["frames"]), [1, 15, 31, 45])
+        folder = Path(f.environment["QUEUETIE_DATA"]) / job
+        frame = first["frames"][0]
+        saved = folder / f"frame_{frame:04d}.png"
+        f.worker_request(f"/frame/{first['token']}/{frame}", render_image(16, 16, frame),
+                         identity="fast", batch=True, seconds=2)
+        f.until(saved.is_file)
+        contents = saved.read_bytes(), saved.stat().st_mtime_ns
+        f.stop_process(f.manager)
+        f.manager = f.start_manager()
+        with self.assertRaises(HTTPError) as stale:
+            f.worker_request(f"/frame/{other['token']}/{other['frames'][0]}",
+                             render_image(16, 16, other["frames"][0]), identity="slow", batch=True)
+        self.assertEqual(stale.exception.code, 410)
+        stale.exception.close()
+        with closing(sqlite3.connect(folder.parent / "queue.sqlite")) as db:
+            plan, budget = db.execute("SELECT sample_plan, sample_budget FROM jobs WHERE id=?", (job,)).fetchone()
+            self.assertEqual(json.loads(plan), [1, 15, 31, 45])
+            self.assertEqual(budget, 4)
+        worker = "slow"
+        claim = self.claim(worker)
+        if not claim:
+            claim = f.until(lambda: self.claim(worker))
+        self.assertNotIn(frame, claim["frames"])
+        f.request("/queue-action", "queue", id=job, action="batch", value=-1, super_smart=0)
+        f.request("/queue-action", "queue", id=job, action="batch", value=-1, super_smart=1)
+        f.worker_request(f"/heartbeat/{claim['token']}", identity=worker, batch=True)
+        remaining = set(range(1, 46, 2)) - {frame}
+        tasks = [(worker, claim)]
+        deadline = time.monotonic() + 30
+        while remaining and time.monotonic() < deadline:
+            if not tasks:
+                tasks = [(worker, task) for worker in ("fast", "slow") if (task := self.claim(worker))]
+                if not tasks:
+                    time.sleep(.1)
+            for worker, task in tasks:
+                for number in task["frames"]:
+                    self.assertIn(number, remaining)
+                    f.worker_request(f"/frame/{task['token']}/{number}", render_image(16, 16, number),
+                                     identity=worker, batch=True)
+                    remaining.remove(number)
+            tasks = []
+        self.assertFalse(remaining)
+        f.until(lambda: f.job(job)["state"] == "Complete")
+        self.assertEqual((saved.read_bytes(), saved.stat().st_mtime_ns), contents)
+        for number in range(1, 46, 2):
+            self.assertEqual((folder / f"frame_{number:04d}.png").read_bytes(), render_image(16, 16, number))
+        self.assertNotIn("analysis", f.request("/job-progress", id=job))
+        analysis = f.request("/job-progress", id=job, analysis=1)["analysis"]
+        self.assertEqual([item["frame"] for item in analysis["frames"]], list(range(1, 46, 2)))
+        self.assertEqual(analysis["samples"], 4)
+        sampled = next(item for item in analysis["frames"] if item["frame"] == frame)
+        self.assertEqual(sampled["seconds"], 2)
+        self.assertEqual(sampled["evidence"], "measured")
 
     def test_smart_pool_change_before_claim(self):
         f = self.farm

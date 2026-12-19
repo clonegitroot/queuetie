@@ -105,6 +105,16 @@ test('task size drafts survive row refreshes and clear after saving only that jo
   assert.equal(restored.children[1].value, '23');
   await restored.onsubmit({preventDefault() {}});
   assert.equal(make('a').children[1].value, 4);
+
+  const submissions = [];
+  const smart = ctx.batchControl('Size', -1, (...args) => submissions.push(args), 'smart', true);
+  const choice = smart.children[2].children[0];
+  assert.equal(choice.checked, true);
+  choice.checked = false;
+  choice.onchange();
+  await smart.onsubmit({preventDefault() {}});
+  assert.equal(submissions[0][0], 'smart');
+  assert.equal(submissions[0][1].super_smart, 0);
 });
 
 test('job cards group output controls and separate primary actions from secondary actions', async () => {
@@ -227,4 +237,43 @@ test('display sorting orders jobs without mutating queue order', () => {
     assert.deepEqual(Array.from(context.sortJobMatches(jobs, sort), job => job.sequence), expected, sort);
   }
   assert.deepEqual(jobs.map(job => job.sequence), [2,1,3,4]);
+});
+
+test('complexity chart preserves peaks, worker colors and selected frame across zoom and refresh', () => {
+  const context = vm.createContext({
+    element(tag, label) {
+      const node = element(tag, label);
+      node.style = {};
+      if (tag === 'canvas') {
+        node.clientWidth = 240;
+        node.getContext = () => ({fillRect() {}});
+        node.getBoundingClientRect = () => ({left: 0, width: 240});
+      }
+      return node;
+    },
+    getComputedStyle: () => ({getPropertyValue: name => name}),
+  });
+  const source = dashboard.slice(dashboard.indexOf('function complexityHeatmap('),
+                                 dashboard.indexOf('function jobProgress('));
+  const chart = vm.runInContext(source + '\ncomplexityHeatmap()', context);
+  const frames = Array.from({length: 1449}, (_, index) => ({
+    frame: index * 2 + 1, work: index === 400 ? 10 : 1,
+    evidence: 'measured', worker: index < 30 ? 'A' : 'B', seconds: 2, forecast: 3,
+  }));
+  chart.update({revision: 'first', frames});
+  const [, , , canvas, axis, legend, slider, detail, actions] = chart.panel.children;
+  assert.match(axis.children[1].textContent, /Peak 10.00/);
+  const color = legend.children[1].style.color;
+  canvas.onclick({clientX: 66});
+  assert.match(detail.textContent, /Frames .*measured peak 10.00/);
+  slider.value = '400';
+  slider.oninput();
+  actions.children[0].onclick();
+  assert.equal(legend.children.length, 1);
+  assert.equal(legend.children[0].style.color, color);
+  chart.update({revision: 'next', frames});
+  assert.equal(slider.value, 400);
+  assert.match(detail.textContent, /Frame 801 .*Forecast 3.00 s .*Actual 2.00 s/);
+  actions.children[1].onclick();
+  assert.equal(slider.max, 1448);
 });

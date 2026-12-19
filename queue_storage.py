@@ -89,6 +89,10 @@ def migrate_unversioned(db):
         ("queue_position", "INTEGER"),
         ("frame_step", "INTEGER NOT NULL DEFAULT 1"),
         ("batch_size", "INTEGER NOT NULL DEFAULT 1"),
+        ("super_smart", "INTEGER NOT NULL DEFAULT 0"),
+        ("sample_plan", "TEXT"),
+        ("sample_budget", "INTEGER"),
+        ("calibration_frames", "TEXT"),
         ("worker_target", "TEXT NOT NULL DEFAULT ''"),
         ("next_worker", "TEXT"),
         ("source_job_id", "TEXT NOT NULL DEFAULT ''"),
@@ -101,6 +105,7 @@ def migrate_unversioned(db):
         ("asset_mappings", "TEXT NOT NULL DEFAULT '[]'"),
         ("renderer_id", "TEXT NOT NULL DEFAULT ''"),
         ("scratch_days", "INTEGER NOT NULL DEFAULT 0"),
+        ("super_smart", "INTEGER NOT NULL DEFAULT 0"),
     ))
     db.execute("CREATE TABLE IF NOT EXISTS activity (actor TEXT, route TEXT, job_id TEXT, occurred REAL)")
     db.execute("CREATE TABLE IF NOT EXISTS worker_tokens (hash TEXT PRIMARY KEY, worker_id TEXT, expires REAL, revoked INTEGER)")
@@ -109,6 +114,10 @@ def migrate_unversioned(db):
     db.execute("""CREATE TABLE IF NOT EXISTS frame_measurements (
         job_id TEXT NOT NULL, frame INTEGER NOT NULL, worker TEXT NOT NULL, version TEXT NOT NULL,
         device TEXT NOT NULL, seconds REAL NOT NULL, PRIMARY KEY (job_id, frame)
+    )""")
+    db.execute("""CREATE TABLE IF NOT EXISTS frame_forecasts (
+        job_id TEXT NOT NULL, frame INTEGER NOT NULL, seconds REAL NOT NULL,
+        PRIMARY KEY (job_id, frame)
     )""")
     db.execute("""CREATE TABLE IF NOT EXISTS render_tasks (
         id INTEGER PRIMARY KEY, job_id TEXT NOT NULL REFERENCES jobs(id), frames TEXT NOT NULL,
@@ -232,6 +241,6 @@ def interrupt_attempts(db, job_id=None):
 
 
 def delete_job_rows(db, identifier):
-    for table in ("frame_grants", "attempts", "render_tasks", "activity", "frame_measurements"):
+    for table in ("frame_grants", "attempts", "render_tasks", "activity", "frame_measurements", "frame_forecasts"):
         db.execute(f"DELETE FROM {table} WHERE job_id = ?", (identifier,))
     db.execute("DELETE FROM jobs WHERE id = ?", (identifier,))

@@ -122,3 +122,7 @@ walkthroughs and acceptance criteria for progressive disclosure and graphical
 operation. The dashboard work builds on the existing manager contracts and
 keeps the reliability and platform gates above. [Progress](PROGRESS.md) tracks
 the verified slices and remaining work.
+
+## Super Smart task sizing
+
+Use the [Super Smart handoff](SUPER_SMART.md) for the approved manager-owned milestone. Keep the queue default off while checking output preservation, worker calibration, performance against regular Smart, and the dashboard and Blender workflows. Track evidence and remaining acceptance checks in [Progress](PROGRESS.md).

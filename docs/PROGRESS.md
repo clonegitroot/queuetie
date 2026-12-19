@@ -1,5 +1,51 @@
 # Progress
 
+## 2026-12-19 — Super Smart Phase 2 (open)
+
+The manager compares even and odd positions in the requested sequence, including stepped jobs. It requires two observations per phase on at least two workers, agreement on the contrast between phases and a consistent pattern within each phase. It rechecks the classification as production frames arrive. A confirmed alternating workload uses the average cost of a cycle for each worker. Uniform and alternating work use contiguous Smart shares with an allowance for time between accepted frames beyond reported rendering. For variable sections the planner compares grouped and contiguous runs against Smart, including observed publication time, with up to 24 target groups per worker before gaps. Groups share a launch. The live ETA follows the largest calibrated remaining lane including estimated delivery. It falls back to regular Smart during incomplete coverage or worker loss.
+
+**Tuning evidence.** Early seven-pair comparisons missed limits on alternating (+6.23%) and uniform (+9.66%) work. Clustered gains varied from 10.51% to 8.25%. Smaller groups give the planner more ways to balance a costly section. The 5% predicted-gain cutoff, interruption safeguards, sample count cap and queue default remain unchanged.
+
+**Final loopback comparison.** Apple M5 Max, 18 cores, 36 GiB, macOS 27.3 arm64, Python 3.12.14. Seven pairs per trace with alternating run order, reversed 1× and 2× worker speeds between trials, 45 ms per launch, fresh disposable queues and normal OS caches. Synthetic delays, real local HTTP and publication, no concurrent render suite. Each mode produced identical generated PNG bytes for all 411 frames or 1,449 frames for the hidden spike. The [raw measurements](benchmarks/super-smart-phase2.jsonl) include sequence digests, classifications and per-run idle tails. Values are medians, Smart → Super Smart. Timing columns use seconds.
+
+| Trace | Wall | Change | First pass | Launches | Replans | Idle A / B |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Uniform | 3.740 → 3.761 | +0.55% | 0.283 → 0.290 | 4 → 4 | 0 → 0 | 1.01 / 1.65 → 1.35 / 1.50 |
+| Clustered | 7.571 → 6.411 | -15.32% | 0.280 → 0.541 | 10 → 4 | 3 → 0 | 2.10 / 1.95 → 1.11 / 1.20 |
+| Alternating | 5.824 → 5.864 | +0.69% | 0.281 → 0.292 | 4 → 4 | 0 → 0 | 1.59 / 1.41 → 1.61 / 1.35 |
+| Hidden spike | 14.706 → 13.920 | -5.35% | 0.277 → 0.563 | 8 → 4 | 2 → 0 | 2.81 / 1.82 → 1.82 / 1.56 |
+
+All four loopback targets passed. The clustered target is at least 10% faster. The other traces allow up to 5% slower. Results describe this synthetic workload and do not establish a production speedup.
+
+**Checks.** All 162 Python regressions passed on macOS, including installed Blender mapped-share delivery, inheritance, stepped restart, stale publication fencing and byte preservation. The variable group tuning landed during the regression run. The final focused timing suite passed separately. Eight dashboard tests, Python compilation and inline JavaScript syntax passed. The in-app browser showed a 301-job disposable queue with no frame slider before opening the measured job. Confirmed zoom, stable legend colors, keyboard selection, forecast versus actual details and zero chart overflow at 320, 390 and 1280 CSS pixels after removing the slider's default horizontal margins.
+
+**Migration and acceptance.** No additional migration beyond the additive fields described below. Disable the option to return to regular Smart. Keep the stopped pre-upgrade backup for older binaries. The queue default stays off. Physically unequal Blender workers with matched cache conditions, native Windows and Linux integration, and physical touch remain open. No publication or deployment.
+
+## 2026-12-18 — Super Smart task sizing (open)
+
+Super Smart is an opt-in under Smart for queue defaults and individual jobs. The manager keeps accepted samples as final output, learns relative speeds from nearby production timings, and uses the estimates for assignment, ETA and conservative handoffs. The expanded Tasks view shows a zoomable complexity and worker track with measured, predicted and unknown frames. Existing job priority, publication grants and worker eligibility remain authoritative.
+
+**Baseline and migration.** The dispatch, storage and dashboard source in the local snapshot matched the verified [0.4.14 commit](https://github.com/clonegitroot/queuetie/commit/fa224612d089fd7db638d2020620db46a4a44870) before the Super Smart changes. The local release labels were still 0.4.7 and were reconciled with the verified source. Startup adds queue and job defaults, stored sampling fields and a table for assignment forecasts. The changes are additive and idempotent. Explicit off overrides a queue default of on. Omitted fields use the queue default at submission and preserve a saved toggle on settings edits. Disable Super Smart to return to regular Smart, and keep a stopped backup for restoration with older binaries.
+
+**Scheduling choices.** The initial pass keeps the four baseline positions and uses available slots for neighboring comparisons and wider coverage. Additional comparisons ride on normal production assignments rather than opening a separate scene pass. Unknown sections use nearby evidence with declining confidence. Three agreeing pairs are required before trusting a relative speed and the scheduler retains the current Smart cooldown and gain thresholds. Forecasts are recorded with the grants they describe. An opt-in during rendering takes effect at a normal publication boundary without requiring a restart.
+
+**Functional evidence.** On macOS arm64 with Python 3.12 and Blender 5.2.3, the focused timing and lane policy suites passed. The stepped recovery scenario verified the persisted sample budget, stale grant rejection, no duplicate render after restart, output bytes and timestamps, live toggling, and heatmap timings for a submission that omitted the renderer version. Both legacy queue fixtures migrated with Super Smart disabled and preserved their published frames. The Blender extension submitted inherited settings over shared paths and an explicit off override using a managed snapshot. The dashboard saved the queue default. At 390 px and 1280 px the 1,449-frame fixture supported range selection, zoom, keyboard frame navigation and forecast versus actual details. In a 301-job disposable queue, the list mounted no charts and opening the measured job created one chart with working keyboard selection. Seven dashboard unit tests and static syntax checks passed.
+
+A generated 12-frame Cycles animation rendered in both modes with Blender 5.2.3 on one Mac using the manager and a single-threaded loopback worker. The PNG image data matched for every frame. Full PNG files differed between runs because of Blender metadata. The test validates rendering and delivery through both executors on one machine.
+
+The macOS Python regression run passed 153 of 154 cases in four groups. The optional real-Blender mapped-share test was skipped in that run and passed separately with Blender configured. The final focused timing suite and revised legacy migration and stepped restart tests also passed.
+
+**Timed loopback comparison.** Three runs per mode and trace on an Apple M5 Max (18 cores, 36 GB) with macOS 27.3 and Python 3.12.14. The manager accepted every frame through the regular worker publication path. The workers used 1× and 2× injected render speeds, 45 ms per launch, and actual local HTTP delivery. Checked every PNG byte against generated output. The sequence digest matched across all six runs for each trace.
+
+| Trace | Median wall time, Smart → Super Smart | First pass | Launches | Boundary replans | Claim wait by worker A / B |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Uniform, 411 frames | 3.81 → 4.16 s (+9.4%) | 0.28 → 0.29 s | 4 → 4 | 0 → 0 | 0.71 / 0.70 → 0.93 / 0.97 s |
+| Clustered, 411 frames | 7.33 → 7.00 s (−4.6%) | 0.28 → 0.28 s | 10 → 4 | 3 → 0 | 1.63 / 1.77 → 0.89 / 0.96 s |
+| Alternating, 411 frames | 5.74 → 7.89 s (+37.5%) | 0.28 → 0.28 s | 4 → 6 | 0 → 1 | 0.98 / 0.99 → 0.96 / 1.21 s |
+| Hidden spike, 1,449 frames | 15.11 → 15.19 s (+0.5%) | 0.27 → 0.57 s | 12 → 6 | 4 → 1 | 1.79 / 2.84 → 1.22 / 1.10 s |
+
+**Release gates.** Keep this milestone open. The clustered improvement fell short of the 10% target and uniform work exceeded the 5% regression limit. Alternating timing needs stronger rejection of misleading pair evidence and assignment changes. The measurements include startup and delivery. Other verification ran during parts of the loopback tests, so repeat an isolated, interleaved comparison before broadening use. The production comparison on physically unequal workers, Windows and Linux integration, and physical touch testing remain open.
+
 ## 2026-12-18 — Large scene submissions (0.4.14, field verification open)
 
 The manager adds queue-wide upload settings and a notification recipient column on startup. Shared scenes and snapshot archives default to unlimited with a 10 GB reserve. Administrators can adjust whole decimal GB values. Admission accounts for concurrent requests and a second copy for stored ZIP extraction. The 8 GiB store target applies to reclaimable content. Existing pinned inputs stay protected. Upgrade managers, workers and the Blender extension together for large snapshots. Use a stopped-queue backup for rollback because older managers cannot filter private submission notices.
@@ -1276,3 +1322,9 @@ Full renders of more than ten requested frames publish up to four evenly spaced 
 - **Disposable farm checks** — Local and paired sample ordering, continued sampling after a manager restart, stale upload rejection, updated finish estimate after slower measurements, and preserved frame bytes and timestamps passed. Keep, explicit overwrite, unrelated frame preservation, collision notification, and interruption immediately before and after the atomic replacement passed. The macOS regression suite ran 140 tests with 139 passing and the optional real-Blender studio share test skipped.
 - **Dashboard** — Seven Node checks and inline JavaScript syntax passed. The browser verified full-width columns at 320, 390 and 768 px, a five-column desktop Board at 1280 px, snapped horizontal navigation and filter jumps, persisted Open output folder selection, four aligned 44 px targets, focus in the task-size picker, both requeue choices, and live timing fields without horizontal clipping at 320 px.
 - **Compatibility and remaining acceptance** — Queue schema and worker protocol are unchanged. Drain overwrite-enabled jobs before rolling back, since an earlier manager ignores the requeue policy sidecar. Production outputs that need version history require a separate backup. Keep this milestone open for Windows and Linux platform checks and the remaining browser zoom, touch and theme matrix.
+
+## 2026-12-17 — 0.4.12 stable publication
+
+Published v0.4.12 from 39adc1d1d8232a5b33667aa4f39694bb4ef71460. All nine uploaded packages passed downloaded SHA-256 verification. The previous desktop supervisor passed the exact runtime upgrade and forced rollback with frame bytes and modification time preserved. The 0.4.11 updater detected stable 0.4.12, including the verified runtime digest. Updated the public README downloads and both live Vibes locales after a verified private database and theme backup. Public project pages and Vibes listings passed verification with media and Work visibility preserved.
+
+Windows installer and launcher checks and the Linux installer passed. The first Ubuntu farm run passed, while the hosted macOS gateway fixture exceeded its 12-second deadline while still delivering frames. The revised candidate only changes that test's deadline and the README. Its farm run remained pending at publication. The local macOS suite had 139 passes and one optional real-Blender studio share skip, with separate real Blender sampling verification recorded above.

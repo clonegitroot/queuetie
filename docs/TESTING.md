@@ -352,3 +352,19 @@ Use a disposable manager and a generated animation with a lightweight section an
 Smart writes JSON lines prefixed with `queuetie Smart` to the job render log. Times are in seconds. Each lane is indexed within its batch. The first acceptance includes startup, transfer and publication. The renderer duration includes frame setup and saving. Publication measures the manager's acceptance path. Missing measurements are unknown. The startup estimate can include first-render warmup, transfer and storage delays.
 
 For speed and arrival decisions, compare `keep` and `predicted` against the required `margin`. Repeated identical outcomes are suppressed. Helper and worker loss events identify other causes. Compare the batch summaries through the end of the job with the prediction. A changed assignment alone does not establish a performance improvement.
+
+## Super Smart comparison
+
+Run the loopback benchmark from the source directory. Use a disposable checkout of the verified release for the regular Smart baseline and the candidate checkout for Super Smart. If the baseline checkout lacks the harness, supply its absolute path from the candidate while leaving the baseline checkout as the working directory. Alternate modes and avoid running other renders during a timed comparison.
+
+```sh
+PYTHONPATH=.:tests python3.12 tests/fixtures/smart-trace-bench.py super clustered 3
+```
+
+Repeat with `uniform`, `alternating` and `hidden` in each mode. The `hidden` trace has 1,449 frames and a costly section at 362–437. The harness changes the worker identities associated with each speed in the second trial. It verifies all generated output bytes and reports wall time through manager completion, first pass time, claim waits by worker, scene launches and boundary replans. These are synthetic render delays with real manager dispatch and publication. Run the same comparison on physically unequal Blender workers with matched cache conditions for production acceptance.
+
+For the Phase 2 comparison, use `paired` in place of `super` and set repeats to `7`. Each pair shares the same injected worker speeds and alternates the order of the two modes across pairs. Use the same candidate source for both modes to isolate the effect of the toggle.
+
+Save each trace's JSON lines in execution order. Combine exactly one complete run per trace, then run `python3.12 tests/fixtures/smart-trace-summary.py < matrix.jsonl`. The summary checks the four trace lengths, seven pairs, mode order and matching sequence digests. It exits unsuccessfully for incomplete evidence or a missed target. Compare median wall times including setup and delivery. Use a 10% improvement target for clustered work and a 5% regression ceiling for the other three traces. Preserve earlier results separately when tuning.
+
+The benchmark's `workloads` list records each production allocation's pattern, calibrated worker count and frame counts. Inspect it alongside the launch and interruption counts. On the dashboard, open a measured job in a long queue, inspect the peak and both ends of the range, zoom, and verify that the worker colors, selected frame and forecast survive refresh. Check slider overflow at 320, 390 and 1280 CSS pixels.

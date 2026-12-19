@@ -39,19 +39,19 @@ TRANSITIONS = {
     "recover": Transition(("Rendering",), """
         state = 'Queued', worker_target = COALESCE(next_worker, worker_target), next_worker = NULL
     """),
-    "batch": Transition(("Queued", "Paused", "Failed", "Rendering"), "batch_size = :value"),
+    "batch": Transition(("Queued", "Paused", "Failed", "Rendering"), "batch_size = :value, super_smart = COALESCE(:super_smart, super_smart)"),
     "priority": Transition(ACTIVE, "priority = :value"),
 }
 
 
-def transition(db, action, job_id=None, *, value=None):
+def transition(db, action, job_id=None, *, value=None, super_smart=None):
     """Apply the transition and its source-state check in the same SQL statement."""
     rule = TRANSITIONS[action]
     if job_id is None and action != "recover":
         raise ValueError("A queue transition requires a job ID")
     params = {f"source{index}": state for index, state in enumerate(rule.sources)}
     sources = ", ".join(f":{name}" for name in params)
-    params.update(id=job_id, value=value)
+    params.update(id=job_id, value=value, super_smart=super_smart)
     if action in ("start", "complete"):
         params["now"] = time()
     where = f"state IN ({sources})"
@@ -87,14 +87,15 @@ def retry(db, job_id, error, now):
 
 
 def enqueue(db, identifier, name, start, end, *, mode, version, step, output_format,
-            priority=0, batch_size=None, worker_target="", source_job_id=""):
+            priority=0, batch_size=None, super_smart=None, worker_target="", source_job_id=""):
     db.execute("""
         INSERT INTO jobs (id, name, start, end, state, error, mode, blender_version, priority,
-                          frame_step, output_format, batch_size, worker_target, source_job_id)
+                          frame_step, output_format, batch_size, super_smart, worker_target, source_job_id)
         VALUES (?, ?, ?, ?, 'Queued', '', ?, ?, ?, ?, ?,
-                COALESCE(?, (SELECT batch_size FROM render_settings WHERE id = 1)), ?, ?)
+                COALESCE(?, (SELECT batch_size FROM render_settings WHERE id = 1)),
+                COALESCE(?, (SELECT super_smart FROM render_settings WHERE id = 1)), ?, ?)
     """, (identifier, name, start, end, mode, version, priority, step, output_format,
-          batch_size, worker_target, source_job_id))
+          batch_size, super_smart, worker_target, source_job_id))
 
 
 def reorder(db, job_id, target, *, after=False):

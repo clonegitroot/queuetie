@@ -148,6 +148,12 @@ article, .empty { margin-bottom: 7px; }
 #network-fields :is(input[type=text], details) { width: 100%; }
 #network-fields details label + label { margin-top: 7px; }
 #network-message { margin-top: 8px; }
+.complexity-heatmap { margin-block: 12px; }
+.complexity-axis { display: flex; justify-content: space-between; gap: 8px; }
+.complexity-heatmap canvas { display: block; width: 100%; height: 44px; margin-block: 8px; cursor: crosshair; }
+.complexity-heatmap input[type=range] { width: 100%; margin-inline: 0; min-height: 44px; accent-color: var(--accent); }
+.complexity-detail { font-variant-numeric: tabular-nums; min-height: 40px; }
+.super-smart-setting:not([hidden]) { display: flex; align-items: center; min-height: 44px; }
 progress { width: 100%; height: 5px; accent-color: var(--accent); display: block; }
 .state, .board-column > h2 {
   color: var(--state-text, var(--muted));
@@ -944,7 +950,7 @@ button.danger { color:var(--danger); border-color:var(--danger); background:var(
 <footer class="dashboard-footer">
   <span id="dashboard-footer">queuetie · Local queue</span>
   <button type="button" class="quiet" id="footer-setup" data-tip="Walk through connection and your first render." hidden>Setup wizard</button>
-  <a class="quiet" href="https://github.com/clonegitroot/queuetie/blob/release/0.4.6/docs/USER_GUIDE.md" target="_blank" rel="noopener" data-tip="Open the queuetie user guide.">User guide</a>
+  <a class="quiet" href="https://github.com/clonegitroot/queuetie/blob/release/0.4.15/docs/USER_GUIDE.md" target="_blank" rel="noopener" data-tip="Open the queuetie user guide.">User guide</a>
 </footer>
 <dialog id="setup-wizard" aria-labelledby="setup-title">
   <div class="setup-shell">
@@ -1851,7 +1857,7 @@ pairButton.onclick = async () => {
   }
 };
 const batchDrafts = new Map();
-function batchControl(label, value, save, jobID = null) {
+function batchControl(label, value, save, jobID = null, superSmart = null) {
   const box = element('form', '', 'range');
   const wrapper = element('label', label);
   const mode = element('select');
@@ -1868,7 +1874,14 @@ function batchControl(label, value, save, jobID = null) {
   input.value = value > 0 ? value : 1;
   input.required = true;
   input.setAttribute('aria-label', 'Fixed frames per task');
+  const smartLabel = element('label', 'Super Smart', 'super-smart-setting');
+  const smart = element('input');
+  smart.type = 'checkbox';
+  smart.checked = Boolean(superSmart);
+  smartLabel.append(smart);
+  smartLabel.title = 'Sample the animation and give heavier sections to faster workers.';
   const updateInput = () => {
+    smartLabel.hidden = superSmart == null || mode.value !== 'smart';
     input.disabled = mode.value !== 'fixed';
     input.hidden = input.disabled;
   };
@@ -1876,24 +1889,27 @@ function batchControl(label, value, save, jobID = null) {
   if (draft) {
     mode.value = draft.mode;
     input.value = draft.input;
+    smart.checked = draft.superSmart ?? smart.checked;
   }
   const rememberDraft = () => {
-    if (jobID) batchDrafts.set(jobID, {mode: mode.value, input: input.value});
+    if (jobID) batchDrafts.set(jobID, {mode: mode.value, input: input.value, superSmart: smart.checked});
   };
   mode.onchange = () => { updateInput(); rememberDraft(); };
   input.oninput = rememberDraft;
+  smart.onchange = rememberDraft;
   updateInput();
   wrapper.append(mode);
   const button = element('button', 'Save');
   const message = element('small');
   message.setAttribute('role', 'status');
-  box.append(wrapper, input, button, message);
+  box.append(wrapper, input, smartLabel, button, message);
   box.onsubmit = async event => {
     event.preventDefault();
     button.disabled = true;
     try {
       const submitted = batchDrafts.get(jobID);
-      await save(mode.value === 'fixed' ? input.value : mode.value);
+      await save(mode.value === 'fixed' ? input.value : mode.value,
+        superSmart == null || mode.value !== 'smart' ? {} : {super_smart: Number(smart.checked)});
       if (batchDrafts.get(jobID) === submitted) batchDrafts.delete(jobID);
       message.textContent = 'Saved';
     } catch (error) {
@@ -1905,10 +1921,17 @@ function batchControl(label, value, save, jobID = null) {
   return box;
 }
 
+function showDefaultBatch(settings) {
+  document.querySelector('#rendering-settings-summary').textContent = settings.batch_size === -1
+    ? (settings.super_smart ? 'Super Smart' : 'Smart')
+    : settings.batch_size === 0 ? 'Unlimited' : 'Fixed · ' + settings.batch_size;
+}
+
 request('/render-settings').then(settings => {
-  document.querySelector('#rendering-settings-summary').textContent = settings.batch_size === -1 ? 'Smart' : settings.batch_size === 0 ? 'Unlimited' : 'Fixed · ' + settings.batch_size;
+  showDefaultBatch(settings);
   document.querySelector('#default-batch').append(batchControl('Frames per task', settings.batch_size,
-    value => request('/render-settings', 'settings', {value})));
+    async (value, options) => showDefaultBatch(await request('/render-settings', 'settings', {value, ...options})),
+    null, settings.super_smart));
 }).catch(error => {
   document.querySelector('#default-batch').textContent = error.message;
 });
@@ -2390,6 +2413,189 @@ function frameRanges(frames) {
   return ranges.join(', ');
 }
 
+function complexityHeatmap() {
+  const panel = element('section', '', 'complexity-heatmap');
+  panel.hidden = true;
+  panel.setAttribute('aria-label', 'Frame complexity');
+  const status = element('p', '', 'muted');
+  const legend = element('small', 'Solid: measured · Striped: estimated · Faint: unknown');
+  const canvas = element('canvas');
+  canvas.setAttribute('aria-hidden', 'true');
+  const axis = element('div', '', 'complexity-axis');
+  const firstFrame = element('small');
+  const lastFrame = element('small');
+  const scale = element('small');
+  const workerLegend = element('small');
+  axis.append(firstFrame, scale, lastFrame);
+  const slider = element('input');
+  slider.type = 'range';
+  slider.step = '1';
+  slider.setAttribute('aria-label', 'Inspect frame complexity and worker assignment');
+  const detail = element('p', '', 'complexity-detail');
+  const zoom = element('button', 'Zoom in');
+  const reset = element('button', 'Show all frames');
+  zoom.type = reset.type = 'button';
+  const actions = element('div', '', 'actions');
+  actions.append(zoom, reset);
+  panel.append(element('h4', 'Frame complexity'), status, legend, canvas, axis, workerLegend, slider, detail, actions);
+  let rows = [];
+  let selection = 0;
+  let hover = null;
+  let start = 0;
+  let end = 0;
+  let revision;
+  let buckets = [];
+
+  const duration = value => value == null ? '—' : value.toFixed(2) + ' s';
+  function inspect() {
+    const row = rows[selection];
+    if (!row) return;
+    const displayed = hover ?? row;
+    let description;
+    if (displayed.range) {
+      description = 'Frames ' + displayed.range + ' · ' + displayed.count + ' frames';
+      if (displayed.peak.work != null) {
+        description += ' · ' + displayed.peak.evidence + ' peak ' + displayed.peak.work.toFixed(2) + ' reference seconds';
+      }
+      if (displayed.worker) description += ' · ' + displayed.worker;
+    } else {
+      description = 'Frame ' + displayed.frame + ' · ' + displayed.evidence;
+      if (displayed.work != null) {
+        description += ' · ' + displayed.work.toFixed(2) + ' reference seconds';
+        if (displayed.evidence === 'estimated') description += ' · ' + Math.round(displayed.confidence * 100) + '% confidence';
+      }
+      if (displayed.worker) description += ' · ' + displayed.worker;
+      if (displayed.forecast != null || displayed.seconds != null) {
+        description += ' · Forecast ' + duration(displayed.forecast) + ' · Actual ' + duration(displayed.seconds);
+      }
+    }
+    detail.textContent = description;
+    slider.value = selection;
+    slider.setAttribute('aria-valuetext', hover ? 'Frame ' + row.frame : description);
+    zoom.disabled = start === end;
+    reset.disabled = start === 0 && end === rows.length - 1;
+  }
+
+  function draw() {
+    if (!rows.length) return;
+    const width = Math.floor(canvas.clientWidth);
+    if (!width) return;
+    canvas.width = width;
+    canvas.height = 44;
+    const context = canvas.getContext('2d');
+    const style = getComputedStyle(panel);
+    const color = key => style.getPropertyValue(key).trim();
+    const count = end - start + 1;
+    const bins = Math.min(count, Math.max(1, Math.floor(width / 3)));
+    const visible = rows.slice(start, end + 1);
+    const max = visible.reduce((value, row) => Math.max(value, row.work || 0), 0);
+    firstFrame.textContent = 'Frame ' + visible[0].frame;
+    lastFrame.textContent = 'Frame ' + visible.at(-1).frame;
+    scale.textContent = max ? 'Peak ' + max.toFixed(2) + ' s of reference work' : '';
+    const workers = [...new Set(visible.map(row => row.worker).filter(Boolean))].sort();
+    const workerColors = ['--accent', '--warm', '--text', '--muted'];
+    const workerColor = name => {
+      let hash = 0;
+      for (const character of name) hash = (hash * 31 + character.codePointAt(0)) >>> 0;
+      return color(workerColors[hash % workerColors.length]);
+    };
+    workerLegend.replaceChildren(...workers.map((name, index) => {
+      const entry = element('span', (index ? ' · ' : '') + '● ' + name);
+      entry.style.color = workerColor(name);
+      return entry;
+    }));
+    buckets = Array.from({length: bins}, (_, index) => {
+      const first = Math.floor(index * count / bins);
+      const next = Math.floor((index + 1) * count / bins);
+      const group = visible.slice(first, next);
+      const peak = group.reduce((a, b) => (b.work ?? -1) > (a.work ?? -1) ? b : a);
+      const names = new Set(group.map(row => row.worker));
+      const worker = names.size === 1 ? group[0].worker : 'Multiple assignments';
+      const x = Math.floor(index * width / bins);
+      const w = Math.ceil((index + 1) * width / bins) - x;
+      context.globalAlpha = peak.work == null ? .2 : .35 + .65 * peak.work / max;
+      context.fillStyle = color(peak.work == null ? '--muted' : '--accent');
+      context.fillRect(x, 0, w, 24);
+      context.globalAlpha = 1;
+      if (peak.evidence === 'estimated') {
+        context.fillStyle = color('--panel');
+        for (let y = index % 4; y < 24; y += 4) context.fillRect(x, y, w, 1);
+      }
+      if (worker) {
+        context.fillStyle = names.size === 1 ? workerColor(worker) : color('--muted');
+        context.globalAlpha = names.size > 1 ? .35 : .8;
+        context.fillRect(x, 30, w, 12);
+        context.globalAlpha = 1;
+      }
+      return group.length === 1 ? group[0] : {
+        range: group[0].frame + '–' + group.at(-1).frame, count: group.length, peak, worker,
+        index: start + first,
+      };
+    });
+    const x = (Math.floor((selection - start) * bins / count) + .5) * width / bins;
+    context.fillStyle = color('--text');
+    context.fillRect(Math.max(0, Math.min(width - 2, x - 1)), 0, 2, 44);
+    inspect();
+  }
+
+  function pick(event) {
+    const rect = canvas.getBoundingClientRect();
+    const index = Math.floor((event.clientX - rect.left) / rect.width * buckets.length);
+    return buckets[Math.max(0, Math.min(buckets.length - 1, index))];
+  }
+  canvas.onpointermove = event => {
+    if (event.pointerType === 'mouse') {
+      hover = pick(event);
+      inspect();
+    }
+  };
+  canvas.onpointerleave = () => { hover = null; inspect(); };
+  canvas.onclick = event => {
+    const item = pick(event);
+    if (!item) return;
+    selection = item.index ?? rows.findIndex(row => row.frame === item.frame);
+    hover = item.range ? item : null;
+    draw();
+  };
+  slider.oninput = () => { selection = Number(slider.value); hover = null; draw(); };
+  function setRange(first, last) {
+    start = first;
+    end = last;
+    slider.min = start;
+    slider.max = end;
+    hover = null;
+    draw();
+  }
+  zoom.onclick = () => {
+    const span = Math.max(1, Math.floor((end - start + 1) / 4));
+    setRange(Math.max(start, selection - span), Math.min(end, selection + span));
+  };
+  reset.onclick = () => setRange(0, rows.length - 1);
+
+  const update = data => {
+    panel.hidden = !data?.frames.length;
+    if (panel.hidden) return;
+    status.textContent = data.planned && data.samples < data.planned
+      ? 'Sampling · ' + data.samples + ' of ' + data.planned + ' production frames' : 'Worker assignments appear below the complexity strip.';
+    if (data.revision === revision) return;
+    const selected = rows[selection]?.frame;
+    const first = !rows.length;
+    rows = data.frames;
+    revision = data.revision;
+    selection = Math.max(0, rows.findIndex(row => row.frame === selected));
+    setRange(first ? 0 : start, first ? rows.length - 1 : Math.min(end, rows.length - 1));
+  };
+  let drawnWidth = 0;
+  const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(() => {
+    const width = canvas.clientWidth;
+    if (width !== drawnWidth) {
+      drawnWidth = width;
+      draw();
+    }
+  });
+  return {panel, update, observe: () => observer?.observe(canvas), disconnect: () => observer?.disconnect()};
+}
+
 function jobProgress(job) {
   const panel = element('details');
   const summary = element('p', '', 'muted');
@@ -2405,12 +2611,19 @@ function jobProgress(job) {
   taskPanel.append(taskSummary, pending, taskList, moreTasks);
   taskPanel.hidden = true;
   panel.append(element('summary', 'Tasks'), summary, machines, taskPanel);
+  let heatmap;
   let timer;
   async function update() {
     if (!panel.open || !panel.isConnected) return;
     try {
-      const result = await request('/job-progress', null, {id:job.id});
+      const result = await request('/job-progress', null, {id:job.id, analysis: 1});
       if (!panel.open || !panel.isConnected) return;
+      if (result.analysis && !heatmap) {
+        heatmap = complexityHeatmap();
+        summary.after(heatmap.panel);
+        heatmap.observe();
+      }
+      heatmap?.update(result.analysis);
       const active = result.machines.reduce((total, worker) => total + (worker.active?.length || 0), 0);
       summary.textContent = active + ' assigned · ' + result.waiting.length + ' waiting';
       waiting.textContent = frameRanges(result.waiting) || 'No waiting frames.';
@@ -2444,7 +2657,15 @@ function jobProgress(job) {
     clearTimeout(timer);
     update();
   };
-  panel.ontoggle = () => { clearTimeout(timer); if (panel.open) update(); };
+  panel.ontoggle = () => {
+    clearTimeout(timer);
+    if (panel.open) {
+      heatmap?.observe();
+      update();
+    } else {
+      heatmap?.disconnect();
+    }
+  };
   return panel;
 }
 
@@ -3331,7 +3552,9 @@ function jobCard(job) {
   };
   if (['Queued', 'Rendering', 'Paused', 'Failed'].includes(job.state)) {
     const batch = element('div');
-    const control = batchControl('Frames per task', job.batch_size, value => change('batch', value), job.id);
+    const control = batchControl('Frames per task', job.batch_size,
+      (value, options) => request('/queue-action', 'queue', {id: job.id, action: 'batch', value, ...options}),
+      job.id, job.super_smart);
     batch.append(control);
     if (jobShortcuts.includes('batch')) settingsShortcut('batch', control.querySelector('select'));
     const suggestion = job.recommended_batch;

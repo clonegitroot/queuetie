@@ -1051,10 +1051,10 @@ queuetie.main()
         if remote_only:
             self.request("/workstation?action=pause", "workstation")
 
-    def submit_bars(self, end, output=None):
+    def submit_bars(self, end, output=None, *, step=1):
         project = self.root / "bars.json"
         project.write_text('{"width": 16, "height": 16}', encoding="utf-8")
-        command = [sys.executable, PROJECT / "submit.py", project, "--manager", self.base, "--end", str(end)]
+        command = [sys.executable, PROJECT / "submit.py", project, "--manager", self.base, "--end", str(end), "--step", str(step)]
         if output is not None:
             command.extend(("--output", output))
         return subprocess.check_output(command, env=self.environment, text=True, timeout=5).strip()
@@ -1409,7 +1409,10 @@ queuetie.main()
                     self.assertEqual(self.job(complete)["state"], "Complete")
                     self.assertEqual(self.job(complete)["output_path"], str(external))
                     self.assertEqual(self.job(paused)["priority"], 1)
-                    self.assertEqual(self.request("/render-settings")["batch_size"], expected_batch)
+                    settings = self.request("/render-settings")
+                    self.assertEqual(settings["batch_size"], expected_batch)
+                    self.assertFalse(settings["super_smart"])
+                    self.assertFalse(self.job(paused)["super_smart"])
                     if version == "0.2.6":
                         attempts = self.request("/attempts", id=interrupted)
                         self.assertTrue(any(row["state"] == "Interrupted" and row["started"] == 1 for row in attempts))
@@ -1599,6 +1602,69 @@ queuetie.main()
         with closing(sqlite3.connect(queue / "queue.sqlite")) as db:
             self.assertEqual(db.execute("SELECT COUNT(*) FROM render_tasks").fetchone()[0], 0)
             self.assertEqual(db.execute("SELECT COUNT(*) FROM attempts").fetchone()[0], 0)
+
+    def test_super_smart_alternating_wave_and_assignment_forecasts(self):
+        self.start_bars_batch(remote_only=True)
+        self.request("/render-settings", "settings", value=-1, super_smart=1)
+        speeds = {"a": 2, "b": 1}
+
+        def claim(worker):
+            return self.worker_request("/claim", identity=worker, batch=True)
+
+        def publish(worker, task, frame):
+            self.worker_request(f"/frame/{task['token']}/{frame}", render_image(16, 16, frame),
+                                identity=worker, batch=True, seconds=(3 if frame % 2 else 1) / speeds[worker])
+
+        for worker in speeds:
+            self.assertIsNone(claim(worker))
+        job = self.submit_bars(411)
+        samples = {worker: self.until(lambda: claim(worker)) for worker in speeds}
+        seen = set()
+        for worker, task in samples.items():
+            for frame in task["frames"]:
+                self.assertNotIn(frame, seen)
+                publish(worker, task, frame)
+                seen.add(frame)
+        self.assertEqual(len(seen), 9)
+        tasks = {worker: self.until(lambda: claim(worker)) for worker in speeds}
+        self.assertGreater(len(tasks["a"]["frames"]), len(tasks["b"]["frames"]))
+        remaining = [frame for task in tasks.values() for frame in task["frames"]]
+        self.assertEqual(sorted(remaining), sorted(set(range(1, 412)) - seen))
+        analysis = self.request("/job-progress", id=job, analysis=1)["analysis"]
+        self.assertEqual(analysis["pattern"], "alternating")
+        for worker, task in tasks.items():
+            frame = task["frames"][0]
+            forecast = analysis["frames"][frame - 1]["forecast"]
+            self.assertEqual(forecast, (3 if frame % 2 else 1) / speeds[worker])
+            publish(worker, task, frame)
+            updated = self.until(lambda: (row := self.request("/job-progress", id=job, analysis=1)
+                                         ["analysis"]["frames"][frame - 1])["seconds"] and row)
+            self.assertEqual(updated["forecast"], forecast)
+            self.assertEqual(updated["seconds"], forecast)
+        self.request("/queue-action", "queue", id=job, action="pause")
+
+    def test_super_smart_settings_inherit_once_and_allow_explicit_false(self):
+        self.request("/update-drain", "update-drain", action="drain")
+        self.request("/render-settings", "settings", value="smart", super_smart=1)
+        settings = self.request("/render-settings")
+        self.assertTrue(settings["capabilities"]["super_smart"])
+        inherited = self.submit("Inherited", end=120)
+        override = self.request("/jobs", "submit", name="Explicit", start=1, end=120,
+                                batch_size="smart", super_smart=0)["id"]
+        self.assertTrue(self.job(inherited)["super_smart"])
+        self.assertFalse(self.job(override)["super_smart"])
+        self.request("/render-settings", "settings", value=8, super_smart=0)
+        self.assertTrue(self.job(inherited)["super_smart"])
+        self.request("/queue-action", "queue", id=inherited, action="batch", value=8)
+        self.assertTrue(self.job(inherited)["super_smart"])
+        self.request("/queue-action", "queue", id=inherited, action="batch", value=-1, super_smart=0)
+        self.assertFalse(self.job(inherited)["super_smart"])
+        self.assertEqual(self.job(inherited)["batch_size"], -1)
+        with self.assertRaises(HTTPError) as rejected:
+            self.request("/queue-action", "queue", id=inherited, action="batch", value=5, super_smart="")
+        self.assertEqual(rejected.exception.code, 400)
+        rejected.exception.close()
+        self.assertEqual(self.job(inherited)["batch_size"], -1)
 
     def test_smart_tasks_assign_all_frames_to_one_worker_and_weight_multiple_workers(self):
         self.stop_process(self.manager)

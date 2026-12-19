@@ -1,5 +1,6 @@
 """Local queuetie prototype. Run from a terminal with Python 3."""
 import argparse
+from bisect import bisect_left, insort
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from contextlib import ExitStack, closing, contextmanager
 import errno
@@ -125,7 +126,7 @@ def sampling_frames(job, retained):
                                                    for part in range(4)})) if count else ()
 
 
-def render_estimate(db, job, now):
+def render_estimate(db, job, now, allocation=None):
     assigned = job.get("assigned_machines", ())
     if not assigned or job["finalizing"] or job["render_started_at"] is None:
         return
@@ -135,6 +136,10 @@ def render_estimate(db, job, now):
     if not samples or remaining <= 0:
         return
     delivered = {int(name[6:-4]) for name in job["frames"]}
+    if super_smart_enabled(job):
+        plan = db.execute("SELECT sample_plan FROM jobs WHERE id=?", (job["id"],)).fetchone()[0]
+        if plan is not None:
+            samples = tuple(json.loads(plan))
     if not set(samples).issubset(delivered):
         job["measuring_sample_frames"] = True
         return
@@ -151,6 +156,12 @@ def render_estimate(db, job, now):
         recent = [row["seconds"] for row in timings if row["worker"] == worker][:5]
         rates.append(1 / max(.01, median(recent) if recent else baseline))
     seconds = remaining / sum(sorted(rates, reverse=True)[:remaining])
+    if job["super_smart"] and job["batch_size"] == -1:
+        # The slowest assigned lane determines completion, including an
+        # uneven tail. Use Smart's estimate during dispatch or recovery.
+        estimate = allocation.predicted_tail(remaining) if allocation else None
+        if estimate is not None:
+            seconds = estimate
     # Round upwards in five-second increments to keep the display steady.
     end = ceil((now + seconds) / 5) * 5
     job["estimated_render_ended_at"] = end
@@ -396,7 +407,14 @@ def plan_current(job):
     if job["_resize_pending"].is_set():
         return False
     with database() as db:
-        row = db.execute("SELECT state, next_worker, batch_size FROM jobs WHERE id = ?", (job["id"],)).fetchone()
+        row = db.execute("SELECT state, next_worker, batch_size, super_smart FROM jobs WHERE id = ?", (job["id"],)).fetchone()
+    if row and (allocation := job.get("_smart_allocation")):
+        enabled = bool(row["super_smart"]) and job.get("_analysis_allowed", False)
+        if enabled and allocation.costs is None and not job.get("_sampling_wave"):
+            with database() as db:
+                observations = analysis_measurements(db, job)
+            allocation.start_analysis(job_frames(job), observations)
+        allocation.set_analysis_active(enabled)
     if row and (row["batch_size"] != job["batch_size"] or job["_capacity_grew"]()):
         job["_resize_pending"].set()
     return row and row["state"] == "Rendering" and row["next_worker"] is None and not job["_resize_pending"].is_set()
@@ -410,10 +428,12 @@ class WorkerDisconnected(RetryableRenderError):
     """Retry this lane without interrupting independent peers."""
 
 
-def issue_frame_grants(folder, frames, remote, planned_frames=None):
+def issue_frame_grants(folder, frames, remote, planned_frames=None, forecasts=()):
     with database() as db:
         db.execute("BEGIN IMMEDIATE")
         attempt = queue_storage.issue_frame_grants(db, folder.name, frames, remote, planned_frames)
+        db.executemany("INSERT OR IGNORE INTO frame_forecasts VALUES (?, ?, ?)",
+                       ((folder.name, frame, seconds) for frame, seconds in forecasts))
     work = folder / f"work-{attempt}"
     work.mkdir()
     return attempt, work
@@ -669,7 +689,9 @@ def process_local_task(job, frames, blender, device, stopped, shutdown):
     if not job["_local_available"]():
         job["_local_disabled"].set()
         return
-    attempt, work = issue_frame_grants(folder, batch, remote=False, planned_frames=frames)
+    allocation = job.get("_smart_allocation")
+    forecasts = allocation.forecasts(None, batch) if allocation else ()
+    attempt, work = issue_frame_grants(folder, batch, remote=False, planned_frames=frames, forecasts=forecasts)
     command = batch_args(blender, scene, work, batch, output_format, device, destination, job["mode"] == "test",
                          preview=not hasattr(renderer, "thumbnail_command"), **asset_options)
 
@@ -687,7 +709,7 @@ def process_local_task(job, frames, blender, device, stopped, shutdown):
                 return
             next_index += 1
             if allocation := job.get("_smart_allocation"):
-                allocation.frame_finished(None, progress.seconds, monotonic(), monotonic() - publishing)
+                allocation.frame_finished(None, progress.seconds, monotonic(), monotonic() - publishing, frame=frame)
             yield_batch = next_index < len(batch) and not plan_current(job)
 
     with (folder / "render.log").open("ab", buffering=0) as log:
@@ -718,7 +740,9 @@ def process_remote_task(job, frames, blender, device, stopped, shutdown, broker,
 
     if not active() or reassignment_pending(job_id):
         return
-    attempt, work = issue_frame_grants(folder, batch, remote=True, planned_frames=frames)
+    allocation = job.get("_smart_allocation")
+    forecasts = allocation.forecasts(worker_id, batch) if allocation else ()
+    attempt, work = issue_frame_grants(folder, batch, remote=True, planned_frames=frames, forecasts=forecasts)
     paths = inspect_destinations(blender, scene, batch, output_format, destination, work, active, shutdown)
     if not active():
         return
@@ -728,7 +752,7 @@ def process_remote_task(job, frames, blender, device, stopped, shutdown, broker,
         publishing = monotonic()
         accepted = publish_receipt(job_id, frame, attempt, assignment.receipt(frame, seconds), blender, active, shutdown)
         if accepted and (allocation := job.get("_smart_allocation")):
-            allocation.frame_finished(worker_id, seconds, monotonic(), monotonic() - publishing)
+            allocation.frame_finished(worker_id, seconds, monotonic(), monotonic() - publishing, frame=frame)
         yield_batch = accepted and not plan_current(job)
 
     assignment = broker.render_batch(scene, work, batch, job["mode"], active, accept, job["blender_version"],
@@ -767,6 +791,363 @@ def smart_seconds(job, executors, *, known_only=False):
     neutral = known[len(known) // 2] if known else 1
     return {entry[0]: 1 / (speed if speed is not None else neutral)
             for entry, speed in zip(executors, speeds) if speed is not None or not known_only}
+
+
+def super_smart_enabled(job):
+    return job["batch_size"] == -1 and bool(job["super_smart"])
+
+
+def analysis_measurements(db, job):
+    return {row["frame"]: (row["worker"], row["device"], row["seconds"]) for row in db.execute("""
+        SELECT frame, worker, device, seconds FROM frame_measurements
+        WHERE job_id = ? AND seconds > 0
+        AND version = COALESCE(NULLIF(?, ''), (
+            SELECT version FROM frame_measurements
+            WHERE job_id = ? AND seconds > 0 ORDER BY rowid DESC LIMIT 1
+        ))
+    """, (job["id"], job["blender_version"], job["id"]))}
+
+
+
+def alternating_work(frames, observations, step):
+    """Require both phases on multiple workers before attributing variation to position."""
+    groups = {}
+    for frame, (name, device, seconds) in observations.items():
+        phases = groups.setdefault((name, device), ([], []))
+        phases[((frame - frames[0]) // step) % 2].append(seconds)
+    levels = {}
+    for worker, phases in groups.items():
+        if min(map(len, phases)) < 2:
+            continue
+        low, high = map(median, phases)
+        if any(sum(.8 <= value / center <= 1.25 for value in group) < .8 * len(group)
+               for group, center in zip(phases, (low, high))):
+            return {}
+        levels[worker] = low, high
+    if len(levels) < 2:
+        return {}
+    ratios = [a / b for a, b in levels.values()]
+    if max(ratios) > min(ratios) * 1.25 or .67 < median(ratios) < 1.5:
+        return {}
+    return levels
+
+
+class FrameCosts:
+    """Relative steady rendering work and evidence by frame position."""
+
+    def __init__(self, frames, observations, history=None):
+        self.frames = frames
+        self.observations = observations.copy()
+        self.workers = {frame: value[:2] for frame, value in observations.items()}
+        self.step = frames[1] - frames[0] if len(frames) > 1 else 1
+        self.speeds = {}
+        self.reliable = set()
+        history = history or {}
+        ratios = {}
+        for frame, (worker, device, seconds) in observations.items():
+            neighbor = observations.get(frame + self.step)
+            if neighbor is None:
+                continue
+            other, other_device, elapsed = neighbor
+            a, b = (worker, device), (other, other_device)
+            if a == b:
+                continue
+            pair = tuple(sorted((a, b)))
+            ratios.setdefault(pair, []).append(elapsed / seconds if a == pair[0] else seconds / elapsed)
+        workers = {sample[:2] for sample in observations.values()} | history.keys()
+        if workers:
+            edges = {}
+            for (a, b), values in ratios.items():
+                ratio = median(values)
+                agreeing = [value for value in values if .8 <= value / ratio <= 1.25]
+                if len(agreeing) >= 3 and len(agreeing) * 2 > len(values):
+                    ratio = median(agreeing)
+                    edges.setdefault(a, []).append((b, 1 / ratio))
+                    edges.setdefault(b, []).append((a, ratio))
+            reference = min(workers, key=lambda worker: (-len(edges.get(worker, ())), worker))
+            self.speeds[reference] = 1.0
+            pending = [reference]
+            while pending:
+                worker = pending.pop()
+                for other, ratio in edges.get(worker, ()):
+                    if other not in self.speeds:
+                        self.speeds[other] = self.speeds[worker] * ratio
+                        self.reliable.update((worker, other))
+                        pending.append(other)
+            historical_reference = history.get(reference)
+            if historical_reference:
+                for worker, seconds in history.items():
+                    ratio = historical_reference / seconds
+                    self.speeds.setdefault(worker, min(2, max(.5, ratio)) ** .5)
+        phases = alternating_work(frames, observations, self.step)
+        self.phase_work = None
+        if phases:
+            # Adjacent comparisons cross phases. Compare like positions instead.
+            self.reliable.clear()
+            self.phase_work = phases[min(phases)]
+            self.speeds = {key: sum(self.phase_work) / sum(values) for key, values in phases.items()}
+        self.calibrated = set(phases) or self.reliable
+        self.points = {frame: seconds * self.speeds.get((worker, device), 1)
+                       for frame, (worker, device, seconds) in observations.items()}
+        self.positions = sorted(self.points)
+        self.baseline = median(self.points.values()) if self.points else 1
+
+        if phases:
+            self.baseline = sum(self.phase_work) / 2
+            self.pattern = "alternating"
+        elif not self.reliable:
+            self.pattern = "uncertain"
+        elif max(self.points.values()) <= 1.10 * min(self.points.values()):
+            self.pattern = "uniform"
+        else:
+            self.pattern = "variable"
+
+    def estimate(self, frame):
+        if frame in self.points:
+            return self.points[frame], "measured", 1.0
+        if self.phase_work:
+            return self.phase_work[((frame - self.frames[0]) // self.step) % 2], "estimated", .8
+        if not self.positions:
+            return self.baseline, "unknown", 0.0
+        index = bisect_left(self.positions, frame)
+        neighbors = self.positions[max(0, index - 1):index + 1]
+        nearest = min(neighbors, key=lambda anchor: abs(anchor - frame))
+        distance = abs(nearest - frame) / self.step
+        confidence = 1 / (1 + distance / 16)
+        if confidence < .10:
+            return self.baseline, "unknown", 0.0
+        value = self.points[nearest]
+        if len(neighbors) == 2:
+            left, right = (self.points[neighbor] for neighbor in neighbors)
+            if max(left, right) <= min(left, right) * 1.25:
+                value = (left + right) / 2
+                confidence = max(confidence, 1 / (1 + (neighbors[1] - neighbors[0]) / (self.step * 64)))
+                return value, "estimated", confidence
+        return self.baseline + (value - self.baseline) * confidence, "estimated", confidence
+
+    def observe(self, frame, worker, seconds):
+        if seconds > 0:
+            if frame not in self.points:
+                insort(self.positions, frame)
+            self.points[frame] = seconds * self.speeds.get(worker, 1)
+            self.workers[frame] = worker
+            self.observations[frame] = (*worker, seconds)
+        return sum(1 for neighbor in (frame - self.step, frame + self.step)
+                   if neighbor in self.workers and self.workers[neighbor] != worker)
+
+
+def super_smart_sample_plan(job, missing, retained, lanes):
+    """Persist a single initial wave. Later production frames supply further evidence."""
+    if not super_smart_enabled(job) or job["mode"] != "full" or not INDEPENDENT_FRAMES or lanes < 2:
+        return None
+    frames = job_frames(job)
+    if len(frames) <= 10:
+        return None
+    with database() as db:
+        db.execute("BEGIN IMMEDIATE")
+        stored = db.execute("SELECT sample_plan FROM jobs WHERE id=?", (job["id"],)).fetchone()
+        if stored["sample_plan"] is not None:
+            return tuple(json.loads(stored["sample_plan"]))
+        observations = {row[0] for row in db.execute(
+            "SELECT frame FROM frame_measurements WHERE job_id=?", (job["id"],))}
+        protected = {row[0] for row in db.execute("""
+            SELECT grant.frame FROM frame_grants AS grant
+            JOIN attempts AS attempt ON attempt.id = grant.attempt_id
+            WHERE grant.job_id=? AND (grant.state IN ('Received','Published')
+                OR (grant.state IN ('Offered','Local','Leased') AND attempt.state='Running'))
+        """, (job["id"],))}
+        used = observations.intersection(sampling_frames(job, retained))
+        available = [frame for frame in missing if frame not in protected and frame not in observations]
+        count = len(frames) - len(retained)
+        budget = min(len(available) + len(used), 24, max(4, ceil(count * .02)))
+        samples = []
+        # An already-running job can gather calibration evidence in the next production allocation.
+        if len(available) == count and not observations and budget >= lanes:
+            # With a small budget, reserve enough slots for several comparable pairs.
+            initial = min(8, max(4, (budget + 1) // 2))
+            last = len(available) - 1
+            base = [round(last * part / 3) for part in range(4)]
+            indices = base.copy()
+            if initial > 4:
+                insort(indices, last // 2)
+            while len(indices) < initial:
+                left, right = max(zip(indices, indices[1:]), key=lambda gap: gap[1] - gap[0])
+                insort(indices, (left + right) // 2)
+            picks = set(indices)
+            # Compare the same baseline regions even when the budget leaves room for more anchors.
+            for number, index in enumerate((base + [index for index in indices if index not in base])[:budget - initial]):
+                # Balance even and odd positions independently of worker order.
+                left_neighbor = (index == last or
+                                 (number == 1 and index % 2 == 1) or
+                                 (number == 2 and index % 2 == last % 2))
+                picks.add(index - 1 if left_neighbor else index + 1)
+            samples = [available[index] for index in sorted(picks)]
+        db.execute("UPDATE jobs SET sample_plan=?, sample_budget=? WHERE id=?",
+                   (json.dumps(samples), budget, job["id"]))
+        return tuple(samples)
+
+
+def complexity_batches(costs, missing, executors, regular, setups, delivery=None):
+    """Compare a cost-aware assignment against Smart using the same evidence."""
+    identities = {identity: (name, device) for identity, name, device in executors}
+    if not all(worker in costs.reliable for worker in identities.values()):
+        return regular
+    speeds = {identity: costs.speeds[worker] for identity, worker in identities.items()}
+    work = {frame: costs.estimate(frame)[0] for frame in missing}
+    if max(work.values()) <= 1.10 * min(work.values()):
+        return regular
+
+    delivery = delivery or {}
+
+    def duration(key, work, count):
+        return work / speeds[key] + count * delivery.get(key, 0)
+
+    def finish(plan):
+        return max(setups.get(identity, 0) + duration(identity, sum(work[f] for f in frames), len(frames))
+                   for identity, frames in plan)
+
+    prefix = [0]
+    for frame in missing:
+        prefix.append(prefix[-1] + work[frame])
+    average = prefix[-1] / len(missing)
+    profiles = [(duration(identity, average, 1), setups.get(identity, 0)) for identity in speeds]
+    contiguous = []
+    offset = target = 0
+    for index, (identity, count) in enumerate(zip(speeds, smart_shares(profiles, len(missing)))):
+        target += count * average
+        limit = len(missing) - (len(speeds) - index - 1)
+        end = min(limit, max(offset + 1, bisect_left(prefix, target)))
+        contiguous.append((identity, missing[offset:end]))
+        offset = end
+    # Floating-point accumulation can land just below the final prefix.
+    identity, frames = contiguous[-1]
+    contiguous[-1] = identity, [*frames, *missing[offset:]]
+    # Limit chunk size so one remaining run cannot strand otherwise idle lanes.
+    size = max(1, ceil(len(missing) / (len(executors) * 24)))
+    runs = []
+    for frame in missing:
+        if not runs or len(runs[-1]) >= size or frame - runs[-1][-1] != costs.step:
+            runs.append([])
+        runs[-1].append(frame)
+    loads = {identity: setups.get(identity, 0) for identity in identities}
+    assigned = {identity: [] for identity in identities}
+    weighted = [(sum(work[frame] for frame in run), run) for run in runs]
+    for total, run in sorted(weighted, key=lambda pair: -pair[0]):
+        lane = min(loads, key=lambda identity: loads[identity] + duration(identity, total, len(run)))
+        assigned[lane].extend(run)
+        loads[lane] += duration(lane, total, len(run))
+    candidates = [contiguous]
+    if all(assigned.values()):
+        candidates.append([(identity, sorted(frames)) for identity, frames in assigned.items()])
+    best = min(candidates, key=finish)
+    return best if finish(best) < finish(regular) * .95 else regular
+
+
+
+def calibration_batches(costs, batches, missing, executors, budget):
+    """Assign informative neighbors across workers in normal production launches."""
+    batches = [(identity, list(frames)) for identity, frames in batches]
+    available = set(missing)
+    held = {frame: index for index, (_, frames) in enumerate(batches) for frame in frames}
+    early = [set() for _ in batches]
+    identities = {identity: (name, device) for identity, name, device in executors}
+    observed = [frame for frame in costs.positions if frame not in available]
+    gaps = {frame: min(frame - observed[index - 1] if index else float("inf"),
+                       observed[index + 1] - frame if index + 1 < len(observed) else float("inf"))
+            for index, frame in enumerate(observed)}
+    changes = {}
+    for previous, following in zip(observed, observed[1:]):
+        change = abs(costs.points[following] - costs.points[previous]) / costs.baseline
+        changes[previous] = max(changes.get(previous, 0), change)
+        changes[following] = max(changes.get(following, 0), change)
+    anchors = sorted(observed, key=lambda frame: (-min(4, changes.get(frame, 0)), -gaps[frame], frame))
+    for anchor in anchors:
+        if budget <= 0:
+            break
+        pair = next((frame for frame in (anchor + costs.step, anchor - costs.step)
+                     if frame in available), None)
+        if pair is None:
+            continue
+        owner = costs.workers[anchor]
+        source = held[pair]
+        choices = [index for index, (identity, _) in enumerate(batches) if identities[identity] != owner]
+        if not choices:
+            continue
+        target = min(choices, key=lambda index: (len(early[index]), index != source))
+        if target != source:
+            replacement = next((frame for frame in batches[target][1] if frame not in early[target]), None)
+            if replacement is None:
+                continue
+            batches[source][1].remove(pair)
+            batches[target][1].remove(replacement)
+            batches[source][1].append(replacement)
+            held[replacement] = source
+        else:
+            batches[source][1].remove(pair)
+        early[target].add(pair)
+        available.remove(pair)
+        budget -= 1
+    plan = [(identity, sorted(early[index].union(frames)))
+            for index, (identity, frames) in enumerate(batches)]
+    return plan, sorted(set().union(*early))
+
+
+def grouped_sample_batches(frames, executors, step):
+    lanes = [[] for _ in executors]
+    index = pairs = 0
+    while index < len(frames):
+        frame = frames[index]
+        if len(lanes) > 1 and index + 1 < len(frames) and frames[index + 1] == frame + step:
+            peer = 1 + pairs % (len(lanes) - 1)
+            first, second = (peer, 0) if pairs // (len(lanes) - 1) % 2 else (0, peer)
+            lanes[first].append(frame)
+            lanes[second].append(frames[index + 1])
+            index += 2
+            pairs += 1
+        else:
+            lane = min(lanes, key=len)
+            lane.append(frame)
+            index += 1
+    return [(executor[0], frames) for executor, frames in zip(executors, lanes) if frames]
+
+
+def prepare_complexity_batches(job, missing, executors, regular):
+    if job["_sampling_wave"]:
+        # Requests still use the same increasing-frame worker protocol.
+        return None, grouped_sample_batches(missing, executors, job["frame_step"])
+    with database() as db:
+        settings = db.execute("""SELECT sample_plan, sample_budget, calibration_frames
+                               FROM jobs WHERE id=?""", (job["id"],)).fetchone()
+        observations = analysis_measurements(db, job)
+        historical = {}
+        for _, name, device in executors:
+            recent = db.execute("""
+                SELECT seconds FROM (
+                    SELECT * FROM frame_measurements ORDER BY rowid DESC LIMIT 2000
+                ) WHERE worker=? AND device=? AND version=? AND seconds>0
+                AND job_id IN (SELECT id FROM jobs WHERE mode=? AND id!=?) LIMIT 20
+            """, (name, device, job["blender_version"], job["mode"], job["id"])).fetchall()
+            if len(recent) >= 5:
+                historical[(name, device)] = median(row[0] for row in recent)
+        costs = FrameCosts(job_frames(job), observations, historical)
+        setups = {identity: profile[1] for identity, profile in job.get("_smart_handoff_profiles", {}).items()}
+        if (costs.phase_work and not job.get("_smart_handoff_profiles")
+                and all((name, device) in costs.calibrated for _, name, device in executors)):
+            # Each contiguous run contains both phases. Charge the cycle mean even
+            # when the last few samples happen to favor one phase.
+            profiles = {key: (costs.baseline / costs.speeds[name, device], setups.get(key, 0))
+                        for key, name, device in executors}
+            batches = list(smart_batches(job, missing, executors, profiles))
+        else:
+            batches = complexity_batches(costs, missing, executors, regular, setups,
+                                         job.get("_smart_publication"))
+        if observations and settings["calibration_frames"] is None:
+            initial = set(json.loads(settings["sample_plan"]))
+            initial.update(observations.keys() & set(sampling_frames(job, {})))
+            budget = max(0, settings["sample_budget"] - len(initial))
+            batches, calibration = calibration_batches(costs, batches, missing, executors, budget)
+            db.execute("UPDATE jobs SET calibration_frames=? WHERE id=?", (json.dumps(calibration), job["id"]))
+    return costs, batches
 
 
 def smart_shares(profiles, total):
@@ -820,7 +1201,7 @@ def smart_batches(job, missing, executors, handoff=None):
 class SmartAllocation:
     """Track remaining frames and recent speeds for an active allocation."""
 
-    def __init__(self, batches, started, fallback=None, previous=None, trace=None):
+    def __init__(self, batches, started, fallback=None, previous=None, trace=None, *, costs=None, executors=()):
         self.remaining = {identity: len(frames) for identity, frames in batches}
         self.samples = {identity: [] for identity in self.remaining}
         self.fallback = fallback or {}
@@ -833,12 +1214,62 @@ class SmartAllocation:
         self.initial = sum(self.remaining.values())
         self.planned = None
         self.first_elapsed = {}
+        self.last_acceptance = {}
+        self.delivery = {identity: [] for identity in self.remaining}
+        self.wave_observations = {}
+        self.wave_publication = {}
         self.lost = set()
+        self.costs = None
+        self.analysis_active = False
+        self.executors = {identity: (name, device) for identity, name, device in executors}
+        self.owners = {frame: identity for identity, frames in batches for frame in frames} if executors else {}
+        self.work = {}
+        self.remaining_work = {}
+        self.new_calibration_pairs = 0
         self.lock = threading.Lock()
+        if costs is not None:
+            self._install_costs(costs)
 
-    def frame_finished(self, identity, seconds, now, publication=None):
+    def _install_costs(self, costs):
+        self.costs = costs
+        self.work = {frame: costs.estimate(frame)[0] for frame in self.owners}
+        self.remaining_work = dict.fromkeys(self.remaining, 0.0)
+        for frame, identity in self.owners.items():
+            self.remaining_work[identity] += self.work[frame]
+        self.analysis_active = True
+
+    def start_analysis(self, frames, observations):
+        with self.lock:
+            if self.costs is None:
+                self._install_costs(FrameCosts(frames, observations))
+                for samples in self.samples.values():
+                    samples.clear()
+
+    def forecasts(self, identity, frames):
+        with self.lock:
+            if not self.costs or not self.analysis_active:
+                return ()
+            speed = self.costs.speeds.get(self.executors[identity], 1)
+            estimates = [(frame, self.costs.estimate(frame)) for frame in frames]
+            return [(frame, estimate[0] / speed) for frame, estimate in estimates if estimate[1] != "unknown"]
+
+    def frame_finished(self, identity, seconds, now, publication=None, *, frame=None):
         with self.lock:
             self.remaining[identity] -= 1
+            self.owners.pop(frame, None)
+            if self.costs and frame in self.work:
+                self.remaining_work[identity] -= self.work.pop(frame)
+            last = self.last_acceptance.get(identity)
+            self.last_acceptance[identity] = now
+            if seconds > 0 and frame is not None and identity in self.executors:
+                if last is not None:
+                    delays = self.delivery[identity]
+                    delays.append(max(0, now - last - seconds))
+                    del delays[:-5]
+                if self.costs is None and len(self.wave_observations) < 24:
+                    self.wave_observations[frame] = (*self.executors[identity], seconds)
+                    if publication is not None:
+                        self.wave_publication.setdefault(identity, []).append(publication)
             if identity not in self.first_elapsed:
                 elapsed = self.first_elapsed[identity] = max(.01, now - self.started)
                 if self.trace:
@@ -851,13 +1282,81 @@ class SmartAllocation:
             if not seconds > 0:
                 return
             samples = self.samples[identity]
-            samples.append(max(.01, seconds))
+            if self.costs and frame is not None:
+                expected, _, confidence = self.costs.estimate(frame)
+                worker = self.executors[identity]
+                pairs = self.costs.observe(frame, worker, seconds)
+                if self.analysis_active and worker in self.costs.calibrated and confidence >= .35:
+                    seconds *= self.costs.baseline / expected
+                # Recheck phase stability even inside a single uninterrupted lane.
+                completed = self.initial - sum(self.remaining.values())
+                refresh = completed >= 8 and completed & (completed - 1) == 0
+                if self.analysis_active and (pairs or refresh):
+                    previous_pairs = self.new_calibration_pairs
+                    self.new_calibration_pairs += pairs
+                    if refresh or previous_pairs // 3 < min(24, self.new_calibration_pairs) // 3:
+                        updated = FrameCosts(self.costs.frames, self.costs.observations)
+                        if (updated.pattern != self.costs.pattern or updated.calibrated != self.costs.calibrated or
+                                any(not .8 <= updated.speeds[key] / self.costs.speeds[key] <= 1.25
+                                    for key in updated.calibrated & self.costs.calibrated)):
+                            self._install_costs(updated)
+                            for window in self.samples.values():
+                                window.clear()
+                            return
+                # Refresh a bounded neighborhood and keep rolling lane totals.
+                step = self.costs.step
+                unchanged = (self.costs.phase_work or
+                             (self.costs.pattern == "uniform" and self.costs.points.get(frame) == self.costs.baseline))
+                for candidate in (() if unchanged else range(frame - 16 * step, frame + 17 * step, step)):
+                    if candidate not in self.owners:
+                        continue
+                    previous = self.work[candidate]
+                    cost = self.costs.estimate(candidate)[0]
+                    self.work[candidate] = cost
+                    self.remaining_work[self.owners[candidate]] += cost - previous
+            calibrated = self.analysis_active and self.executors.get(identity) in self.costs.calibrated
+            samples.append(seconds if calibrated else max(.01, seconds))
             if len(samples) == 3 and identity in self.reload_seconds:
                 # Blender can initialize kernels inside the first timed render.
                 # Estimate that excess once, before the sliding window advances.
                 excess = self.first_elapsed[identity] - median(samples)
                 self.reload_seconds[identity] = max(self.reload_seconds[identity], excess)
             del samples[:-5]
+
+    def delivery_seconds(self, identity):
+        # Exclude first-frame scene setup. Limit the effect of delayed uploads.
+        delays = self.delivery[identity]
+        return median(delays) if len(delays) >= 2 else 0
+
+    def sample_profiles(self, frames):
+        """Estimate steady throughput separately from first-frame setup."""
+        costs = FrameCosts(frames, self.wave_observations)
+        profiles = {}
+        for identity, samples in self.samples.items():
+            if not samples:
+                continue
+            worker = self.executors[identity]
+            seconds = median(samples)
+            if costs.pattern in ("uniform", "alternating") and worker in costs.calibrated:
+                mean = costs.baseline / costs.speeds[worker]
+                seconds = mean + min(mean, self.delivery_seconds(identity))
+            profiles[identity] = seconds, self.reload_seconds.get(identity, 0)
+        return profiles
+
+    def predicted_tail(self, remaining):
+        with self.lock:
+            if not self.analysis_active or self.lost or sum(self.remaining.values()) != remaining:
+                return None
+            finish = 0
+            for key, count in self.remaining.items():
+                if not count:
+                    continue
+                worker = self.executors[key]
+                if worker not in self.costs.calibrated:
+                    return None
+                duration = self.remaining_work[key] / self.costs.speeds[worker]
+                finish = max(finish, duration + count * self.delivery_seconds(key))
+            return finish
 
     def remaining_count(self):
         with self.lock:
@@ -888,14 +1387,15 @@ class SmartAllocation:
                 return False
             seconds = median(samples) if samples else self.fallback.get(k, self.first_elapsed[k])
             profiles[k] = (seconds, self.reload_seconds.get(k, self.first_elapsed[k] / 2))
-        current = max(self.remaining[k] * profiles[k][0] for k in active)
+        current = max(self._equivalent_frames(k) * profiles[k][0] for k in active)
         slow = max(t for t, _ in profiles.values())
         startup = max(cost for _, cost in profiles.values())
         for k in newcomers:
             estimate = (history or {}).get(k) or slow * 1.5
             profiles[k] = self.previous.get(k, (estimate, max(startup, slow)))
-        shares = list(smart_shares(list(profiles.values()), total))
-        finish = max(cost + n * t for (t, cost), n in zip(profiles.values(), shares))
+        weight = sum(self._equivalent_frames(k) for k in active) / total
+        shares = list(smart_shares([(seconds * weight, setup) for seconds, setup in profiles.values()], total))
+        finish = max(cost + n * t * weight for (t, cost), n in zip(profiles.values(), shares))
         # Demand a larger margin for interrupting two busy machines. Check
         # adjacent samples too so a brief spike cannot dominate a short window.
         margin = max(startup, current * .20) if reason == "speed" else current * .10
@@ -904,8 +1404,8 @@ class SmartAllocation:
             # Each recent observation must support the same proposed split.
             for index in (-3, -2, -1):
                 rates = [self.samples[k][index] for k in active]
-                before = max(self.remaining[k] * t for k, t in zip(active, rates))
-                after = max(profiles[k][1] + n * t for k, n, t in zip(active, shares, rates))
+                before = max(self._equivalent_frames(k) * t for k, t in zip(active, rates))
+                after = max(profiles[k][1] + n * t * weight for k, n, t in zip(active, shares, rates))
                 if before - after <= max(startup, before * .20):
                     worthwhile = False
                     break
@@ -916,6 +1416,18 @@ class SmartAllocation:
         if worthwhile:
             self.planned = profiles
         return worthwhile
+
+    def _equivalent_frames(self, identity):
+        if self.costs and self.analysis_active and self.executors.get(identity) in self.costs.calibrated:
+            return max(0, self.remaining_work[identity] / self.costs.baseline)
+        return self.remaining[identity]
+
+    def set_analysis_active(self, enabled):
+        with self.lock:
+            if self.costs and self.analysis_active != enabled:
+                self.analysis_active = enabled
+                for samples in self.samples.values():
+                    samples.clear()
 
     def should_add_workers(self, count, history=None):
         with self.lock:
@@ -949,15 +1461,16 @@ class SmartAllocation:
                 seconds = samples[len(samples) // 2] if samples else self.fallback.get(identity, neutral)
                 return seconds, self.reload_seconds.get(identity, reload)
 
-            current = max(self.remaining[identity] * profile(identity)[0] for identity in active)
+            current = max(self._equivalent_frames(identity) * profile(identity)[0] for identity in active)
+            weight = sum(self._equivalent_frames(identity) for identity in active) / total
             best = None
             for helper in self.remaining:
                 if helper not in free or self.remaining[helper] or helper in self.lost:
                     continue
                 lanes = active + [helper]
                 profiles = [profile(identity) for identity in lanes]
-                shares = smart_shares(profiles, total)
-                finish = max(setup + count * seconds for (seconds, setup), count in zip(profiles, shares))
+                shares = smart_shares([(seconds * weight, setup) for seconds, setup in profiles], total)
+                finish = max(setup + count * seconds * weight for (seconds, setup), count in zip(profiles, shares))
                 gain = current - finish
                 if gain > max(reload, current * .1) and (best is None or gain > best[0]):
                     best = (gain, helper, dict(zip(lanes, profiles)))
@@ -1002,6 +1515,10 @@ def process_tasks(job, blender, device, stopped, shutdown, broker, workers, loca
         if not batches:
             return
         fallback = smart_seconds(job, executors) if len(executors) > 1 else {}
+        costs = None
+        use_analysis = job.get("_super_smart_eligible")
+        if use_analysis:
+            costs, batches = prepare_complexity_batches(job, missing, executors, batches)
         started = monotonic()
 
         def trace(event, **details):
@@ -1011,7 +1528,11 @@ def process_tasks(job, blender, device, stopped, shutdown, broker, workers, loca
             except OSError:
                 pass  # Diagnostics must not interrupt publication.
 
-        allocation = SmartAllocation(batches, started, fallback, job.get("_smart_handoff_profiles"), trace)
+        allocation = SmartAllocation(batches, started, fallback, job.get("_smart_handoff_profiles"), trace,
+                                     costs=costs, executors=executors)
+        if costs:
+            trace("workload", pattern=costs.pattern, calibrated=len(costs.calibrated),
+                  shares=[len(frames) for _, frames in batches])
         job["_smart_allocation"] = allocation
 
         def render_allocation(identity, frames):
@@ -1461,13 +1982,16 @@ def render_loop(blender, cycles_device, pairing, version, shutdown, workstation)
     running = {}
     smart_rebalances = {}
     smart_handoffs = {}
+    sample_publication = {}
     smart_rebalance_lock = threading.Lock()
 
     def execute(job):
+        pairing.running_jobs[job["id"]] = job
         pairing.active_sizes[job["id"]] = job["batch_size"]
         try:
             render(job)
         finally:
+            pairing.running_jobs.pop(job["id"], None)
             pairing.active_sizes.pop(job["id"], None)
             pairing.replanning.pop(job["id"], None)
             pairing.handoff_pending.pop(job["id"], None)
@@ -1507,9 +2031,19 @@ def render_loop(blender, cycles_device, pairing, version, shutdown, workstation)
                     raise ValueError(f"Kept output for frame {frame} has changed or is unavailable. Requeue to render it again.")
             missing = unrendered_frames(job, job_frames(job))
             samples = sampling_frames(job, retained)
+            analysis_samples = None
+            job["_analysis_allowed"] = (batched and job["mode"] == "full" and len(job_frames(job)) > 10
+                                        and int(local) + len(workers) >= 2
+                                        and not any(worker.get("packed_only") for worker in workers))
+            if job["_analysis_allowed"]:
+                analysis_samples = super_smart_sample_plan(job, missing, retained, int(local) + len(workers))
+            job["_super_smart_eligible"] = analysis_samples is not None
+            if analysis_samples is not None:
+                samples = analysis_samples
             pending = set(missing)
             sample_missing = [frame for frame in samples if frame in pending]
             sampling = bool(sample_missing)
+            job["_sampling_wave"] = sampling
             if sampling:
                 missing = sample_missing
                 phase_frames = samples
@@ -1631,6 +2165,16 @@ def render_loop(blender, cycles_device, pairing, version, shutdown, workstation)
                                                stopped, shutdown, broker) for _ in range(helpers))
                     finish_task_lanes(job, futures, stopped, local, frames)
             if sampling and not unrendered_frames(job, samples) and unrendered_frames(job, job_frames(job)):
+                allocation = job.get("_smart_allocation")
+                if job["_super_smart_eligible"] and allocation:
+                    with smart_rebalance_lock:
+                        smart_handoffs[job["id"]] = allocation.sample_profiles(job_frames(job))
+                        # Uploads can arrive in groups. Measure publication directly
+                        # instead of attributing a whole polling interval to one frame.
+                        sample_publication[job["id"]] = {
+                            key: median(values) for key, values in allocation.wave_publication.items()
+                            if len(values) >= 3
+                        }
                 # Return through ordinary dispatch to reconsider priority and capacity.
                 outcome, error = "wait", ""
         except WorkerDisconnected as exc:
@@ -1673,6 +2217,7 @@ def render_loop(blender, cycles_device, pairing, version, shutdown, workstation)
                         with smart_rebalance_lock:
                             smart_rebalances.pop(job["id"], None)
                             smart_handoffs.pop(job["id"], None)
+                            sample_publication.pop(job["id"], None)
             queue_storage.interrupt_attempts(db, job["id"])
 
     next_cleanup = 0
@@ -1814,6 +2359,7 @@ def render_loop(blender, cycles_device, pairing, version, shutdown, workstation)
                     job = dict(candidate)
                     with smart_rebalance_lock:
                         profiles = smart_handoffs.pop(job["id"], {})
+                        job["_smart_publication"] = sample_publication.pop(job["id"], {})
                     if job["batch_size"] == -1:
                         job["_smart_handoff_profiles"] = profiles
                     job["_allow_local"] = allow_local
@@ -2193,6 +2739,7 @@ class Pairing:
         self.key_file = ROOT / "worker-key"
         self.broker = Broker(self.update_lease)
         self.active_jobs = set()
+        self.running_jobs = {}
         self.active_sizes = {}
         self.replanning = {}
         self.handoff_pending = {}
@@ -2365,6 +2912,15 @@ def parse_batch_size(params):
     return int(raw)
 
 
+def parse_super_smart(params):
+    raw = params.get("super_smart")
+    if raw is None:
+        return None
+    if raw not in (["0"], ["1"], ["false"], ["true"]):
+        raise ValueError("Choose whether Super Smart is enabled.")
+    return raw[0] in ("1", "true")
+
+
 def parse_priority(params):
     value = params.get("priority", ["0"])[0]
     if value not in ("-1", "0", "1"):
@@ -2384,7 +2940,7 @@ def studio_destination(root, job_id, submitted_path):
     return str(folder / filename)
 
 
-def job_progress(identifier, pairing):
+def job_progress(identifier, pairing, *, analysis=False):
     with database() as db:
         job = db.execute("SELECT * FROM jobs WHERE id = ?", (identifier,)).fetchone()
         if job is None:
@@ -2399,6 +2955,12 @@ def job_progress(identifier, pairing):
             JOIN attempts AS attempt ON grant.attempt_id = attempt.id
             WHERE grant.job_id = ? ORDER BY grant.frame
         """, (identifier,)).fetchall() if job["batch_size"] != 1 else []
+        if analysis and job["mode"] == "full" and (job["super_smart"] or job["sample_plan"] is not None):
+            observations = analysis_measurements(db, job)
+            forecasts = dict(db.execute("SELECT frame, seconds FROM frame_forecasts WHERE job_id=?",
+                                        (identifier,)).fetchall())
+        else:
+            analysis = False
     completed = {int(name[6:-4]) for name in frame_files(ROOT / identifier)}
     active = {}
     if job["state"] == "Rendering":
@@ -2435,9 +2997,29 @@ def job_progress(identifier, pairing):
             tasks.append({"start": frames[0], "end": frames[-1], "total": len(frames),
                           "frames": frames if frames[-1] - frames[0] + 1 != len(frames) else None,
                           "completed": sum(frame in completed for frame in frames), "workers": assigned_workers})
-    return {"total": len(planned), "completed": len(completed), "tasks": tasks,
-            "waiting": [frame for frame in planned if frame not in completed and frame not in assigned],
-            "machines": list(machines.values())}
+    result = {"total": len(planned), "completed": len(completed), "tasks": tasks,
+              "waiting": [frame for frame in planned if frame not in completed and frame not in assigned],
+              "machines": list(machines.values())}
+    if analysis:
+        costs = FrameCosts(planned, observations)
+        sample_plan = set(json.loads(job["sample_plan"] or "[]"))
+        calibration = set(json.loads(job["calibration_frames"] or "[]"))
+        sample_frames = sample_plan | calibration
+        assignments = {frame: name for name, frames in active.items() for frame in frames}
+        values = []
+        for frame in planned:
+            work, evidence, confidence = costs.estimate(frame)
+            measurement = observations.get(frame)
+            values.append({
+                "frame": frame, "work": round(work, 3) if evidence != "unknown" else None,
+                "evidence": evidence, "confidence": round(confidence, 2),
+                "worker": measurement[0] if measurement else assignments.get(frame),
+                "forecast": forecasts.get(frame), "seconds": measurement[2] if measurement else None,
+            })
+        revision = hashlib.sha256(json.dumps(values, separators=(",", ":")).encode()).hexdigest()[:16]
+        result["analysis"] = {"revision": revision, "frames": values, "pattern": costs.pattern,
+                              "samples": len(sample_frames & completed), "planned": len(sample_frames)}
+    return result
 
 
 def delete_job(identifier, pairing, *, cutoff=None):
@@ -2921,7 +3503,9 @@ class Handler(BaseHTTPRequestHandler):
             return
         if path == "/render-settings":
             with database() as db:
-                settings = dict(db.execute("SELECT batch_size, scratch_days FROM render_settings WHERE id = 1").fetchone())
+                settings = dict(db.execute("SELECT batch_size, scratch_days, super_smart FROM render_settings WHERE id = 1").fetchone())
+                settings["super_smart"] = bool(settings["super_smart"])
+                settings["capabilities"] = {"super_smart": True}
                 settings["upload_policy"] = upload_policy(db)
                 settings["reclaimable_bytes"] = tidy_scratch(db, settings["scratch_days"])
             settings["finished_days"] = job_retention()[0]
@@ -2930,8 +3514,9 @@ class Handler(BaseHTTPRequestHandler):
             self.respond(200, settings)
             return
         if path == "/job-progress":
-            identifier = parse_qs(url.query).get("id", [""])[0]
-            progress = job_progress(identifier, self.server.pairing)
+            params = parse_qs(url.query)
+            identifier = params.get("id", [""])[0]
+            progress = job_progress(identifier, self.server.pairing, analysis=params.get("analysis") == ["1"])
             self.respond(200 if progress is not None else 404, progress or {"error": "Job not found"})
             return
         if path == "/attempts":
@@ -3000,7 +3585,7 @@ class Handler(BaseHTTPRequestHandler):
                 queue_name = db.execute("SELECT queue_name FROM render_settings WHERE id = 1").fetchone()[0]
             self.respond(200, {"lan_enabled": pairing.listener is not None,
                                "queue_name": queue_name, "manager_app_version": VERSION,
-                               "capabilities": {"notifications": True},
+                               "capabilities": {"notifications": True, "super_smart": True},
                                "can_restart_manager": self.user()[1] == "admin" and not self.team_client(),
                                "secure_team_connections": self.server.team.require_tls,
                                "secure_worker_pairing": bool(pairing.strict and pairing.tls and not pairing.setup_error),
@@ -3042,6 +3627,9 @@ class Handler(BaseHTTPRequestHandler):
                     owners.setdefault(worker["job_id"], []).append(worker["name"])
             for job in jobs:
                 folder = ROOT / job["id"]
+                job["super_smart"] = bool(job["super_smart"])
+                for key in ("sample_plan", "sample_budget", "calibration_frames"):
+                    job.pop(key, None)
                 if job["state"] == "Rendering":
                     job["assigned_machines"] = (["Manager"] if job["id"] in local_jobs else []) + owners.get(job["id"], [])
                     replan = pairing.replanning.get(job["id"])
@@ -3076,7 +3664,8 @@ class Handler(BaseHTTPRequestHandler):
             with database() as db:
                 for job in jobs:
                     job["requeue_output_policy_supported"] = True
-                    render_estimate(db, job, time())
+                    active = pairing.running_jobs.get(job["id"], {})
+                    render_estimate(db, job, time(), active.get("_smart_allocation"))
                     if job["state"] in ("Queued", "Paused", "Failed", "Complete"):
                         job["recommended_batch"] = batch_recommendation(db, job)
             self.respond(200, jobs)
@@ -3498,13 +4087,17 @@ class Handler(BaseHTTPRequestHandler):
             return
         if url.path == "/render-settings" and self.valid_host() and self.headers.get("X-Queuetie-Action") == "settings":
             try:
-                value = parse_batch_size(parse_qs(url.query))
+                params = parse_qs(url.query, keep_blank_values=True)
+                value = parse_batch_size(params)
+                super_smart = parse_super_smart(params)
             except ValueError as exc:
                 self.respond(400, {"error": str(exc)})
                 return
             with database() as db:
-                db.execute("UPDATE render_settings SET batch_size = ? WHERE id = 1", (value,))
-            self.respond(200, {"batch_size": value})
+                db.execute("""UPDATE render_settings SET batch_size = ?,
+                              super_smart = COALESCE(?, super_smart) WHERE id = 1""", (value, super_smart))
+                enabled = db.execute("SELECT super_smart FROM render_settings WHERE id = 1").fetchone()[0]
+            self.respond(200, {"batch_size": value, "super_smart": bool(enabled)})
             return
         if url.path == "/scratch" and self.valid_host() and self.headers.get("X-Queuetie-Action") == "scratch":
             value = parse_qs(url.query).get("days", [""])[0]
@@ -3638,7 +4231,7 @@ class Handler(BaseHTTPRequestHandler):
             self.respond(200, {"ok": True})
             return
         if url.path == "/queue-action" and self.valid_host() and self.headers.get("X-Queuetie-Action") == "queue":
-            self.queue_action(parse_qs(url.query))
+            self.queue_action(parse_qs(url.query, keep_blank_values=True))
             return
         if url.path == "/asset-check" and self.headers.get("X-Queuetie-Action") == "asset-check":
             # Only the local manager or an authenticated team/Studio artist can probe configured roots.
@@ -3700,6 +4293,7 @@ class Handler(BaseHTTPRequestHandler):
             mode = params.get("mode", ["full"])[0]
             priority = parse_priority(params)
             batch_size = parse_batch_size({"value": params["batch_size"]}) if "batch_size" in params else None
+            super_smart = parse_super_smart(parse_qs(url.query, keep_blank_values=True))
             module = params.get("renderer", ["blender"])[0]
             if module != renderer.MODULE_ID:
                 raise ValueError(f"This queue requires the {renderer.DISPLAY_NAME} renderer")
@@ -3832,7 +4426,8 @@ class Handler(BaseHTTPRequestHandler):
                     (folder / "assets.json").write_text(json.dumps(assets), encoding="utf-8")
                 preflight(folder / renderer.PROJECT_FILENAME, output_format, assets)
                 queue_state.enqueue(db, identifier, name, start, end, mode=mode, version=version,
-                                    step=step, output_format=output_format, priority=priority, batch_size=batch_size)
+                                    step=step, output_format=output_format, priority=priority, batch_size=batch_size,
+                                    super_smart=super_smart)
                 db.execute("INSERT INTO activity VALUES (?, ?, ?, ?)", (user[0], "Submitted", identifier, time()))
         except (OSError, ValueError, sqlite3.Error) as exc:
             shutil.rmtree(folder, ignore_errors=True)
@@ -3934,10 +4529,11 @@ class Handler(BaseHTTPRequestHandler):
             elif action == "batch":
                 try:
                     value = parse_batch_size(params)
+                    super_smart = parse_super_smart(params)
                 except ValueError as exc:
                     self.respond(400, {"error": str(exc)})
                     return
-                changed = queue_state.transition(db, "batch", identifier, value=value)
+                changed = queue_state.transition(db, "batch", identifier, value=value, super_smart=super_smart)
             elif action == "priority" and params.get("value", [""])[0] in ("-1", "0", "1"):
                 changed = queue_state.transition(db, "priority", identifier, value=int(params["value"][0]))
             else:
@@ -4023,7 +4619,8 @@ class Handler(BaseHTTPRequestHandler):
                     db, replacement, original["name"], start, end, mode=mode or original["mode"],
                     version=original["blender_version"], step=original["frame_step"],
                     output_format=original["output_format"], priority=original["priority"],
-                    batch_size=original["batch_size"], worker_target=original["worker_target"],
+                    batch_size=original["batch_size"], super_smart=original["super_smart"],
+                    worker_target=original["worker_target"],
                     source_job_id=original["source_job_id"] or identifier,
                 )
         except (OSError, ValueError, sqlite3.Error) as exc:

@@ -67,6 +67,14 @@ Under **Settings → This browser → Job card shortcuts**, choose up to three i
 
 Use **Settings → Rendering & files → Frames per task** to set the default for new jobs. Choose **Render settings** on a job to override its default.
 
+Choose **Smart → Super Smart** to let queuetie sample an animation and give heavier sections to faster workers. Sampled frames are part of the final render. In Blender, clear **Use queue default for task size**, then enable **Smart task size** to set **Super Smart** for that submission. Changing the queue default applies to future jobs. Changing a running job uses its existing timings and leaves current frames with their workers until a safe handoff.
+
+When expensive and light frames alternate, queuetie compares workers on the same part of the pattern. It also measures how long frames take to reach the queue after rendering. The finish estimate follows the worker with the longest predicted remaining assignment when there is enough evidence. Scene changes and network delays can still move that estimate.
+
+Open **Job details → Tasks** to inspect **Frame complexity**. Solid cells show measured frames, striped cells show estimates, and faint cells mark gaps in the evidence. Hover or tap the strip, or focus the frame slider and press the arrow keys. Zoom in to inspect a busy range. The detail shows the worker and available predicted and actual render times.
+
+Super Smart starts off on upgraded queues. Turn it off to return to regular Smart. Keep a stopped-queue backup before upgrading if you may need to restore the queue with an older manager.
+
 - **Smart** allocates every remaining frame. One machine gets the whole range. Multiple machines split it by recent render speed, with equal shares until timing is available. Smart waits for a consistent speed difference across busy workers before splitting work again. It estimates the time each machine needs to restart, including the cost of a slow first frame. A late worker joins when its estimated contribution justifies the interruption. Smart uses cautious estimates for unfamiliar workers. Machines publish their current frames before changing assignments. A worker that finishes its range can help an active Smart job before starting a queued job of equal or lower priority. It moves on if the active job has one frame left or the expected gain is too small to justify reloading the scene. Deferred delivery assignments keep their existing behavior.
 - **Unlimited** gives one machine all remaining frames when it renders alone. With several machines, each gets an even share in one task.
 - **Fixed** sets a maximum. For example, 43 frames at 20 per task normally produce groups of 20, 20 and 3. With three available machines a new 43-frame job instead gets balanced groups of 14, 14 and 15. When there are more eligible machines than groups, the manager splits the remaining frames into smaller groups. Use 1 for individual frames.
