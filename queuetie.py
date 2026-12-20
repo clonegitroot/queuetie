@@ -2748,6 +2748,14 @@ def smb_publication_digest(client, path):
     return digest.hexdigest()
 
 
+def copy_frame_with_digest(source, destination):
+    digest = hashlib.sha256()
+    for block in iter(lambda: source.read(1024**2), b""):
+        destination.write(block)
+        digest.update(block)
+    return digest.hexdigest()
+
+
 def stage_frame_publication(folder, frame, attempt, output, preview, target, measurement):
     mode = 0o600 if target is not None else 0o666
     if target is None:
@@ -2767,20 +2775,17 @@ def stage_frame_publication(folder, frame, attempt, output, preview, target, mea
         record["replaces"] = file_identity(target)
     # Journal the stage identity before linking so recovery can recognize either name.
     write_publication_file(pending, json.dumps(record))
-    digest = hashlib.sha256()
     with (
         open(stage, "xb", opener=lambda path, flags: os.open(path, flags, mode)) as stream,
         output.open("rb") as source,
     ):
-        for block in iter(lambda: source.read(1024**2), b""):
-            stream.write(block)
-            digest.update(block)
+        checksum = copy_frame_with_digest(source, stream)
         stream.flush()
         os.fsync(stream.fileno())
     if preview != output and preview.is_file():
         preview.replace(pending.with_suffix(".preview"))
     record["identity"] = file_identity(stage)
-    record["sha256"] = digest.hexdigest()
+    record["sha256"] = checksum
     smb = smb_publication_path(stage)
     if smb and "replaces" not in record:
         config, _ = smb

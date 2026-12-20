@@ -39,7 +39,7 @@ import queuetie
 
 phase = os.environ["PUBLICATION_PHASE"]
 link = os.link
-copy = queuetie.shutil.copyfileobj
+copy = queuetie.copy_frame_with_digest
 finish = queuetie.finish_frame_publication
 unlink = Path.unlink
 
@@ -72,7 +72,7 @@ def crash_after_commit(path, *args, **kwargs):
 
 os.link = crash_at_install
 Path.unlink = crash_after_commit
-queuetie.shutil.copyfileobj = crash_during_copy
+queuetie.copy_frame_with_digest = crash_during_copy
 queuetie.finish_frame_publication = crash_before_commit
 queuetie.main()
 """
@@ -1610,8 +1610,12 @@ queuetie.main()
             self.assertEqual(json.loads(frames), [1, 2])
             self.assertEqual(list(db.execute("SELECT frames, state, task_id FROM attempts ORDER BY started")),
                              [("[1, 2]", "Interrupted", task_id), ("[2]", "Published", task_id)])
-        self.assertTrue(self.request("/queue-action", "queue", id=job, action="accept")["ok"])
-        self.assertEqual(self.job(job)["state"], "Finished")
+        with self.assertRaises(HTTPError) as caught:
+            self.request("/queue-action", "queue", id=job, action="accept")
+        with caught.exception as response:
+            self.assertEqual(response.code, 409)
+            self.assertIn("has no recorded checksum", json.load(response)["error"])
+        self.assertEqual(self.job(job)["state"], "Complete")
         self.assertTrue(self.request("/delete-job", "delete", id=job)["ok"])
         with closing(sqlite3.connect(queue / "queue.sqlite")) as db:
             self.assertEqual(db.execute("SELECT COUNT(*) FROM render_tasks").fetchone()[0], 0)
