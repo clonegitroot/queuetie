@@ -956,7 +956,7 @@ button.danger { color:var(--danger); border-color:var(--danger); background:var(
 <footer class="dashboard-footer">
   <span id="dashboard-footer">queuetie · Local queue</span>
   <button type="button" class="quiet" id="footer-setup" data-tip="Walk through connection and your first render." hidden>Setup wizard</button>
-  <a class="quiet" href="https://github.com/clonegitroot/queuetie/blob/release/0.4.18/docs/USER_GUIDE.md" target="_blank" rel="noopener" data-tip="Open the queuetie user guide.">User guide</a>
+  <a class="quiet" href="https://github.com/clonegitroot/queuetie/blob/release/0.5.0/docs/USER_GUIDE.md" target="_blank" rel="noopener" data-tip="Open the queuetie user guide.">User guide</a>
 </footer>
 <dialog id="setup-wizard" aria-labelledby="setup-title">
   <div class="setup-shell">
@@ -1429,7 +1429,9 @@ function selectPanel(selected) {
 }
 tabs.forEach(tab => tab.onclick = () => {
   selectPanel(tab.dataset.panel);
-  if (activePanel === 'queue') refreshJobs(true).catch(error => { connection.textContent = error.message; });
+  if (activePanel === 'queue') refreshJobs(true).catch(error => {
+    if (error.name !== 'AbortError') connection.textContent = error.message;
+  });
 });
 layouts.forEach(button => button.onclick = async () => {
   const target = button.dataset.layout;
@@ -1543,6 +1545,7 @@ const confirmDialog = document.querySelector('#confirm-action');
 
 async function confirmAction(label, message, destructive = false) {
   if (confirmDialog.open) return false;
+  const revision = workstationStateRevision;
   document.querySelector('#confirm-title').textContent = label;
   document.querySelector('#confirm-message').textContent = message;
   const submit = document.querySelector('#confirm-submit');
@@ -1550,19 +1553,27 @@ async function confirmAction(label, message, destructive = false) {
   submit.className = destructive ? 'danger' : 'primary';
   confirmDialog.returnValue = 'cancel';
   return new Promise(resolve => {
-    confirmDialog.addEventListener('close', () => resolve(confirmDialog.returnValue === 'confirm'), {once:true});
+    confirmDialog.addEventListener('close', () => resolve(
+      revision === workstationStateRevision && confirmDialog.returnValue === 'confirm'
+    ), {once:true});
     confirmDialog.showModal();
   });
 }
 
 async function request(path, action, values) {
+  const scoped = path !== '/workstation';
+  const revision = workstationStateRevision;
+  const headers = action ? {'X-Queuetie-Action': action} : {};
+  if (scoped && workstationActionInFlight) throw new DOMException('Queue is switching', 'AbortError');
+  if (scoped && activeWorkstationQueue !== undefined) headers['X-Queuetie-Queue'] = activeWorkstationQueue || 'local';
   const query = values ? '?' + new URLSearchParams(values) : '';
   const response = await fetch(path + query, {
     method: action ? 'POST' : 'GET',
-    headers: action ? {'X-Queuetie-Action': action} : {},
+    headers,
     cache: 'no-store'
   });
   const result = await response.json();
+  if (scoped && revision !== workstationStateRevision) throw new DOMException('Queue changed', 'AbortError');
   if (!response.ok) {
     const error = Error(result.error || 'Request failed');
     error.status = response.status;
@@ -1632,7 +1643,22 @@ function showWorkstation(state) {
   const selected = choices.find(queue => queue.id === state.active) || local;
   const destination = choices.find(queue => queue.id === state.next);
   const switching = state.next != null && !!destination;
-  if (activeWorkstationQueue !== undefined && activeWorkstationQueue !== selected.id) {
+  if (activeWorkstationQueue !== selected.id) {
+    workstationStateRevision++;
+    resetNotificationQueue();
+    closeNotificationPanel();
+    showQueueForecast(null);
+    if (jobDialog.open) jobDialog.close();
+    if (workerEdit.open) workerEdit.close();
+    if (confirmDialog.open) confirmDialog.close('cancel');
+    if (prioritySelection) hidePriorityPicker();
+    draggedJob = null;
+    showQueueName(selected.name);
+    workerOptions = [];
+    previousWorkers = '';
+    workersList.replaceChildren();
+    workersList.hidden = true;
+    document.querySelector('#worker-summary').textContent = 'Loading workers…';
     jobs = [];
     previous = '';
     boardSelection = 'Attention';
@@ -1695,6 +1721,10 @@ async function changeWorkstation(action, body, values = {}, fromHeader = false, 
   if (workstationActionInFlight) return false;
   workstationActionInFlight = true;
   workstationStateRevision++;
+  if (action === 'switch' || action === 'join' || action === 'join-team') {
+    resetNotificationQueue();
+    closeNotificationPanel();
+  }
   workstationError.textContent = '';
   queueSwitchStatus.textContent = '';
   queueSelect.disabled = true;
@@ -4770,15 +4800,16 @@ document.querySelector('#copy-worker-diagnostics').onclick = async () => {
 
 async function poll() {
   let managerResponded = false;
+  let revision = workstationStateRevision;
   try {
     const stationRevision = workstationStateRevision;
     const station = await request('/workstation').catch(() => null);
-    if (!workstationActionInFlight && stationRevision === workstationStateRevision) {
-      workstationSettings.hidden = !station;
-      queueSwitcher.hidden = !station;
-      document.querySelector('#workstation-delivery-settings').hidden = !station;
-      if (station) showWorkstation(station);
-    }
+    if (workstationActionInFlight || stationRevision !== workstationStateRevision) return;
+    workstationSettings.hidden = !station;
+    queueSwitcher.hidden = !station;
+    document.querySelector('#workstation-delivery-settings').hidden = !station;
+    if (station) showWorkstation(station);
+    revision = workstationStateRevision;
     const studioRevision = studioRenderingRevision;
     const status = await request('/workers');
     managerResponded = true;
@@ -4800,6 +4831,7 @@ async function poll() {
     document.querySelector('#team-section').hidden = !status.can_invite_team;
     if (activePanel === 'settings' && status.can_invite_team && teamSettings.open) {
       await refreshTeamMembers().catch(error => { teamStatus.textContent = error.message; });
+      if (revision !== workstationStateRevision) return;
     }
     document.querySelector('#rendering-settings').hidden = role !== 'admin';
     document.querySelector('#queue-settings').hidden = role !== 'admin' && !status.can_invite_team;
@@ -4815,22 +4847,27 @@ async function poll() {
       workerRefreshStatus.textContent = 'Could not refresh the worker list. Retrying…';
       workerRefreshStatus.hidden = false;
     }
+    let jobsLoaded = false;
     if (activePanel === 'queue' || (setup.open && setupStep === 'test')) {
       const forecast = status.capabilities?.queue_forecast ? request('/queue-forecast').catch(() => null) : null;
-      await refreshJobs().catch(() => {
+      await refreshJobs().then(() => { jobsLoaded = true; }).catch(error => {
+        if (error.name === 'AbortError') return;
         const message = document.querySelector('#queue-refresh-status');
         message.textContent = 'Queue could not refresh. Retrying…';
         message.hidden = false;
       });
-      showQueueForecast(await forecast);
+      const projection = await forecast;
+      if (revision !== workstationStateRevision) return;
+      showQueueForecast(projection);
     }
     updateSetupStatus();
-    if (!setupLaunchChecked && activePanel === 'queue') {
+    if (!setupLaunchChecked && jobsLoaded && activePanel === 'queue') {
       setupLaunchChecked = true;
       if (!jobs.length && rendererID === 'blender' && canManageJobs()
           && status.can_invite_team && !setupState.dismissed && !setupState.done) launchSetup();
     }
   } catch (error) {
+    if (error.name === 'AbortError' || revision !== workstationStateRevision) return;
     if (managerResponded) {
       console.error('Could not refresh dashboard', error);
       connection.textContent = 'Dashboard could not refresh. Retrying…';
@@ -4943,11 +4980,16 @@ function saveNotificationOptions() {
   pruneNotificationAlerts();
 }
 async function notificationChange(action, through) {
+  const revision = workstationStateRevision;
+  if (!notificationQueue || workstationActionInFlight) return;
   try {
     await request('/notifications', 'notifications', {action, through});
     notificationPanel.querySelector('.notification-save-error')?.remove();
+    if (notificationRefresh?.revision === revision) await notificationRefresh.done;
+    if (revision !== workstationStateRevision) return;
     await refreshNotifications();
   } catch (error) {
+    if (error.name === 'AbortError' || revision !== workstationStateRevision) return;
     let message = notificationPanel.querySelector('.notification-save-error');
     if (!message) { message = element('p', '', 'notification-save-error error'); message.setAttribute('role','status'); notificationPanel.append(message); }
     message.textContent = error.status === 403 ? 'Your team access has expired. Reconnect and try again.' : 'Could not save this change. Check the queue connection and try again.';
@@ -4959,8 +5001,11 @@ function closeNotificationPanel() {
   notificationMenu.hidden = true;
 }
 async function openNotificationEvent(event) {
+  if (!notificationQueue || event.queue_id !== notificationQueue || workstationActionInFlight) return;
+  const revision = workstationStateRevision;
   closeNotificationPanel();
   await notificationChange('read_one', event.id);
+  if (revision !== workstationStateRevision || event.queue_id !== notificationQueue) return;
   if (event.job_id) {
     document.querySelector('[data-panel="queue"]').click();
     await refreshJobs(true);
@@ -4999,7 +5044,9 @@ function notificationRow(event, toast = false) {
   const dismiss = element('button', '×', 'notification-dismiss');
   dismiss.setAttribute('aria-label', 'Dismiss notification');
   row.append(target, dismiss);
-  if (!toast) dismiss.onclick = () => notificationChange('dismiss', event.id);
+  if (!toast) dismiss.onclick = () => {
+    if (event.queue_id === notificationQueue) return notificationChange('dismiss', event.id);
+  };
   return row;
 }
 function showNextToast() {
@@ -5036,9 +5083,12 @@ function showNextToast() {
   showNextToast();
 }
 async function notifySystem(event) {
+  const revision = workstationStateRevision;
+  const current = () => revision === workstationStateRevision && event.queue_id === notificationQueue;
+  const tag = 'queuetie-' + event.queue_id + '-' + event.id;
   if (!notificationOptions.enabled || !notificationOptions[event.kind] || !('Notification' in window) || Notification.permission !== 'granted') return;
   const deliver = async () => {
-    if (!notificationOptions.enabled || !notificationOptions[event.kind]) return;
+    if (!current() || !notificationOptions.enabled || !notificationOptions[event.kind]) return;
     const key = 'notification-delivered-' + notificationQueue + '-' + event.id;
     if (preference(key, '') === '1') return;
 
@@ -5046,12 +5096,14 @@ async function notifySystem(event) {
       try {
         const registration = await navigator.serviceWorker.register('/notification-worker.js');
         await navigator.serviceWorker.ready;
-        await registration.showNotification('queuetie · ' + (event.category || 'info'), {body:event.message, tag:'queuetie-' + event.id, data:{...event, queue_id:notificationQueue, client_url:location.href}, icon:'/notification-icon.png'});
+        if (!current()) return;
+        await registration.showNotification('queuetie · ' + (event.category || 'info'), {body:event.message, tag, data:{...event, client_url:location.href}, icon:'/notification-icon.png'});
         remember(key, '1');
         return;
       } catch {}
     }
-    const notification = new Notification('queuetie · ' + (event.category || 'info'), {body:event.message, tag:'queuetie-' + event.id});
+    if (!current()) return;
+    const notification = new Notification('queuetie · ' + (event.category || 'info'), {body:event.message, tag});
     remember(key, '1');
     notification.onclick = () => { window.focus(); openNotificationEvent(event); notification.close(); };
   };
@@ -5063,7 +5115,7 @@ async function notifySystem(event) {
       open.onsuccess = () => resolve(open.result);
       open.onerror = () => reject(open.error);
     });
-    const key = notificationQueue + ':' + event.id;
+    const key = event.queue_id + ':' + event.id;
     const claimed = await new Promise((resolve, reject) => {
       const transaction = database.transaction('claims', 'readwrite');
       const store = transaction.objectStore('claims');
@@ -5079,11 +5131,38 @@ async function notifySystem(event) {
   }
 }
 let notificationUnsupportedQueue = null;
+let notificationRefresh = null;
+function resetNotificationQueue() {
+  notificationQueue = '';
+  notificationUnsupportedQueue = null;
+  notificationCursor = null;
+  notificationEvents = [];
+  toastQueue.length = 0;
+  toastRegion.replaceChildren();
+  notificationList.replaceChildren();
+  notificationBell.dataset.unread = 'false';
+  notificationBell.setAttribute('aria-label', 'Notifications');
+  notificationHeading.textContent = 'Notifications';
+  notificationPanel.querySelector('.notification-save-error')?.remove();
+}
 async function refreshNotifications() {
+  const revision = workstationStateRevision;
+  if (notificationRefresh?.revision === revision || workstationActionInFlight) return;
+  const pending = {revision};
+  notificationRefresh = pending;
+  pending.done = loadNotifications();
+  try { await pending.done; }
+  finally { if (notificationRefresh === pending) notificationRefresh = null; }
+}
+async function loadNotifications() {
   if (notificationUnsupportedQueue === queueSelect.value) return;
+  const revision = workstationStateRevision;
   try {
-    const {events, queue_id} = await request('/notifications');
+    const result = await request('/notifications');
+    const {queue_id} = result;
+    const events = result.events.map(event => ({...event, queue_id}));
     if (notificationQueue !== queue_id) {
+      resetNotificationQueue();
       notificationQueue = queue_id;
       notificationCursor = null;
       notificationOptions = {enabled:false, issues:true, finished:true, changes:false, workers:false};
@@ -5111,17 +5190,21 @@ async function refreshNotifications() {
     if (!events.length && !notificationList.querySelector('p')) notificationList.append(element('p', 'You’re all caught up', 'notification-empty'));
     if (events.length) notificationList.querySelector('p')?.remove();
     for (const event of fresh) {
+      if (revision !== workstationStateRevision) return;
       if (document.hidden || !document.hasFocus()) await notifySystem(event).catch(() => {});
       else if (notificationOptions[event.kind]) toastQueue.push(event);
     }
+    if (revision !== workstationStateRevision) return;
     showNextToast();
     if (!notificationPanel.hidden && unread) {
       await request('/notifications', 'notifications', {action:'read', through:notificationEvents[0]?.id || 0});
     }
   } catch (error) {
+    if (error.name === 'AbortError' || revision !== workstationStateRevision) return;
     if (error.status === 404) {
       notificationUnsupportedQueue = queueSelect.value;
       const host = await request('/workers').catch(() => ({}));
+      if (revision !== workstationStateRevision) return;
       notificationList.replaceChildren(element('p', 'Update the queue host to enable notifications.' +
         (host.manager_app_version ? ' Installed version ' + host.manager_app_version + '.' : ''), 'notification-empty'));
       const link = element('a', 'Update guide');

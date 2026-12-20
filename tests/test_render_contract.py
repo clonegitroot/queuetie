@@ -15,11 +15,11 @@ from render_modules import FrameProgress, load_renderer, read_frame_marker
 from render_modules import blender, colorbars
 
 
-def scanline_exr():
+def scanline_exr(value=.5):
     def attribute(name, kind, value):
         return name + b"\0" + kind + b"\0" + struct.pack("<I", len(value)) + value
 
-    pixel = struct.pack("<e", .5)
+    pixel = struct.pack("<e", value)
     box = struct.pack("<4i", 0, 0, 0, 0)
     header = blender.FORMATS["OPEN_EXR"][1] + struct.pack("<I", 2) + b"".join((
         attribute(b"channels", b"chlist", b"R\0" + struct.pack("<iB3xii", 1, 0, 1, 1) + b"\0"),

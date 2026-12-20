@@ -1,5 +1,71 @@
 # Progress
 
+## Smart and Super Smart can use a newly free manager
+
+An eligible job on Auto can now consider the manager as a helper even if another job occupied the manager during dispatch. The existing handoff compares predicted savings against reload cost, respects higher priority work, and replans after a frame publishes. When the current allocation has no manager timing, the offer uses the same conservative estimate as other unmeasured helpers. Worker assignments and the queue schema need no migration.
+
+All 21 targeted scheduler tests passed on macOS. The loopback regression held the manager on the first job while a remote worker completed sampling and began the second job's main render. Once the first job ended, the manager joined the second at a publication boundary. The fixture checked all 60 frame files byte for byte and verified rejection of an upload from the old attempt. Real Blender timing and mixed platform coverage remain part of the wider Super Smart acceptance milestone.
+
+## Requeue writer contention and interruption recovery (passed on macOS)
+
+Requeue now prepares project and snapshot files and verifies retained frame checksums in a temporary queue directory before taking the SQLite writer. The transaction rechecks the original job and source metadata, promotes the prepared folder and records the replacement. Startup removes abandoned preparation folders and promoted folders without committed jobs. Committed jobs keep their files. Retained EXR references point to the final queue folder.
+
+No schema or request format changed. Existing queued jobs and published output need no migration. If the original is removed, newly aborted or canceled, or its source metadata changes during preparation, refresh the queue before retrying. The existing keep and explicit overwrite options still apply.
+
+Six targeted tests passed on macOS. A disposable worker renewed beyond its original 20-second lease and published verified bytes while another job was held in requeue checksum verification. Abrupt exits during preparation and after folder promotion left the original bytes and modification time intact. Startup discarded the incomplete replacement, rejected stale uploads, and a retry produced one replacement. Additional checks covered retained EXR references, output collisions, explicit overwrite recovery, and requeue of managed snapshots.
+
+The lease test simulates slow storage by holding verification on a local queue. No live storage throughput, Windows or Linux behavior, or retry after a lost response to an already committed requeue was measured.
+
+## Dashboard queue isolation (passed on desktop and emulated mobile)
+
+The dashboard drops responses from earlier queue selections and clears queue-specific notifications, jobs, worker controls and forecasts when the active queue changes. The workstation router checks the queue identifier from updated dashboards before routing a request. This prevents a stale read or mutation from landing on the newly selected queue. Existing clients can continue sending requests without the header. No queue migration is required.
+
+On macOS, the Chromium browser regression passed at 1440 px with the desktop select and at 390 px with touch emulation and the mobile queue menu. Both runs held old job and notification replies until after switching between queues with the same notification ID. Neither old reply repainted the dashboard. Open and dismiss targeted the new queue. The real workstation switch test also passed with stale read and write rejection. Four inbox tests and 13 dashboard unit tests passed.
+
+The mobile check used browser emulation. Physical phones and Safari were outside this milestone's verification.
+
+## SMB delivery integrity acceptance (passed on macOS)
+
+The opt-in macOS source workflow uses the existing Keychain SMB login and a signed SMB session to rename a staged frame with replacement disabled. Local paths continue through their existing publication methods. No queue schema migration is required. The optional client and mapping are documented in Testing. Existing pending SMB jobs need that mapping during recovery. The optional client was installed in a temporary test directory. Packaged installers have no new dependency.
+
+All six delivery review tests passed on macOS. The mounted-share test published and accepted a PNG, preserved bytes placed at the destination by another writer, and killed the manager after the SMB rename but before the database commit. On restart, the manager checked that the remote stage was gone and that the final file matched the journaled checksum. The recovered job was accepted with the same bytes and modification time. Earlier checks covered valid EXR replacement and the 1.87 GB warm-cache SMB sequence. These satisfy the mounted-share acceptance scope. A physical disconnect, other SMB servers and packaged rollout remain separate verification work.
+
+## SMB server-side rename investigation (open)
+
+The proposed transport must issue SMB FileRenameInformation with replacement disabled. The mounted filesystem rejects exclusive rename. The installed macOS SMB client exposes a private mount-session API, but the inspected exports did not provide a supported rename entry point. No Kerberos ticket or separately configured SMB client was available to authenticate a direct SMB request.
+
+Use an authenticated test client scoped to the disposable output folder. First prove that the server refuses a destination collision and preserves both files. Then wire the operation into frame publication and test manager interruptions immediately before and after the server commits the rename. Recovery must reconcile the original journal against the mounted destination before marking the frame published. Keep this milestone open until direct publication, collision protection and interruption recovery pass on the mount.
+
+## 2026-12-20 — SMB publication and sequence verification (open)
+
+macOS now tries an exclusive rename after a destination rejects hard links. Collision coverage on APFS verifies that this preserves existing output bytes. The tested SMB mount rejected both operations for a new filename. The manager now reports the unsupported destination directly and leaves the final filename absent. No schema or configuration migration.
+
+Seven targeted macOS tests passed, including the SMB publication refusal and acceptance paths, manager restart with a received frame, and rejection of stale replay. Restart tests used local output because the mounted share could not publish an initial frame. Successful direct publication and interruption recovery on SMB remain open. The next option to evaluate is a server-side SMB rename with replacement disabled, which needs an approved transport and credential design.
+
+The checksum scan read 300 synthetic 1080p PNG files totaling 1.87 GB on the mount in 0.97 seconds immediately after writing them. The fixture used identical image content and did not evict client or server caches. This is a warm-cache acceptance measurement, not an estimate of network throughput. Moving the last frame aside blocked verification and restoring it passed.
+
+## 2026-12-20 — Delivered frame checksums
+
+New deliveries record SHA-256 checksums in the queue when publication finishes. The existing journal carries the checksum through interruption and recovery. Accept render reads the delivered files and reports the first mismatch. Verified requeues and stopped queue copies retain checksums. No database schema change.
+
+Existing frames without a checksum remain intact. Accept render cannot verify them and asks for a new render to a versioned destination. Keep existing frames only retains frames that match a recorded checksum. No historical checksum is inferred from files present after an upgrade.
+
+On macOS, 14 targeted tests passed. These covered PNG acceptance on mounted SMB after local publication, EXR staging and a valid EXR replacement, checked requeue, worker restart and stale replay, and verification of 10,000 tiny local PNG files in 0.53 seconds. On SMB, removing or replacing the output blocked acceptance and restoring the original let it pass. The sequence timing measures checksum verification only.
+
+Direct publication on the tested SMB mount remains open. The share rejected hard links and exclusive rename. An ordinary rename would lose protection against concurrent overwrite. The SMB acceptance fixture copied a published frame to the share and redirected the disposable job's output reference. Full-size sequence timings, other share configurations, and Windows and Linux remain unverified.
+
+## 2026-12-20 — Delivery acceptance integrity (open)
+
+Accept render now validates each frame at the delivered path using the selected renderer's validator and checks that its file identity stays stable during validation. An unavailable or invalid frame leaves the job in review. There is no schema migration. Legacy references and queue-local frames use the same validation.
+
+On macOS, both delivery review tests passed with a disposable loopback queue. The acceptance case covers a missing, empty and truncated PNG, then restores the original and verifies its bytes after acceptance.
+
+Remaining checks include EXR, network storage and large sequence timings. A valid replacement can still pass because the queue does not persist the original publication identity for acceptance.
+
+## 2026-12-19 — 0.4.17 stable publication
+
+Published [queuetie 0.4.17](https://github.com/clonegitroot/queuetie/releases/tag/v0.4.17) from `a82b8d532d4357443098b85bdb0b7bab1bf1473f`. All five [GitHub validation jobs](https://github.com/clonegitroot/queuetie/actions/runs/50524173616) passed. Downloaded all nine release assets and verified their SHA-256 checksums. The released manager runtime matched the package used in the disposable 0.4.16 upgrade and rollback rehearsal. The 0.4.16 updater sees 0.4.17. Updated the GitHub download links and verified the English and German Vibes project pages and grid membership after a private webspace backup.
+
 ## 2026-12-19 — Integrated queue dashboard acceptance (open)
 
 The same disposable 305-job queue exercised the partial queue forecast, Board, Copy path, queue defaults, per-job batch controls and the job inspector. At 1280 px, expanding and collapsing a job left Board tracks unchanged. At 320 px the stage picker snapped Rendering to a full-width 288 px track. The forecast breakdown fit the phone viewport, Copy path reported success, and the per-job Fixed value saved on desktop persisted on phone. The inspector updated from estimated timing to actual timing when polling saw Ready to review and kept Frame breakdown open. At 390 px in the light theme, saving the Smart default and reopening the completed inspector passed without horizontal overflow. iPhone 17e Simulator Safari on iOS 27.2 rendered the live Queue and forecast. The interaction checks used the in-app desktop browser at responsive widths.

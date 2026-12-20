@@ -4,6 +4,10 @@
 
 Run from the source directory. Use Python 3.12 for CI parity. The farm tests bind loopback ports and use disposable queue directories. Run them on a host that allows loopback listeners and child processes.
 
+With Playwright and its Chromium engine installed, run `python3 tests/check-dashboard-queue-isolation.py` to exercise queue switching with delayed replies at desktop and touch-emulated mobile widths. The browser test uses fictional responses. The workstation integration test covers actual request routing with disposable queues.
+
+Run `PYTHONPATH=tests python3 -m unittest test_requeue_recovery` on a host that allows loopback listeners. This holds frame verification past the original worker lease, checks renewals and delivery, and interrupts the manager during preparation and after folder promotion. It also checks that a retained EXR reference resolves after promotion.
+
 ```sh
 python3 -m compileall -q queuetie.py queuety.py queue_state.py queue_storage.py lan.py asset_paths.py verified_assets.py submit.py thumbnails.py updates.py render_modules addon packaging tests
 python3 -m unittest discover -s tests -v
@@ -368,3 +372,8 @@ For the Phase 2 comparison, use `paired` in place of `super` and set repeats to 
 Save each trace's JSON lines in execution order. Combine exactly one complete run per trace, then run `python3.12 tests/fixtures/smart-trace-summary.py < matrix.jsonl`. The summary checks the four trace lengths, seven pairs, mode order and matching sequence digests. It exits unsuccessfully for incomplete evidence or a missed target. Compare median wall times including setup and delivery. Use a 10% improvement target for clustered work and a 5% regression ceiling for the other three traces. Preserve earlier results separately when tuning.
 
 The benchmark's `workloads` list records each production allocation's pattern, calibrated worker count and frame counts. Inspect it alongside the launch and interruption counts. On the dashboard, open a measured job in a long queue, inspect the peak and both ends of the range, zoom, and verify that the worker colors, selected frame and forecast survive refresh. Check slider overflow at 320, 390 and 1280 CSS pixels.
+# Mounted SMB publication
+
+The optional macOS source workflow uses `smbprotocol` in the manager's Python environment. Set `QUEUETIE_SMB_PUBLICATION` to a JSON object with `mount`, `server`, `share` and `account`. Map the root of the mounted share to the same SMB share and use the exact account label from its SMB Internet Password entry in Keychain. The manager requests that entry and requires SMB signing. Keep the same mapping available until pending publications have recovered.
+
+With an isolated queue, set `QUEUETIE_TEST_DELIVERY_PARENT` to a writable test directory on that mount. Run `PYTHONPATH=tests python3 -m unittest test_delivery_review` with the optional client available in the active environment. The test publishes a frame, introduces a destination collision, then kills the manager after the server rename and before the queue commits. It checks the recovered frame bytes, modification time and acceptance.

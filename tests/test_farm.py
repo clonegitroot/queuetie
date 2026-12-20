@@ -1705,6 +1705,59 @@ queuetie.main()
         self.assertEqual({row["worker"]: row["completed"] for row in progress["machines"]},
                          {"Manager": 7, worker["name"]: 3})
 
+    def test_super_smart_adds_manager_freed_by_another_job(self):
+        self.start_bars_batch(bootstrap="""
+import time
+import queuetie as q
+original = q.process_local_task
+def gate(job, *args):
+    marker = q.ROOT / "manager-busy"
+    if not marker.exists():
+        marker.touch()
+        deadline = time.monotonic() + 15
+        while not (q.ROOT / "release-manager").exists() and time.monotonic() < deadline:
+            time.sleep(.025)
+    return original(job, *args)
+q.process_local_task = gate
+q.main()
+""")
+        queue = Path(self.environment["QUEUETIE_DATA"])
+        first = self.submit_bars(1)
+        self.until((queue / "manager-busy").exists)
+        self.request("/render-settings", "settings", value="smart", super_smart=1)
+        claim = lambda: self.worker_request("/claim", batch=True)
+        claim()
+        second = self.submit_bars(60)
+        samples = self.until(claim)
+        self.assertEqual(samples["scene"], second)
+        for frame in samples["frames"]:
+            self.worker_request(f"/frame/{samples['token']}/{frame}",
+                                render_image(16, 16, frame), batch=True, seconds=2)
+        task = self.until(claim)
+        self.assertEqual(task["scene"], second)
+        self.assertGreater(len(task["frames"]), 10)
+        token = task["token"]
+        for frame in task["frames"][:3]:
+            self.worker_request(f"/frame/{token}/{frame}", render_image(16, 16, frame), batch=True, seconds=2)
+        (queue / "release-manager").touch()
+        self.until(lambda: self.job(first)["state"] == "Complete")
+        self.until(lambda: self.job(second)["rebalancing"])
+        boundary = task["frames"][3]
+        self.worker_request(f"/frame/{token}/{boundary}", render_image(16, 16, boundary), batch=True, seconds=2)
+        replacement = self.until(claim)
+        self.assertNotEqual(replacement["token"], token)
+        with self.assertRaises(HTTPError) as stale:
+            self.worker_request(f"/frame/{token}/{boundary + 1}", render_image(16, 16, 0), batch=True)
+        self.assertEqual(stale.exception.code, 410)
+        for frame in replacement["frames"]:
+            self.worker_request(f"/frame/{replacement['token']}/{frame}",
+                                render_image(16, 16, frame), batch=True, seconds=2)
+        self.until(lambda: self.job(second)["state"] == "Complete")
+        self.assertTrue(any(attempt["executor"] == "Manager" for attempt in self.request("/attempts", id=second)))
+        for frame in range(1, 61):
+            self.assertEqual((queue / second / f"frame_{frame:04d}.png").read_bytes(),
+                             render_image(16, 16, frame))
+
     def test_local_unlimited_shares_with_late_worker_after_smart_resize(self):
         self.stop_process(self.manager)
         queue = self.root / "local-resize"
@@ -2322,6 +2375,14 @@ queuetie.main()
         original = output.read_bytes(), output.stat().st_mtime_ns
         self.assertFalse(call(base, "/workstation")["shared_queue"])
         self.assertEqual(call(base, "/jobs"), [])
+        for path, action in (("/jobs", None), ("/notifications?action=dismiss&through=1", "notifications")):
+            headers = {"X-Queuetie-Queue": agency}
+            if action:
+                headers["X-Queuetie-Action"] = action
+            with self.assertRaises(HTTPError) as caught:
+                urlopen(Request(base + path, headers=headers, data=b"" if action else None), timeout=5)
+            with caught.exception as response:
+                self.assertEqual(response.code, 409)
         configure("switch", id=agency)
         self.until(lambda: call(base, "/workstation")["active"] == agency)
         self.assertEqual([entry["id"] for entry in call(base, "/jobs")], [job])

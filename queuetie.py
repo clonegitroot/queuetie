@@ -4,6 +4,7 @@ from bisect import bisect_left, insort
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from contextlib import ExitStack, closing, contextmanager
 import errno
+from functools import lru_cache
 import hashlib
 import hmac
 import ipaddress
@@ -199,7 +200,38 @@ def frame_complete(folder, frame):
         return False
 
 
-def retain_requeued_frames(original, replacement, frames, output_format, same_destination):
+def frame_digest(path):
+    digest = hashlib.sha256()
+    with path.open("rb") as stream:
+        for block in iter(lambda: stream.read(1024**2), b""):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def frame_acceptance_issue(folder, frame, output_format):
+    extension, _ = FORMATS[output_format]
+    output = folder / f"frame_{frame:04d}{extension}"
+    reference = output.with_suffix(".output")
+    try:
+        if reference.is_file():
+            target = reference.read_text(encoding="utf-8")
+            if not target:
+                return "is unavailable"
+            output = Path(target)
+        identity = file_identity(output)
+        if identity is None or not output.is_file():
+            return "is unavailable"
+        fingerprint = reference.with_suffix(".sha256")
+        if not fingerprint.is_file():
+            return "has no recorded checksum. Render to a new versioned path to verify delivery"
+        if frame_digest(output) != fingerprint.read_text(encoding="ascii") or file_identity(output) != identity:
+            return "has changed since publication. Restore the original output before accepting"
+    except (OSError, ValueError):
+        return "could not be verified"
+    return None
+
+
+def retain_requeued_frames(original, replacement, final, frames, output_format, same_destination):
     retained = {}
     extension = FORMATS[output_format][0]
     for frame in frames:
@@ -213,19 +245,28 @@ def retain_requeued_frames(original, replacement, frames, output_format, same_de
         if not source.is_file() or source.is_symlink():
             continue
         identity = file_identity(source)
-        if identity is None or not valid_frame(source, output_format) or file_identity(source) != identity:
+        fingerprint = reference.with_suffix(".sha256")
+        if identity is None or not fingerprint.is_file():
+            continue
+        expected = fingerprint.read_text(encoding="ascii")
+        if frame_digest(source) != expected or file_identity(source) != identity:
             continue
         local = source.is_relative_to(original)
         if local:
-            os.link(source, replacement / (stem + extension))
+            kept = replacement / (stem + extension)
+            os.link(source, kept)
+            if file_identity(kept) != identity:
+                kept.unlink()
+                continue
             if extension != ".png":
-                write_publication_file(replacement / reference.name, str(replacement / (stem + extension)))
+                write_publication_file(replacement / reference.name, str(final / (stem + extension)))
         elif same_destination:
             write_publication_file(replacement / reference.name, str(source))
         else:
             continue
         if preview != source and preview.is_file():
             os.link(preview, replacement / preview.name)
+        (replacement / fingerprint.name).write_text(expected, encoding="ascii")
         retained[str(frame)] = None if local else identity
     return retained
 
@@ -1457,15 +1498,19 @@ class SmartAllocation:
             reload = max(self.reload_seconds.values(), default=0)
 
             def profile(identity):
-                samples = sorted(self.samples[identity])
+                samples = sorted(self.samples.get(identity, ()))
                 seconds = samples[len(samples) // 2] if samples else self.fallback.get(identity, neutral)
                 return seconds, self.reload_seconds.get(identity, reload)
 
             current = max(self._equivalent_frames(identity) * profile(identity)[0] for identity in active)
             weight = sum(self._equivalent_frames(identity) for identity in active) / total
             best = None
-            for helper in self.remaining:
-                if helper not in free or self.remaining[helper] or helper in self.lost:
+            helpers = list(self.remaining)
+            # The manager may have been running a different job at dispatch.
+            if None not in self.remaining:
+                helpers.append(None)
+            for helper in helpers:
+                if helper not in free or self.remaining.get(helper, 0) or helper in self.lost:
                     continue
                 lanes = active + [helper]
                 profiles = [profile(identity) for identity in lanes]
@@ -2013,6 +2058,10 @@ class Workstation:
         with self.lock:
             return self.settings["queue"]
 
+    def queue_route(self):
+        with self.lock:
+            return self.settings["active"], self.settings["queue"]
+
     def save(self, settings):
         with tempfile.NamedTemporaryFile(mode="w", dir=self.path.parent, delete=False, encoding="utf-8") as file:
             temp = Path(file.name)
@@ -2235,6 +2284,8 @@ def render_loop(blender, cycles_device, pairing, version, shutdown, workstation)
             batched = INDEPENDENT_FRAMES and job["batch_size"] != 1
             assets = asset_settings(ROOT / job["id"])
             workers = job["_workers"]
+            manager_can_join = (not target and not local and platform_name() in SUPPORTED_PLATFORMS
+                                and not any(w.get("packed_only") for w in workers))
             folder = ROOT / job["id"]
             retained = requeue_output_policy(folder).get("retained", {})
             for frame, identity in retained.items():
@@ -2321,7 +2372,7 @@ def render_loop(blender, cycles_device, pairing, version, shutdown, workstation)
                             smart_handoffs[job["id"]] = allocation.planned
                             job["_resize_pending"].set()
                             return True
-                if local and workstation.available():
+                if workstation.available() and (local or (manager_can_join and not LOCAL_RENDER.locked())):
                     available.add(None)
                 if helper := allocation.pending_helper():
                     if offer := allocation.handoff_offer(available, set(helper) & available):
@@ -2354,7 +2405,8 @@ def render_loop(blender, cycles_device, pairing, version, shutdown, workstation)
                     return set()
                 available = {w["id"] for w in matching_workers(
                     snapshot, job["blender_version"], output_format, target, batched, assets)}
-                if local and (local_free or LOCAL_RENDER.locked()) and workstation.available():
+                manager_available = local and (local_free or LOCAL_RENDER.locked())
+                if (manager_available or (manager_can_join and local_free)) and workstation.available():
                     available.add(None)
                 return available
 
@@ -2649,6 +2701,53 @@ def file_identity(path):
     return [info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns]
 
 
+def smb_publication_path(path):
+    """Resolve an explicitly configured mounted subtree to an SMB path."""
+    setting = os.environ.get("QUEUETIE_SMB_PUBLICATION")
+    if not setting:
+        return None
+    config = json.loads(setting)
+    mount = Path(config["mount"]).resolve()
+    if not path.is_relative_to(mount):
+        return None
+    components = (config["server"], config["share"], *path.relative_to(mount).parts)
+    if any(not part or part in (".", "..") or "\\" in part or "/" in part for part in components):
+        raise ValueError("Invalid SMB publication path.")
+    return config, "\\\\" + "\\".join(components)
+
+
+@lru_cache(maxsize=4)
+def smb_publication_client(server, account):
+    try:
+        import smbclient
+    except ImportError as exc:
+        raise OSError("Install the optional smbprotocol client for SMB publication.") from exc
+    try:
+        secret = subprocess.run(
+            ["/usr/bin/security", "find-internet-password", "-s", server, "-a", account, "-r", "smb ", "-w"],
+            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, check=True, timeout=30,
+        )
+        smbclient.register_session(server, username=account,
+                                   password=secret.stdout.decode().removesuffix("\n"),
+                                   connection_timeout=10, require_signing=True)
+    except (subprocess.SubprocessError, OSError, UnicodeError) as exc:
+        raise OSError("Could not authenticate SMB publication. Check the manager's Keychain access.") from exc
+    return smbclient
+
+
+def smb_publication_digest(client, path):
+    digest = hashlib.sha256()
+    try:
+        with client.open_file(path, mode="rb") as stream:
+            for block in iter(lambda: stream.read(1024**2), b""):
+                digest.update(block)
+    except OSError as exc:
+        if exc.errno == errno.ENOENT:
+            return None
+        raise
+    return digest.hexdigest()
+
+
 def stage_frame_publication(folder, frame, attempt, output, preview, target, measurement):
     mode = 0o600 if target is not None else 0o666
     if target is None:
@@ -2668,29 +2767,65 @@ def stage_frame_publication(folder, frame, attempt, output, preview, target, mea
         record["replaces"] = file_identity(target)
     # Journal the stage identity before linking so recovery can recognize either name.
     write_publication_file(pending, json.dumps(record))
+    digest = hashlib.sha256()
     with (
         open(stage, "xb", opener=lambda path, flags: os.open(path, flags, mode)) as stream,
         output.open("rb") as source,
     ):
-        shutil.copyfileobj(source, stream)
+        for block in iter(lambda: source.read(1024**2), b""):
+            stream.write(block)
+            digest.update(block)
         stream.flush()
         os.fsync(stream.fileno())
     if preview != output and preview.is_file():
         preview.replace(pending.with_suffix(".preview"))
     record["identity"] = file_identity(stage)
+    record["sha256"] = digest.hexdigest()
+    smb = smb_publication_path(stage)
+    if smb and "replaces" not in record:
+        config, _ = smb
+        smb_publication_client(config["server"], config["account"])
+        record["smb_rename"] = True
     write_publication_file(pending, json.dumps(record))
     return pending, record
 
 
 def install_frame_publication(stage, target):
-    # Windows rename is create-only. POSIX rename would overwrite a racing file.
+    smb = smb_publication_path(stage)
+    if smb:
+        config, source = smb
+        _, destination = smb_publication_path(target)
+        client = smb_publication_client(config["server"], config["account"])
+        try:
+            client.rename(source, destination)
+        except OSError as exc:
+            if exc.errno == errno.EEXIST:
+                raise ValueError(f"Output already exists: {target}. The existing file was kept.") from exc
+            raise
+        return
     try:
         try:
             os.link(stage, target)
         except OSError as exc:
-            if sys.platform != "win32" or getattr(exc, "winerror", None) not in (1, 50):
+            if sys.platform == "win32" and getattr(exc, "winerror", None) in (1, 50):
+                os.rename(stage, target)
+            elif sys.platform == "darwin" and exc.errno in (errno.ENOTSUP, errno.ENOSYS):
+                import ctypes
+
+                rename_exclusive = ctypes.CDLL(None, use_errno=True).renamex_np
+                rename_exclusive.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_uint]
+                rename_exclusive.restype = ctypes.c_int
+                # RENAME_EXCL from Darwin's stdio.h.
+                if rename_exclusive(os.fsencode(stage), os.fsencode(target), 0x00000004):
+                    code = ctypes.get_errno()
+                    if code in (errno.ENOTSUP, errno.ENOSYS):
+                        raise ValueError(
+                            f"Storage cannot safely publish to {target}. Choose a destination that supports "
+                            "atomic creation without overwrite."
+                        ) from exc
+                    raise OSError(code, os.strerror(code), str(target))
+            else:
                 raise
-            os.rename(stage, target)
         else:
             stage.unlink()
     except FileExistsError as exc:
@@ -2699,6 +2834,8 @@ def install_frame_publication(stage, target):
 
 
 def finish_frame_publication(db, pending, record):
+    if "sha256" in record:
+        write_publication_file(pending.with_suffix(".sha256"), record["sha256"])
     preview = pending.with_suffix(".preview")
     if preview.is_file():
         preview.replace(pending.with_suffix(".png"))
@@ -2719,9 +2856,20 @@ def recover_frame_publication(pending, record):
     with database() as db:
         db.execute("BEGIN IMMEDIATE")
         grant = queue_storage.frame_grant(db, pending.parent.name, frame, attempt)
-        if (grant and grant["state"] in ("Local", "Received") and grant["attempt_state"] in ("Running", "Interrupted")
-                and record["identity"] and file_identity(target) == record["identity"]):
-            finish_frame_publication(db, pending, record)
+        if grant and grant["state"] in ("Local", "Received") and grant["attempt_state"] in ("Running", "Interrupted"):
+            if record.get("smb_rename"):
+                smb = smb_publication_path(target)
+                if not smb:
+                    raise OSError("Restore the configured SMB publication mapping to recover the frame.")
+                config, remote = smb
+                client = smb_publication_client(config["server"], config["account"])
+                _, remote_stage = smb_publication_path(stage)
+                installed = (smb_publication_digest(client, remote_stage) is None
+                             and smb_publication_digest(client, remote) == record["sha256"])
+            else:
+                installed = record["identity"] and file_identity(target) == record["identity"]
+            if installed:
+                finish_frame_publication(db, pending, record)
         try:
             stage.unlink(missing_ok=True)
         except NotADirectoryError:
@@ -3287,6 +3435,22 @@ def delete_job(identifier, pairing, *, cutoff=None):
     return 200, {"ok": True}
 
 
+class RequeueConflict(Exception):
+    pass
+
+
+def recover_requeues(known_jobs):
+    shutil.rmtree(ROOT / ".requeue-incoming", ignore_errors=True)
+    for marker in ROOT.glob("*/.requeue-pending"):
+        folder = marker.parent
+        if not re.fullmatch(r"[a-f0-9]{32}", folder.name) or folder.is_symlink():
+            continue
+        if folder.name in known_jobs:
+            marker.unlink()
+        else:
+            shutil.rmtree(folder)
+
+
 def recover_deleted_jobs():
     with database() as db:
         for folder in (ROOT / ".deleted-jobs").glob("*"):
@@ -3615,7 +3779,13 @@ class Handler(BaseHTTPRequestHandler):
         writes = {"/upload-check", "/upload-policy", "/notifications", "/delete-job", "/jobs", "/asset-jobs", "/asset-check", "/queue-action", "/requeue", "/stop", "/worker-settings", "/revoke-worker", "/worker-command",
                   "/render-settings", "/scratch", "/asset-mappings"}
         allowed = (url.path in reads or url.path.startswith(("/files/", "/thumbs/"))) if self.command == "GET" else url.path in writes
-        queue = self.server.workstation.queue() if allowed else None
+        if not allowed:
+            return False
+        active, queue = self.server.workstation.queue_route()
+        expected = self.headers.get("X-Queuetie-Queue")
+        if expected is not None and expected != (active or "local"):
+            self.respond(409, {"error": "The active queue changed. Wait for the dashboard to refresh."})
+            return True
         if not queue:
             return False
         headers = {"Cookie": "queuetie_team=" + queue["session"]}
@@ -4730,11 +4900,11 @@ class Handler(BaseHTTPRequestHandler):
                 if action == "accept":
                     review = db.execute("SELECT * FROM jobs WHERE id=? AND state='Complete'", (identifier,)).fetchone()
                     if review:
-                        missing = next((frame for frame in job_frames(review)
-                                        if not frame_complete(ROOT / identifier, frame)), None)
-                        if missing is not None:
-                            self.respond(409, {"error": f"Frame {missing} is unavailable. Reconnect storage or restore the file before accepting."})
-                            return
+                        for frame in job_frames(review):
+                            issue = frame_acceptance_issue(ROOT / identifier, frame, review["output_format"])
+                            if issue:
+                                self.respond(409, {"error": f"Frame {frame} {issue}."})
+                                return
                 changed = queue_state.transition(db, action, identifier)
                 if changed and action == "accept":
                     db.execute("UPDATE jobs SET accepted_at = ? WHERE id = ?", (time(), identifier))
@@ -4785,6 +4955,42 @@ class Handler(BaseHTTPRequestHandler):
         else:
             self.respond(409, {"error": "This action is unavailable for the current job state"})
 
+    def prepare_requeue(self, original, folder, final, start, end, output_policy):
+        identifier, replacement = original["id"], final.name
+        original_folder = ROOT / identifier
+        os.link(original_folder / renderer.PROJECT_FILENAME, folder / renderer.PROJECT_FILENAME)
+        if (original_folder / "assets.json").is_file():
+            if (original_folder / ".snapshot").is_file():
+                (folder / ".snapshot").touch()
+            shutil.copyfile(original_folder / "assets.json", folder / "assets.json")
+        if (folder / ".snapshot").is_file():
+            shutil.copytree(original_folder / "asset-files", folder / "asset-files", copy_function=os.link)
+        if (original_folder / "output.json").exists():
+            output_share = original_folder / "output-share.json"
+            if output_share.is_file():
+                shutil.copyfile(output_share, folder / output_share.name)
+            previous = json.loads((original_folder / "output.json").read_text(encoding="utf-8"))
+            if (not output_share.is_file() and self.server.output_root
+                    and Path(previous).is_relative_to(Path(self.server.output_root).resolve() / identifier)):
+                output = studio_destination(self.server.output_root, replacement, previous)
+                (folder / "output.json").write_text(json.dumps(output), encoding="utf-8")
+            else:
+                shutil.copyfile(original_folder / "output.json", folder / "output.json")
+        if output_policy:
+            retained = {}
+            if output_policy == "keep" and original["mode"] == "full":
+                old_output = original_folder / "output.json"
+                new_output = folder / "output.json"
+                same_destination = (old_output.is_file() and new_output.is_file()
+                                    and old_output.read_bytes() == new_output.read_bytes())
+                original_frames = job_frames(original)
+                frames = [frame for frame in range(start, end + 1, original["frame_step"])
+                          if frame in original_frames]
+                retained = retain_requeued_frames(original_folder, folder, final, frames,
+                                                 original["output_format"], same_destination)
+            write_publication_file(folder / "requeue-output.json",
+                                   json.dumps(dict(overwrite=output_policy == "overwrite", retained=retained)))
+
     def requeue(self, params):
         try:
             identifier = params["id"][0]
@@ -4802,73 +5008,69 @@ class Handler(BaseHTTPRequestHandler):
             return
 
         replacement = uuid4().hex
-        folder = ROOT / replacement
-        created = False
+        final = ROOT / replacement
+        staging_root = ROOT / ".requeue-incoming"
+        folder = staging_root / replacement
+        prepared = promoted = committed = False
         try:
             with database() as db:
-                db.execute("BEGIN IMMEDIATE")
                 original = db.execute("SELECT * FROM jobs WHERE id = ?", (identifier,)).fetchone()
-                if original is None:
-                    self.respond(400, {"error": "Job not found"})
-                    return
-                try:
-                    validate_frame_range(start, end, original["frame_step"])
-                except ValueError as exc:
-                    self.respond(400, {"error": str(exc)})
-                    return
-                replacement_mode = mode or original["mode"]
-                if output_policy and replacement_mode != "full":
-                    self.respond(400, {"error": "Output policy requires a full render"})
-                    return
-                original_folder = ROOT / identifier
-                folder.mkdir()
-                created = True
-                os.link(original_folder / renderer.PROJECT_FILENAME, folder / renderer.PROJECT_FILENAME)
-                if (original_folder / "assets.json").is_file():
-                    if (original_folder / ".snapshot").is_file():
-                        (folder / ".snapshot").touch()
-                    shutil.copyfile(original_folder / "assets.json", folder / "assets.json")
-                if (folder / ".snapshot").is_file():
-                    shutil.copytree(original_folder / "asset-files", folder / "asset-files", copy_function=os.link)
-                if (original_folder / "output.json").exists():
-                    output_share = original_folder / "output-share.json"
-                    if output_share.is_file():
-                        shutil.copyfile(output_share, folder / output_share.name)
-                    previous = json.loads((original_folder / "output.json").read_text(encoding="utf-8"))
-                    if (not output_share.is_file() and self.server.output_root
-                            and Path(previous).is_relative_to(Path(self.server.output_root).resolve() / identifier)):
-                        output = studio_destination(self.server.output_root, replacement, previous)
-                        (folder / "output.json").write_text(json.dumps(output), encoding="utf-8")
-                    else:
-                        shutil.copyfile(original_folder / "output.json", folder / "output.json")
-                if output_policy:
-                    retained = {}
-                    if output_policy == "keep" and original["mode"] == "full":
-                        old_output = original_folder / "output.json"
-                        new_output = folder / "output.json"
-                        same_destination = (old_output.is_file() and new_output.is_file()
-                                            and old_output.read_bytes() == new_output.read_bytes())
-                        original_frames = job_frames(original)
-                        frames = [frame for frame in range(start, end + 1, original["frame_step"])
-                                  if frame in original_frames]
-                        retained = retain_requeued_frames(original_folder, folder, frames,
-                                                         original["output_format"], same_destination)
-                    write_publication_file(folder / "requeue-output.json",
-                                           json.dumps(dict(overwrite=output_policy == "overwrite", retained=retained)))
+            if original is None:
+                self.respond(400, {"error": "Job not found"})
+                return
+            try:
+                validate_frame_range(start, end, original["frame_step"])
+                if output_policy and (mode or original["mode"]) != "full":
+                    raise ValueError("Output policy requires a full render")
+            except ValueError as exc:
+                self.respond(400, {"error": str(exc)})
+                return
+
+            source = ROOT / identifier
+            inputs = (renderer.PROJECT_FILENAME, "assets.json", ".snapshot", "output.json", "output-share.json")
+            source_identity = [file_identity(source / name) for name in inputs]
+            staging_root.mkdir(exist_ok=True)
+            folder.mkdir()
+            prepared = True
+            (folder / ".requeue-pending").touch()
+            self.prepare_requeue(original, folder, final, start, end, output_policy)
+            sync_folder(folder)
+
+            with database() as db:
+                db.execute("BEGIN IMMEDIATE")
+                current = db.execute("SELECT * FROM jobs WHERE id = ?", (identifier,)).fetchone()
+                if (current is None
+                        or (current["state"] in ("Aborted", "Canceled") and current["state"] != original["state"])
+                        or source_identity != [file_identity(source / name) for name in inputs]):
+                    raise RequeueConflict("The original job changed while requeueing. Refresh the queue and try again.")
+                folder.rename(final)
+                promoted = True
+                sync_folder(ROOT)
                 queue_state.transition(db, "cancel", identifier)
                 queue_state.enqueue(
-                    db, replacement, original["name"], start, end, mode=mode or original["mode"],
-                    version=original["blender_version"], step=original["frame_step"],
-                    output_format=original["output_format"], priority=original["priority"],
-                    batch_size=original["batch_size"], super_smart=original["super_smart"],
-                    worker_target=original["worker_target"],
-                    source_job_id=original["source_job_id"] or identifier,
+                    db, replacement, current["name"], start, end, mode=mode or current["mode"],
+                    version=current["blender_version"], step=current["frame_step"],
+                    output_format=current["output_format"], priority=current["priority"],
+                    batch_size=current["batch_size"], super_smart=current["super_smart"],
+                    worker_target=current["worker_target"],
+                    source_job_id=current["source_job_id"] or identifier,
                 )
+            committed = True
+        except RequeueConflict as exc:
+            self.respond(409, {"error": str(exc)})
+            return
         except (OSError, ValueError, sqlite3.Error) as exc:
-            if created:
-                shutil.rmtree(folder)
             self.respond(500, {"error": str(exc)})
             return
+        finally:
+            if prepared and not committed:
+                shutil.rmtree(final if promoted else folder, ignore_errors=True)
+
+        try:
+            (final / ".requeue-pending").unlink(missing_ok=True)
+        except OSError:
+            # Startup removes the marker from committed jobs.
+            pass
         self.respond(201, {"id": replacement})
 
 
@@ -5028,6 +5230,7 @@ def serve_manager(options, blender, cycles_device, on_ready):
     shutil.rmtree(ROOT / ".asset-incoming", ignore_errors=True)
     with database() as db:
         known_jobs = {row[0] for row in db.execute("SELECT id FROM jobs")}
+    recover_requeues(known_jobs)
     for marker in ROOT.glob("*/.snapshot"):
         folder = marker.parent
         if folder.name not in known_jobs and re.fullmatch(r"[a-f0-9]{32}", folder.name) and not folder.is_symlink():
