@@ -513,6 +513,29 @@ h3 { font-size: 16px; }
 #panel-settings .settings-card > details { margin:10px 0 0; padding-top:10px; border-top:1px solid var(--line); }
 #panel-settings summary span { float:right; color:var(--muted); font-weight:400; margin-inline-start:8px; }
 #panel-settings label:has(#appearance) { display:flex; align-items:center; gap:8px; margin-bottom:8px; }
+#analytics-settings { grid-column:1 / -1; }
+#analytics-settings > details { margin:0; padding:0; border:0; }
+.analytics-summary { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%, 150px),1fr)); gap:8px; margin:12px 0; }
+.analytics-stat { padding:12px; border:1px solid var(--line); border-radius:var(--panel-radius); background:var(--canvas); }
+.analytics-stat strong { display:block; font-size:var(--type-dialog); font-variant-numeric:tabular-nums; }
+.analytics-columns { display:grid; grid-template-columns:minmax(0,2fr) minmax(0,1fr); gap:16px; }
+.analytics-columns > section { min-width:0; }
+.analytics-chart { display:grid; grid-template-columns:repeat(12,minmax(44px,1fr)); gap:4px; padding:4px; margin:12px -4px 4px; list-style:none; overflow-x:auto; }
+.analytics-month { display:grid; grid-template-rows:1fr auto; width:100%; min-width:0; height:108px; padding:4px 0; gap:4px; }
+.analytics-month-track { display:flex; align-items:end; height:100%; justify-content:center; min-width:0; }
+.analytics-month-bar { display:block; width:65%; min-width:4px; border-radius:4px 4px 0 0; background:var(--accent); }
+.analytics-month[aria-pressed="true"] { border-color:var(--accent); }
+.analytics-history { margin-top:16px; }
+.analytics-history details { margin:0; }
+.analytics-history summary { overflow-wrap:anywhere; }
+.analytics-history small { font-variant-numeric:tabular-nums; }
+.analytics-search input { width:min(240px, 100%); }
+.job-state-group { display:flex; flex-wrap:wrap; align-items:center; gap:4px; min-width:0; }
+.archive-badge { border:1px solid var(--line); background:var(--raised); border-radius:999px; padding:2px 7px; color:var(--text); white-space:nowrap; }
+.archive-badge[data-archive="queue_only"], .archive-badge[data-archive="unverified"] { background:var(--warning-wash, var(--raised)); }
+#archive-dialog { width:min(620px, calc(100vw - 24px)); }
+#archive-job-list { max-height: min(45vh, 360px); overflow:auto; }
+#archive-job-list label { display:flex; align-items:center; gap:8px; min-height:44px; }
 #installed-version { margin-bottom:8px; }
 #panel-workers .workers { display:flex; flex-direction:column; }
 #worker-summary { order:-2; }
@@ -522,6 +545,8 @@ h3 { font-size: 16px; }
 }
 @media (max-width: 650px) {
   #panel-settings { grid-template-columns:minmax(0,1fr); }
+  .analytics-columns { grid-template-columns:minmax(0,1fr); }
+  .analytics-chart { gap:2px; }
 }
 /* Production-only controls use the same surfaces and type as the approved draft. */
 :root { --online-ink:#235b38; --danger-wash:#fae7ea; }
@@ -705,6 +730,17 @@ button.danger { color:var(--danger); border-color:var(--danger); background:var(
     </div>
   </form>
 </dialog>
+<dialog id="archive-dialog" aria-labelledby="archive-dialog-title">
+  <h2 id="archive-dialog-title">Archive jobs</h2>
+  <p>Archiving releases saved projects and managed asset references. Delivered frames and Analytics history stay available. To render again, submit the original project.</p>
+  <p id="archive-feedback" role="status"></p>
+  <ul id="archive-job-list" class="worker-list"></ul>
+  <div class="actions">
+    <button type="button" id="archive-close" autofocus>Close</button>
+    <button type="button" id="archive-preview">Check delivery</button>
+    <button type="button" id="archive-apply" class="danger" hidden>Archive verified jobs</button>
+  </div>
+</dialog>
 <dialog id="worker-edit" aria-labelledby="worker-edit-title">
   <form>
     <h2 id="worker-edit-title"></h2>
@@ -737,6 +773,7 @@ button.danger { color:var(--danger); border-color:var(--danger); background:var(
   <button type="button" data-stage-filter="review" data-state="Complete"><strong id="review-count">0</strong>Ready to review</button>
   <button type="button" data-stage-filter="done" data-state="Finished"><strong id="done-count">0</strong>Done</button>
   <div id="ready-workers"><strong id="ready-worker-count">0</strong>Workers available</div>
+  <button type="button" id="queue-only-filter" data-stage-filter="queue-only" hidden><strong id="queue-only-count">0</strong>Queue only</button>
 </div>
 <div class="toolbar">
   <div class="controls">
@@ -860,7 +897,15 @@ button.danger { color:var(--danger); border-color:var(--danger); background:var(
       </details>
       <details><summary>Frames per task</summary><div id="default-batch"></div><p><small>Default for new jobs.</small></p></details>
     </details>
-    <details id="scratch-settings"><summary>Queue storage</summary><div id="scratch-form"></div></details>
+    <details id="scratch-settings">
+      <summary>Queue storage</summary>
+      <div id="storage-usage">
+        <button type="button" id="scan-storage">Scan storage</button>
+        <p id="storage-scan-status" class="muted" role="status"></p>
+        <div id="storage-breakdown"></div>
+      </div>
+      <div id="scratch-form"></div>
+    </details>
     <section class="settings-card settings-section" id="team-section" hidden>
       <details id="team-settings"><summary>Team access</summary>
         <p>Give teammates access to this queue from another computer.</p>
@@ -951,12 +996,62 @@ button.danger { color:var(--danger); border-color:var(--danger); background:var(
       <button type="button" id="check-update">Check for updates</button>
     </section>
   </div>
+  <div class="settings-grid" id="analytics-settings" hidden>
+    <details id="render-analytics">
+      <summary>Analytics</summary>
+      <form id="analytics-period-form">
+        <label>Period <select id="analytics-period">
+          <option value="12m">Last 12 calendar months</option><option value="30d">Last 30 days</option>
+          <option value="90d">Last 90 days</option><option value="all">All time</option>
+        </select></label>
+        <button type="submit">Refresh</button>
+      </form>
+      <p class="muted" id="analytics-status" role="status"></p>
+      <div id="analytics-results" hidden>
+        <div class="analytics-summary" id="analytics-summary"></div>
+        <p id="analytics-lifetime" class="muted"></p>
+        <p id="analytics-coverage" class="muted"></p>
+        <div class="analytics-columns">
+          <section aria-labelledby="analytics-monthly-title">
+            <h3 id="analytics-monthly-title">Monthly activity</h3>
+            <p class="muted">Grouped by job completion month in UTC.</p>
+            <form>
+              <label>Chart <select id="analytics-metric">
+                <option value="rendered_frames">Rendered frames</option><option value="worker_seconds">Worker time</option>
+                <option value="completed_jobs">Completed jobs</option>
+              </select></label>
+              <label>Year <select id="analytics-year"></select></label>
+            </form>
+            <ul class="analytics-chart" id="analytics-months"></ul>
+            <p class="muted" id="analytics-month-detail" aria-live="polite"></p>
+          </section>
+          <section aria-labelledby="analytics-workers-title">
+            <h3 id="analytics-workers-title">Worker contributions</h3>
+            <ul class="worker-list" id="analytics-workers"></ul>
+          </section>
+        </div>
+        <section class="analytics-history" aria-labelledby="analytics-history-title">
+          <h3 id="analytics-history-title">Job history</h3>
+          <form id="analytics-search-form" class="analytics-search">
+            <label>Job name <input id="analytics-search" type="search" maxlength="160"></label>
+            <button type="submit">Search</button>
+          </form>
+          <ul class="worker-list" id="analytics-jobs"></ul>
+          <div class="actions">
+            <button type="button" id="analytics-prev">Previous</button>
+            <button type="button" id="analytics-next">Next</button>
+            <small id="analytics-page" aria-live="polite"></small>
+          </div>
+        </section>
+      </div>
+    </details>
+  </div>
 </section></main>
 <div id="dashboard-tooltip" role="tooltip" popover="manual" hidden></div>
 <footer class="dashboard-footer">
   <span id="dashboard-footer">queuetie · Local queue</span>
   <button type="button" class="quiet" id="footer-setup" data-tip="Walk through connection and your first render." hidden>Setup wizard</button>
-  <a class="quiet" href="https://github.com/clonegitroot/queuetie/blob/release/0.5.0/docs/USER_GUIDE.md" target="_blank" rel="noopener" data-tip="Open the queuetie user guide.">User guide</a>
+  <a class="quiet" href="https://github.com/clonegitroot/queuetie/blob/release/0.4.6/docs/USER_GUIDE.md" target="_blank" rel="noopener" data-tip="Open the queuetie user guide.">User guide</a>
 </footer>
 <dialog id="setup-wizard" aria-labelledby="setup-title">
   <div class="setup-shell">
@@ -1316,7 +1411,7 @@ nearbyForm.onsubmit = async event => {
 const firstRender = document.querySelector('#first-render');
 const filters = [...document.querySelectorAll('[data-filter]')];
 const activeStates = ['Queued', 'Rendering', 'Paused'];
-const queueFilters = new Set(['all', 'attention', 'rendering', 'queued', 'review', 'done']);
+const queueFilters = new Set(['all', 'attention', 'rendering', 'queued', 'review', 'done', 'queue-only']);
 function preference(key, fallback) {
   try { return localStorage.getItem('queuetie-' + key) || fallback; }
   catch { return fallback; }
@@ -1645,6 +1740,9 @@ function showWorkstation(state) {
   const switching = state.next != null && !!destination;
   if (activeWorkstationQueue !== selected.id) {
     workstationStateRevision++;
+    resetStorageUsage();
+    resetAnalytics();
+    if (archiveDialog.open) archiveDialog.close();
     resetNotificationQueue();
     closeNotificationPanel();
     showQueueForecast(null);
@@ -2035,59 +2133,456 @@ async function loadDefaultBatch() {
 loadDefaultBatch();
 
 const scratch = document.querySelector('#scratch-settings');
+const scanStorageButton = document.querySelector('#scan-storage');
+const storageScanStatus = document.querySelector('#storage-scan-status');
+const storageBreakdown = document.querySelector('#storage-breakdown');
+
+function resetStorageUsage() {
+  scratch.open = false;
+  scanStorageButton.disabled = false;
+  storageScanStatus.textContent = '';
+  storageBreakdown.replaceChildren();
+  document.querySelector('#scratch-form').replaceChildren();
+}
+
+function storageBytes(bytes) {
+  if (bytes < 1024) return bytes + ' B';
+  return new Intl.NumberFormat(undefined, {maximumFractionDigits: 1}).format(
+    bytes >= 1024 ** 3 ? bytes / 1024 ** 3 : bytes >= 1024 ** 2 ? bytes / 1024 ** 2 : bytes / 1024
+  ) + (bytes >= 1024 ** 3 ? ' GB' : bytes >= 1024 ** 2 ? ' MB' : ' KB');
+}
+
+scanStorageButton.onclick = async () => {
+  const queue = activeWorkstationQueue;
+  const revision = workstationStateRevision;
+  scanStorageButton.disabled = true;
+  storageScanStatus.textContent = 'Scanning queue storage…';
+  try {
+    let scan = await request('/storage-usage?refresh=1');
+    while (scan.running) {
+      await new Promise(resolve => setTimeout(resolve, 750));
+      if (revision !== workstationStateRevision) return;
+      scan = await request('/storage-usage');
+    }
+    if (scan.failed || !scan.result) throw Error('Could not scan queue storage. Try again.');
+    const data = scan.result;
+    const labels = {
+      projects: 'Project files', assets: 'Shared assets', frames: 'Queue frames',
+      temporary: 'Temporary files', previews: 'Previews', logs: 'Logs',
+      database: 'Queue database', other: 'Other queue files'
+    };
+    const totals = element('p', storageBytes(data.total_bytes) + ' used in queue · ' +
+      storageBytes(data.free_bytes) + ' free on queue drive');
+    const estimateUnavailable = data.skipped || data.candidate_check_failed;
+    const cleanup = element('p', estimateUnavailable ? 'Cleanup estimate unavailable for this scan.'
+      : !data.scratch_days && !data.asset_cleanup_days ? 'Automatic cleanup is off.'
+      : storageBytes(data.reclaimable_bytes) + ' estimated reclaimable under the current cleanup policy', 'muted');
+    const categories = element('ul');
+    for (const [key, label] of Object.entries(labels)) {
+      if (data.categories[key]) categories.append(element('li', label + ' · ' + storageBytes(data.categories[key])));
+    }
+    storageBreakdown.replaceChildren(totals, cleanup);
+    if (!estimateUnavailable) {
+      storageBreakdown.append(element('p', storageBytes(data.protected_bytes) + ' outside the current cleanup policy', 'muted'));
+    }
+    storageBreakdown.append(categories);
+    if (data.estimated) storageBreakdown.append(element('small', 'Some sizes use file length when disk allocation is unavailable.', 'muted'));
+    storageScanStatus.textContent = (data.skipped ? 'Partial scan. Some entries could not be counted. ' : '') +
+      'Scanned ' + new Date(data.scanned_at * 1000).toLocaleString();
+  } catch (error) {
+    if (revision === workstationStateRevision) storageScanStatus.textContent = error.message;
+  } finally {
+    if (queue === activeWorkstationQueue) scanStorageButton.disabled = false;
+  }
+};
+
+function managedBackupControls(revision) {
+  const section = element('details');
+  const storage = element('p', '', 'muted');
+  const status = element('p', '', 'muted');
+  status.setAttribute('role', 'status');
+  const list = element('ul', '', 'worker-list');
+  const create = element('form', '', 'range');
+  const createPathLabel = element('label', 'New backup folder on this host');
+  const createPath = element('input');
+  createPath.required = true;
+  createPath.autocomplete = 'off';
+  createPathLabel.append(createPath);
+  const createButton = element('button', 'Create backup');
+  create.append(createPathLabel, createButton);
+  const find = element('form', '', 'range');
+  const findLabel = element('label', 'Managed backup folder on this host');
+  const findPath = element('input');
+  findPath.required = true;
+  findPath.autocomplete = 'off';
+  findLabel.append(findPath);
+  const findButton = element('button', 'Check backup folder');
+  find.append(findLabel, findButton);
+  const restore = element('form', '', 'range');
+  const restorePathLabel = element('label', 'New queue folder on this host');
+  const restorePath = element('input');
+  restorePath.required = true;
+  restorePath.autocomplete = 'off';
+  restorePathLabel.append(restorePath);
+  const restoreButton = element('button', 'Restore to new folder');
+  restore.append(restorePathLabel, restoreButton);
+  restore.hidden = true;
+  const schedule = element('form', '', 'range');
+  const scheduleEnabled = element('input');
+  scheduleEnabled.type = 'checkbox';
+  const enabledLabel = element('label');
+  enabledLabel.append(scheduleEnabled, element('span', 'Schedule idle backups'));
+  const scheduleFolder = element('input');
+  scheduleFolder.autocomplete = 'off';
+  const folderLabel = element('label', 'Backup destination folder');
+  folderLabel.append(scheduleFolder);
+  const interval = element('input');
+  Object.assign(interval, {type: 'number', min: 1, max: 365, value: 7, required: true});
+  const intervalLabel = element('label', 'Back up every (days)');
+  intervalLabel.append(interval);
+  const retain = element('input');
+  Object.assign(retain, {type: 'number', min: 1, max: 50, value: 3, required: true});
+  const retainLabel = element('label', 'Keep scheduled backups');
+  retainLabel.append(retain);
+  const saveSchedule = element('button', 'Save backup schedule');
+  const scheduleState = element('p', '', 'muted');
+  scheduleState.setAttribute('role', 'status');
+  const scheduleFeedback = element('p', '', 'muted');
+  scheduleFeedback.setAttribute('role', 'status');
+  schedule.append(enabledLabel, folderLabel, intervalLabel, retainLabel, saveSchedule);
+  schedule.hidden = true;
+  let scheduleLoaded = false;
+  let scheduleTimer;
+  let lastListedSuccess;
+  let verifiedBackup;
+  let running = false;
+
+  function showSchedule(data) {
+    if (!data) return;
+    schedule.hidden = false;
+    if (!scheduleLoaded) {
+      scheduleEnabled.checked = Boolean(data.enabled);
+      scheduleFolder.required = scheduleEnabled.checked;
+      scheduleFolder.value = data.folder;
+      interval.value = data.interval_days;
+      retain.value = data.retain_count;
+      scheduleLoaded = true;
+    }
+    const when = timestamp => new Date(timestamp * 1000).toLocaleString();
+    const state = [];
+    if (!data.enabled) state.push('Schedule off');
+    else if (data.running) state.push('Scheduled backup or rotation in progress');
+    else if (data.overdue) state.push('Overdue · ' + (data.message || 'Waiting for the next available backup window'));
+    if (data.next_due) state.push('Next due · ' + when(data.next_due));
+    state.push(data.last_success ? 'Last success · ' + when(data.last_success) : 'No successful scheduled backup yet');
+    if (data.last_error) state.push(data.last_error);
+    const text = state.join(' · ');
+    if (scheduleState.textContent !== text) scheduleState.textContent = text;
+  }
+
+  async function refresh() {
+    const data = await request('/managed-backups');
+    if (revision !== workstationStateRevision) return;
+    showSchedule(data.schedule);
+    lastListedSuccess = data.schedule?.last_success;
+    const available = data.backups.filter(backup => backup.state === 'ready');
+    storage.textContent = available.length
+      ? storageBytes(available.reduce((total, backup) => total + backup.bytes, 0)) + ' across ' + available.length + ' available backups'
+      : 'No managed backups available.';
+    list.replaceChildren(...data.backups.map(backup => {
+      const row = element('li');
+      const path = element('strong', backup.path);
+      const date = new Date(backup.created_at * 1000).toLocaleString();
+      row.append(path, element('small', date + ' · ' + (backup.scheduled_for != null ? 'Scheduled' : 'Manual') + ' · ' +
+        (backup.state === 'ready' ? storageBytes(backup.bytes) : 'Unavailable or incomplete'), 'muted'));
+      if (backup.retired_path) row.append(element('small', 'Rotation recovery folder · ' + backup.retired_path, 'muted'));
+      if (backup.state === 'ready') {
+        const verify = element('button', 'Verify for restore');
+        verify.type = 'button';
+        verify.onclick = () => verifyForRestore({id: backup.id});
+        row.append(verify);
+      }
+      return row;
+    }));
+  }
+
+  async function pollSchedule() {
+    if (!section.open || !section.isConnected || revision !== workstationStateRevision) return;
+    try {
+      const current = await request('/managed-backups', undefined, {status: '1'});
+      if (!current || revision !== workstationStateRevision || !section.open) return;
+      showSchedule(current);
+      if (!current.running && lastListedSuccess !== current.last_success) await refresh();
+    } catch (error) {
+      if (error.name !== 'AbortError') scheduleFeedback.textContent = error.message;
+    } finally {
+      if (section.open && section.isConnected && revision === workstationStateRevision) {
+        clearTimeout(scheduleTimer);
+        scheduleTimer = setTimeout(pollSchedule, 5000);
+      }
+    }
+  }
+
+  scheduleEnabled.onchange = () => { scheduleFolder.required = scheduleEnabled.checked; };
+  schedule.onsubmit = async event => {
+    event.preventDefault();
+    saveSchedule.disabled = true;
+    try {
+      await request('/managed-backups', 'backup', {action: 'schedule', enabled: scheduleEnabled.checked ? '1' : '0',
+        folder: scheduleFolder.value.trim(), interval: interval.value, retain: retain.value});
+      scheduleFeedback.textContent = 'Backup schedule saved.';
+      await refresh();
+    } catch (error) {
+      if (error.name !== 'AbortError') scheduleFeedback.textContent = error.message;
+    } finally {
+      saveSchedule.disabled = false;
+    }
+  };
+
+  async function run(values, message) {
+    if (running) return null;
+    running = true;
+    verifiedBackup = undefined;
+    restore.hidden = true;
+    createButton.disabled = true;
+    findButton.disabled = true;
+    status.textContent = message;
+    try {
+      let result = await request('/managed-backups', 'backup', values);
+      while (result.running && revision === workstationStateRevision) {
+        await new Promise(resolve => setTimeout(resolve, 750));
+        if (revision !== workstationStateRevision) return null;
+        result = await request('/managed-backups', undefined, {operation: result.operation});
+      }
+      if (revision !== workstationStateRevision) return null;
+      if (result.error) {
+        status.textContent = result.error;
+        return null;
+      }
+      return result;
+    } catch (error) {
+      if (revision === workstationStateRevision && error.name !== 'AbortError') status.textContent = error.message;
+      return null;
+    } finally {
+      running = false;
+      createButton.disabled = false;
+      findButton.disabled = false;
+    }
+  }
+
+  create.onsubmit = async event => {
+    event.preventDefault();
+    const result = await run({action: 'create', destination: createPath.value.trim()}, 'Copying and checking the queue…');
+    if (!result) return;
+    createPath.value = '';
+    status.textContent = 'Backup created in ' + result.path;
+    await refresh().catch(error => { if (error.name !== 'AbortError') status.textContent = error.message; });
+  };
+  async function verifyForRestore(backup) {
+    if (running) return;
+    const result = await run({action: 'verify', ...backup}, 'Checking backup files…');
+    if (!result) return;
+    verifiedBackup = backup;
+    restore.hidden = false;
+    status.textContent = 'Verified ' + result.jobs + ' queue jobs and ' + result.history +
+      ' Analytics records. Choose a new queue folder to restore.';
+    restorePath.focus();
+  }
+  find.onsubmit = event => {
+    event.preventDefault();
+    verifyForRestore({source: findPath.value.trim()});
+  };
+  restore.onsubmit = async event => {
+    event.preventDefault();
+    const backup = verifiedBackup;
+    if (!backup) return;
+    const result = await run({action: 'restore', ...backup, destination: restorePath.value.trim()},
+      'Restoring into a separate queue folder…');
+    if (!result) {
+      if (revision === workstationStateRevision) {
+        verifiedBackup = backup;
+        restore.hidden = false;
+      }
+      return;
+    }
+    restorePath.value = '';
+    status.textContent = 'Restored and checked ' + result.path +
+      '. When ready to switch, stop this manager and select that folder in the launcher or set QUEUETIE_DATA. ' +
+      'Review restored team access and external output paths before resuming work.';
+  };
+  section.ontoggle = () => {
+    clearTimeout(scheduleTimer);
+    if (section.open) {
+      refresh().catch(error => { if (error.name !== 'AbortError') status.textContent = error.message; });
+      scheduleTimer = setTimeout(pollSchedule, 5000);
+    }
+  };
+  section.append(element('summary', 'Backups'),
+    element('p', 'Back up an idle queue. Copies include queue-owned frames, project data, Analytics and access settings. Back up files delivered outside the queue separately. Keep backup folders private.', 'muted'),
+    schedule, scheduleState, scheduleFeedback, create, status, storage, list, find, restore);
+  return section;
+}
+
 scratch.ontoggle = async () => {
   const panel = document.querySelector('#scratch-form');
   if (!scratch.open || panel.children.length) return;
+  const revision = workstationStateRevision;
   try {
     const settings = await request('/render-settings');
     const form = element('form', '', 'range');
-    const label = element('label', 'Keep temporary files for (days)');
+    const label = element('label', 'Keep render scratch for (days)');
     const field = element('input');
     field.type = 'number';
     field.min = 0;
     field.max = 365;
     field.required = true;
     field.value = settings.scratch_days;
-    label.append(field, element('small', '0 = Keep indefinitely'));
-    const status = element('p', settings.reclaimable_bytes ? formatBytes(settings.reclaimable_bytes) + ' reclaimable' : '', 'muted');
+    label.append(field, element('small', '0 = Automatic cleanup off'));
+    const assetLabel = element('label', 'Keep unused assets for (days)');
+    const assetAge = element('input');
+    Object.assign(assetAge, {type: 'number', min: 0, max: 365, required: true,
+      value: settings.asset_cleanup_days ?? 0});
+    assetLabel.append(assetAge, element('small', '0 = Automatic cleanup off'));
+    const status = element('p', '', 'muted');
     status.setAttribute('role', 'status');
-    const save = element('button', 'Save');
-    const clean = element('button', 'Clean now');
-    clean.value = 'clean';
-    form.append(label, save, clean);
+    form.append(label, assetLabel, element('button', 'Save cleanup schedule'));
     form.onsubmit = async event => {
       event.preventDefault();
       try {
-        const remove = event.submitter === clean;
-        if (remove && !await confirmAction('Clean expired files', 'Remove expired scratch files from inactive jobs?', true)) return;
-        const result = await request('/scratch', 'scratch', {days: field.value, clean: remove ? '1' : '0'});
-        status.textContent = remove ? formatBytes(result.bytes) + ' reclaimed' : 'Saved · ' + formatBytes(result.bytes) + ' reclaimable';
+        await request('/scratch', 'scratch', {days: field.value, asset_days: assetAge.value, clean: '0'});
+        status.textContent = 'Cleanup schedule saved.';
       } catch (error) { status.textContent = error.message; }
     };
+
+    const manual = element('form', '', 'range');
+    const ageLabel = element('label', 'Older than (days)');
+    const age = element('input');
+    Object.assign(age, {type: 'number', min: 1, max: 365, required: true, value: settings.scratch_days || 7});
+    ageLabel.append(age);
+    const categoryLabel = element('label', 'Files to check');
+    const scope = element('select');
+    for (const [value, title] of [['all', 'Scratch and unused assets'], ['scratch', 'Render scratch'], ['assets', 'Unused assets']]) {
+      const option = element('option', title);
+      option.value = value;
+      scope.append(option);
+    }
+    categoryLabel.append(scope);
+    const preview = element('button', 'Preview cleanup');
+    manual.append(categoryLabel, ageLabel, preview);
+    const report = element('p', '', 'muted');
+    report.setAttribute('role', 'status');
+    const details = element('ul');
+    const clean = element('button', 'Clean now');
+    clean.hidden = true;
+    let approved;
+    const reasons = {
+      active_or_recovering: 'Active jobs or recovery data',
+      recent: 'Files or folders within the retention period',
+      shared_or_unverified: 'Shared files or unverified links',
+      unknown: 'Unrecognized files',
+      output: 'Published output or a delivery destination',
+      uploads: 'An upload is in progress',
+      unverified_outputs: 'Output paths could not be verified',
+      unavailable: 'Unavailable files or folders'
+    };
+    function showCleanup(data, applied) {
+      const categories = {scratch: 'Render scratch', assets: 'Unused assets'};
+      const rows = Object.entries(data.categories).map(([key, item]) =>
+        element('li', categories[key] + ' · ' + item.files + ' files · ' + storageBytes(item.bytes)));
+      for (const [key, count] of Object.entries(data.skipped)) {
+        rows.push(element('li', 'Kept · ' + reasons[key] + ' (' + count + ')'));
+      }
+      details.replaceChildren(...rows);
+      if (applied && Number.isFinite(data.free_change)) {
+        const change = data.free_change;
+        const message = change === 0 ? 'No change in free drive space'
+          : 'Free drive space ' + (change > 0 ? 'increased' : 'decreased') + ' by ' + storageBytes(Math.abs(change));
+        details.append(element('li', message + ' during cleanup'));
+      }
+      report.textContent = applied
+        ? (data.estimated ? 'Estimated space reclaimed · ' : 'Space reclaimed · ') + storageBytes(data.bytes) +
+          (data.failed ? ' · ' + data.failed + ' files could not be removed.' : '')
+        : rows.length ? 'Estimated reclaimable space · ' + storageBytes(data.bytes) : 'No eligible files found.';
+    }
+    function clearPreview() {
+      approved = undefined;
+      clean.hidden = true;
+      details.replaceChildren();
+      report.textContent = '';
+    }
+    manual.oninput = clearPreview;
+    manual.onsubmit = async event => {
+      event.preventDefault();
+      clearPreview();
+      const options = {days: age.value, scope: scope.value};
+      preview.disabled = true;
+      try {
+        const data = await request('/storage-cleanup', 'cleanup', options);
+        if (options.days !== age.value || options.scope !== scope.value) return;
+        showCleanup(data, false);
+        if (Object.keys(data.categories).length) {
+          approved = {...options, token: data.token};
+          clean.hidden = false;
+        }
+      } catch (error) { report.textContent = error.message; }
+      finally { preview.disabled = false; }
+    };
+    clean.onclick = async () => {
+      if (!approved) return;
+      const selected = approved;
+      if (!await confirmAction('Clean now', 'Remove the files listed in this cleanup preview?', true)
+          || approved !== selected) return;
+      clearPreview();
+      preview.disabled = true;
+      try {
+        const data = await request('/storage-cleanup', 'cleanup', selected);
+        showCleanup(data, true);
+        storageBreakdown.replaceChildren();
+        storageScanStatus.textContent = 'Scan again to update storage usage.';
+      } catch (error) { report.textContent = error.message; }
+      finally { preview.disabled = false; }
+    };
     const retention = element('form', '', 'range');
-    const retentionLabel = element('label', 'Keep finished jobs for (days)');
+    const retentionLabel = element('label', 'Automatically archive accepted jobs after (days)');
     const days = element('input');
     days.type = 'number';
     days.min = 0;
     days.max = 3650;
     days.required = true;
-    days.value = settings.finished_days;
-    retentionLabel.append(days, element('small', '0 = Keep indefinitely'));
+    days.value = settings.archive_days ?? (settings.legacy_finished_days || 30);
+    retentionLabel.append(days, element('small', '0 = Automatic archiving off'));
     const result = element('p', '', 'muted');
     result.setAttribute('role', 'status');
-    retention.append(retentionLabel, element('button', 'Save retention'));
+    result.textContent = settings.archive_days == null
+      ? settings.legacy_finished_days ? 'The previous ' + settings.legacy_finished_days +
+        '-day deletion schedule is paused. Save an archive schedule or set it to 0.'
+        : 'Automatic archiving is off for this existing queue. Save a schedule to turn it on.' : '';
+    retention.append(retentionLabel, element('button', 'Save archive schedule'));
     retention.onsubmit = async event => {
       event.preventDefault();
       try {
         await request('/job-retention', 'settings', {days:days.value});
-        result.textContent = 'Retention saved.';
+        result.textContent = 'Archive schedule saved.';
       } catch (error) { result.textContent = error.message; }
     };
-    const description = element('p', 'Expired jobs are removed from the queue along with their uploaded scenes and queue-only frames. Files delivered to a separate output folder stay there. Jobs awaiting review or retry are kept.');
+    const manageArchive = element('button', 'Archive jobs');
+    manageArchive.type = 'button';
+    manageArchive.onclick = () => openArchiveDialog();
+    const archiveControls = [];
+    if ('archive_days' in settings) {
+      archiveControls.push(element('h3', 'Job archiving'),
+        element('p', 'Only jobs with verified delivery outside the queue can be archived.', 'muted'),
+        retention, result, manageArchive);
+    }
     const location = settings.queue_folder ? element('p', 'Current queue folder · ' + settings.queue_folder) : element('p');
     panel.replaceChildren(location,
       element('p', 'Change the queue folder from the desktop launcher after stopping the manager. Server and Linux users can set the queue folder at launch.'),
-      retention, description, result, form, status);
+      element('h3', 'Automatic cleanup'),
+      element('p', 'Checks for old render scratch and unused assets about once an hour.', 'muted'),
+      form, status,
+      element('h3', 'Manual cleanup'), manual, report, details, clean,
+      ...archiveControls);
+    if (settings.managed_backups) panel.append(managedBackupControls(revision));
     if (settings.upload_policy && role === 'admin') {
       const limits = element('form', '', 'range');
       const feedback = element('p', '', 'muted');
@@ -2114,11 +2609,211 @@ scratch.ontoggle = async () => {
       };
       panel.append(element('h3', 'Upload limits'), element('p', 'Use 0 for unlimited uploads. The manager keeps the specified amount of disk space free.'), limits, feedback);
     }
-  } catch (error) { panel.textContent = error.message; }
+  } catch (error) {
+    if (revision === workstationStateRevision) panel.textContent = error.message;
+  }
 };
-function formatBytes(bytes) {
-  return bytes >= 1048576 ? (bytes / 1048576).toFixed(1) + ' MB' : (bytes / 1024).toFixed(1) + ' KB';
+const analytics = document.querySelector('#render-analytics');
+const analyticsResults = document.querySelector('#analytics-results');
+const analyticsStatus = document.querySelector('#analytics-status');
+const analyticsPeriod = document.querySelector('#analytics-period');
+const analyticsSearch = document.querySelector('#analytics-search');
+const analyticsYear = document.querySelector('#analytics-year');
+const analyticsMetric = document.querySelector('#analytics-metric');
+const analyticsMonths = document.querySelector('#analytics-months');
+const analyticsMonthDetail = document.querySelector('#analytics-month-detail');
+const analyticsNumber = new Intl.NumberFormat(undefined, {maximumFractionDigits: 1});
+const analyticsDate = new Intl.DateTimeFormat(undefined, {dateStyle: 'medium', timeZone: 'UTC'});
+const analyticsMonth = new Intl.DateTimeFormat(undefined, {month: 'short', timeZone: 'UTC'});
+const analyticsMonthFull = new Intl.DateTimeFormat(undefined, {month: 'long', year: 'numeric', timeZone: 'UTC'});
+let analyticsReport;
+let analyticsRequest = 0;
+let analyticsSelectedMonth;
+let analyticsQuery = '';
+
+function resetAnalytics() {
+  analyticsRequest++;
+  analytics.open = false;
+  analyticsReport = undefined;
+  analyticsSelectedMonth = undefined;
+  analyticsQuery = '';
+  analyticsSearch.value = '';
+  analyticsPeriod.value = '12m';
+  analyticsStatus.textContent = '';
+  analyticsResults.hidden = true;
+  for (const id of ['analytics-summary', 'analytics-months', 'analytics-workers', 'analytics-jobs']) {
+    document.getElementById(id).replaceChildren();
+  }
 }
+
+function analyticsDuration(seconds) {
+  if (seconds == null) return 'Unavailable';
+  if (seconds >= 3600) return analyticsNumber.format(seconds / 3600) + ' h';
+  if (seconds >= 60) return analyticsNumber.format(seconds / 60) + ' min';
+  return analyticsNumber.format(seconds) + ' s';
+}
+
+function renderAnalyticsChart() {
+  if (!analyticsReport) return;
+  if (!analyticsYear.value) {
+    analyticsMonths.replaceChildren();
+    analyticsMonthDetail.textContent = 'Dated jobs will appear here.';
+    return;
+  }
+  const year = Number(analyticsYear.value);
+  const metric = analyticsMetric.value;
+  const months = new Map(analyticsReport.months.map(row => [row.month, row]));
+  const series = Array.from({length: 12}, (_, index) => {
+    const key = year + '-' + String(index + 1).padStart(2, '0');
+    return {key, date: new Date(Date.UTC(year, index, 1)), value: months.get(key)?.[metric]};
+  });
+  const peak = Math.max(1, ...series.map(point => point.value || 0));
+  const buttons = [];
+  function select(index) {
+    const point = series[index];
+    analyticsSelectedMonth = point.key;
+    buttons.forEach((button, i) => button.setAttribute('aria-pressed', String(i === index)));
+    analyticsMonthDetail.textContent = analyticsMonthFull.format(point.date) + ' · ' + describe(point);
+  }
+  function describe(point) {
+    if (!months.has(point.key)) return 'No recorded jobs in this period';
+    if (metric === 'worker_seconds') return analyticsDuration(point.value) + ' worker time';
+    return analyticsNumber.format(point.value) + (metric === 'rendered_frames' ? ' rendered frames' : ' completed jobs');
+  }
+  analyticsMonths.replaceChildren(...series.map((point, index) => {
+    const button = element('button', '', 'analytics-month');
+    button.type = 'button';
+    button.setAttribute('aria-label', analyticsMonthFull.format(point.date) + ' · ' + describe(point));
+    const track = element('span', '', 'analytics-month-track');
+    track.setAttribute('aria-hidden', 'true');
+    const bar = element('span', '', 'analytics-month-bar');
+    bar.style.height = (point.value ? Math.max(3, 100 * point.value / peak) : 0) + '%';
+    track.append(bar);
+    button.append(track, element('small', analyticsMonth.format(point.date)));
+    button.onclick = () => select(index);
+    buttons.push(button);
+    const item = element('li');
+    item.append(button);
+    return item;
+  }));
+  const selected = series.findIndex(point => point.key === analyticsSelectedMonth);
+  const latest = series.findLastIndex(point => months.has(point.key));
+  select(selected >= 0 ? selected : Math.max(0, latest));
+}
+
+function showAnalytics(report) {
+  analyticsReport = report;
+  const {totals, lifetime} = report;
+  const cards = [
+    ['Completed jobs', analyticsNumber.format(totals.completed_jobs)],
+    ['Rendered frames', analyticsNumber.format(totals.rendered_frames)],
+    ['Combined worker time', analyticsDuration(totals.worker_seconds)],
+    ['Reused frames', analyticsNumber.format(totals.reused_frames)]
+  ];
+  document.querySelector('#analytics-summary').replaceChildren(...cards.map(([label, value]) => {
+    const stat = element('div', '', 'analytics-stat');
+    stat.append(element('strong', value), element('small', label, 'muted'));
+    return stat;
+  }));
+  const lifetimeLine = document.querySelector('#analytics-lifetime');
+  lifetimeLine.hidden = analyticsPeriod.value === 'all';
+  lifetimeLine.textContent = 'All time · ' + analyticsNumber.format(lifetime.completed_jobs) + ' completed jobs · ' +
+    analyticsNumber.format(lifetime.rendered_frames) + ' rendered frames · ' +
+    analyticsDuration(lifetime.worker_seconds) + ' combined worker time';
+  const notes = [];
+  if (totals.unclassified_frames) notes.push(analyticsNumber.format(totals.unclassified_frames) + ' older frames with unknown origin');
+  if (totals.rendered_frames > totals.timed_frames) {
+    notes.push(analyticsNumber.format(totals.rendered_frames - totals.timed_frames) + ' rendered frames without recorded timing');
+  }
+  if (totals.undated) notes.push(analyticsNumber.format(totals.undated) + ' undated jobs included in all-time totals');
+  const coverage = document.querySelector('#analytics-coverage');
+  coverage.textContent = notes.join(' · ');
+  coverage.hidden = !notes.length;
+
+  const previousYear = analyticsYear.value;
+  const years = [...new Set(report.months.map(row => row.month.slice(0, 4)))].reverse();
+  analyticsYear.replaceChildren(...years.map(year => {
+    const option = element('option', year);
+    option.value = year;
+    return option;
+  }));
+  analyticsYear.disabled = years.length === 0;
+  if (years.includes(previousYear)) analyticsYear.value = previousYear;
+  renderAnalyticsChart();
+
+  const workers = document.querySelector('#analytics-workers');
+  workers.replaceChildren(...(report.workers.length ? report.workers.map(worker => {
+    const item = element('li', worker.name);
+    item.append(element('small', analyticsNumber.format(worker.frames) + ' frames · ' + analyticsDuration(worker.seconds), 'muted'));
+    return item;
+  }) : [element('li', 'No recorded worker contributions.', 'muted')]));
+
+  const jobs = document.querySelector('#analytics-jobs');
+  jobs.replaceChildren(...(report.jobs.length ? report.jobs.map(job => {
+    const item = element('li');
+    const info = element('details');
+    const summary = element('summary', job.name);
+    const meta = [
+      job.ended_at == null ? 'Date unavailable' : analyticsDate.format(new Date(job.ended_at * 1000)),
+      job.completed ? 'Completed' : 'Partial',
+      job.deleted ? 'Deleted from queue' : null,
+      job.mode === 'test' ? 'Test render' : null
+    ].filter(Boolean);
+    const counts = [analyticsNumber.format(job.rendered_frames) + ' rendered'];
+    if (job.reused_frames) counts.push(analyticsNumber.format(job.reused_frames) + ' reused');
+    if (job.unclassified_frames) counts.push(analyticsNumber.format(job.unclassified_frames) + ' unclassified');
+    const timing = element('p', 'Worker time · ' + analyticsDuration(job.worker_seconds) +
+      ' | Elapsed · ' + analyticsDuration(job.elapsed_seconds));
+    timing.title = 'Worker time adds measured time across machines. Elapsed time spans render start to completion.';
+    info.append(summary, element('small', meta.join(' · '), 'muted'), element('p', counts.join(' · ')), timing);
+    if (job.workers.length) {
+      const contributors = element('ul');
+      for (const worker of job.workers) contributors.append(element('li', worker.name + ' · ' +
+        analyticsNumber.format(worker.frames) + ' frames · ' + analyticsDuration(worker.seconds)));
+      info.append(contributors);
+    }
+    item.append(info);
+    return item;
+  }) : [element('li', 'No jobs found for this period and search.', 'muted')]));
+  const first = report.page * report.page_size;
+  document.querySelector('#analytics-prev').disabled = report.page === 0;
+  document.querySelector('#analytics-next').disabled = first + report.jobs.length >= report.count;
+  document.querySelector('#analytics-page').textContent = report.count
+    ? (first + 1) + '–' + (first + report.jobs.length) + ' of ' + report.count : '0 jobs';
+  analyticsResults.hidden = false;
+}
+
+async function loadAnalytics(page = 0) {
+  const requestId = ++analyticsRequest;
+  analyticsStatus.textContent = 'Loading render history…';
+  try {
+    const report = await request('/render-analytics', undefined,
+      {period: analyticsPeriod.value, search: analyticsQuery, page});
+    if (requestId !== analyticsRequest || !analytics.open) return;
+    showAnalytics(report);
+    analyticsStatus.textContent = '';
+  } catch (error) {
+    if (requestId !== analyticsRequest || error.name === 'AbortError') return;
+    analyticsResults.hidden = true;
+    analyticsStatus.textContent = error.message;
+  }
+}
+
+analytics.ontoggle = () => { if (analytics.open) loadAnalytics(); };
+analyticsMetric.onchange = analyticsYear.onchange = renderAnalyticsChart;
+analyticsPeriod.onchange = () => loadAnalytics();
+document.querySelector('#analytics-period-form').onsubmit = event => {
+  event.preventDefault();
+  loadAnalytics();
+};
+document.querySelector('#analytics-search-form').onsubmit = event => {
+  event.preventDefault();
+  analyticsQuery = analyticsSearch.value.trim();
+  loadAnalytics();
+};
+document.querySelector('#analytics-prev').onclick = () => loadAnalytics(Math.max(0, analyticsReport.page - 1));
+document.querySelector('#analytics-next').onclick = () => loadAnalytics(analyticsReport.page + 1);
+
 const profiles = document.querySelector('#profiles');
 async function loadProfiles() {
   const list = document.querySelector('#profile-list');
@@ -2889,6 +3584,8 @@ function updateInspectorSummary() {
   badge.dataset.state = job.state;
   const row = element('div', '', 'line');
   row.append(badge);
+  const archive = archiveBadge(job);
+  if (archive) row.append(archive);
   if (canManageJobs() && ['Queued', 'Rendering', 'Paused'].includes(job.state)) {
     const paused = job.state === 'Paused';
     const button = element('button', paused ? 'Resume' : 'Pause', paused ? 'inspector-resume' : 'inspector-pause');
@@ -3129,6 +3826,118 @@ document.addEventListener('pointerdown', event => {
 window.addEventListener('resize', positionPriorityPicker);
 window.addEventListener('scroll', positionPriorityPicker, true);
 
+const archiveDialog = document.querySelector('#archive-dialog');
+const archiveList = document.querySelector('#archive-job-list');
+const archiveFeedback = document.querySelector('#archive-feedback');
+const archivePreview = document.querySelector('#archive-preview');
+const archiveApply = document.querySelector('#archive-apply');
+let archiveSession = 0;
+let archiveApproved = [];
+
+async function openArchiveDialog(job) {
+  const session = ++archiveSession;
+  archiveApproved = [];
+  archiveApply.hidden = true;
+  archivePreview.hidden = false;
+  archivePreview.disabled = true;
+  archiveList.replaceChildren();
+  archiveFeedback.textContent = job ? '' : 'Loading finished jobs…';
+  archiveDialog.showModal();
+  try {
+    if (!job) await refreshJobs();
+    if (session !== archiveSession || !archiveDialog.open) return;
+    const choices = job ? [job] : jobs.filter(item => item.archive_status && !item.archived_at);
+    archiveFeedback.textContent = choices.length ? 'Select up to 50 jobs.' : 'No completed jobs are available to review.';
+    for (const candidate of choices) {
+      const item = element('li');
+      const label = element('label');
+      const checkbox = element('input');
+      checkbox.type = 'checkbox';
+      checkbox.value = candidate.id;
+      checkbox.checked = !!job;
+      label.append(checkbox, element('span', candidate.name));
+      const badge = archiveBadge(candidate);
+      if (badge) label.append(badge);
+      item.append(label);
+      archiveList.append(item);
+    }
+    archivePreview.disabled = !job;
+  } catch (error) {
+    if (session === archiveSession && error.name !== 'AbortError') archiveFeedback.textContent = error.message;
+  }
+}
+
+async function requestArchive(values, session) {
+  let operation = await request('/job-archive', 'archive', values);
+  while (operation.running && archiveDialog.open && session === archiveSession) {
+    await new Promise(resolve => setTimeout(resolve, 600));
+    if (!archiveDialog.open || session !== archiveSession) return null;
+    operation = await request('/job-archive', undefined, {operation: operation.id});
+  }
+  return session === archiveSession && archiveDialog.open ? operation.jobs : null;
+}
+
+function showArchiveResults(results, preview) {
+  archiveList.replaceChildren(...results.map(row => {
+    const item = element('li', row.name);
+    const description = row.status === 'ready'
+      ? 'Verified external delivery · ' + storageBytes(row.bytes) + ' estimated immediately reclaimable'
+      : row.status === 'archived' ? row.reason || 'Archived'
+        : (row.status === 'queue_only' ? 'Queue only · ' : 'Skipped · ') + row.reason;
+    item.append(element('small', description, 'muted'));
+    return item;
+  }));
+  archiveApproved = preview ? results.filter(row => row.status === 'ready') : [];
+  archiveApply.hidden = !archiveApproved.length;
+  archiveApply.disabled = false;
+  archivePreview.hidden = true;
+  const eligible = results.filter(row => row.status === (preview ? 'ready' : 'archived')).length;
+  archiveFeedback.textContent = eligible + (preview ? ' eligible · ' : ' archived · ') + (results.length - eligible) + ' skipped';
+}
+
+archiveList.onchange = () => { archivePreview.disabled = !archiveList.querySelector(':checked'); };
+document.querySelector('#archive-close').onclick = () => archiveDialog.close();
+archiveDialog.onclose = () => { archiveSession++; };
+archivePreview.onclick = async () => {
+  const identifiers = [...archiveList.querySelectorAll(':checked')].map(field => field.value);
+  if (!identifiers.length || identifiers.length > 50) {
+    archiveFeedback.textContent = 'Select between 1 and 50 jobs.';
+    return;
+  }
+  const session = archiveSession;
+  archivePreview.disabled = true;
+  archiveList.querySelectorAll('input').forEach(field => { field.disabled = true; });
+  archiveFeedback.textContent = 'Verifying delivered frames…';
+  try {
+    const results = await requestArchive({ids: identifiers.join(',')}, session);
+    if (results) showArchiveResults(results, true);
+  } catch (error) {
+    if (session !== archiveSession || error.name === 'AbortError') return;
+    archiveFeedback.textContent = error.message;
+    archivePreview.disabled = false;
+    archiveList.querySelectorAll('input').forEach(field => { field.disabled = false; });
+  }
+};
+archiveApply.onclick = async () => {
+  const session = archiveSession;
+  const ready = archiveApproved;
+  archiveApply.disabled = true;
+  archiveFeedback.textContent = 'Rechecking and archiving verified jobs…';
+  try {
+    const results = await requestArchive({ids: ready.map(row => row.id).join(','),
+      tokens: ready.map(row => row.token).join(',')}, session);
+    if (results) {
+      showArchiveResults(results, false);
+      if (jobInspection) jobDialog.close();
+      await refreshJobs(true);
+    }
+  } catch (error) {
+    if (session !== archiveSession || error.name === 'AbortError') return;
+    archiveFeedback.textContent = error.message;
+    archiveApply.disabled = false;
+  }
+};
+
 const priorityLevels = [[1,'High'], [0,'Normal'], [-1,'Low']];
 function priorityButton(job) {
   const level = priorityLevels.find(([key]) => key === Number(job.priority))?.[1] || 'Normal';
@@ -3267,9 +4076,24 @@ function jobTiming(job, now = Date.now() / 1000) {
     fields.push(['Render ended', timestamp(end)]);
     if (valid(start) && end >= start) fields.push(['Actual duration', duration(end - start)]);
   }
+  if (valid(job.archived_at)) fields.push(['Archived', timestamp(job.archived_at)]);
   timing.hidden = !fields.length;
   for (const [label, value] of fields) timing.append(element('dt', label), element('dd', value));
   return timing;
+}
+
+function archiveBadge(job) {
+  const key = job.archived_at ? 'archived' : job.archive_status;
+  const labels = {
+    archived: ['Archived', 'Project files were released. Delivered frames and Analytics remain available.'],
+    queue_only: ['Queue only', 'Rendered frames are stored inside the queue and are protected from archiving.'],
+    unverified: ['Delivery unverified', 'Check the delivered frames and their destination before archiving.']
+  };
+  if (!labels[key]) return null;
+  const badge = element('small', labels[key][0], 'archive-badge');
+  badge.dataset.archive = key;
+  badge.title = labels[key][1];
+  return badge;
 }
 
 function jobCard(job) {
@@ -3329,7 +4153,12 @@ function jobCard(job) {
     const label = action === 'resume' ? 'Resume' : 'Pause';
     addShortcut('pause', actionButton(label, status, () => change(action)), label, action);
   }
-  cardHeader.append(state, cardTools);
+  const archive = archiveBadge(job);
+  if (archive) {
+    const badges = element('div', '', 'job-state-group');
+    badges.append(state, archive);
+    cardHeader.append(badges, cardTools);
+  } else cardHeader.append(state, cardTools);
   heading.append(element('h3', job.name + (job.mode === 'test' ? ' · Test frames' : '')));
   if (compact) {
     card.classList.add('job-card-compact');
@@ -3642,6 +4471,12 @@ function jobCard(job) {
       }
     }, 'danger'));
   }
+  if (role === 'admin' && !job.archived_at && job.archive_status) {
+    const archive = element('button', 'Archive job');
+    archive.type = 'button';
+    archive.onclick = () => openArchiveDialog(job);
+    advanced.append(archive);
+  }
   if (job.state !== 'Rendering') {
     const remove = actionButton('Delete job', status, async () => {
       if (!await confirmAction('Delete job',
@@ -3736,7 +4571,8 @@ function jobCard(job) {
     }
     settings.append(batch);
   }
-  advanced.append(details);
+  if (!job.archived_at) advanced.append(details);
+  else output.append(element('p', 'Archived · Submit the original project to render again.', 'muted'));
   output.append(jobActivity(job));
   appendShortcuts();
   if (!collapsed) card.append(toolbar, jobDetails);
@@ -4097,6 +4933,7 @@ function renderJobs(force = false, revealJob = null, filtering = false) {
   const jobsByFilter = {
     attention, all,
     done: history.filter(job => job.state === 'Finished'),
+    'queue-only': history.filter(job => job.archive_status === 'queue_only'),
     rendering: active.filter(job => job.state === 'Rendering'),
     queued: active.filter(job => job.state === 'Queued' && !job.error),
     review: history.filter(job => job.state === 'Complete'),
@@ -4115,6 +4952,8 @@ function renderJobs(force = false, revealJob = null, filtering = false) {
   document.querySelector('#review-count').textContent = history.filter(job => job.state === 'Complete').length;
   document.querySelector('#attention-count').textContent = attention.length;
   document.querySelector('#done-count').textContent = jobsByFilter.done.length;
+  document.querySelector('#queue-only-count').textContent = jobsByFilter['queue-only'].length;
+  document.querySelector('#queue-only-filter').hidden = !jobsByFilter['queue-only'].length && filter !== 'queue-only';
   for (const button of filters) {
     const key = button.dataset.filter;
     button.classList.toggle('active', key === filter);
@@ -4802,8 +5641,9 @@ function selectJobFilter(next) {
   if (filterColumns[filter]) boardSelection = filterColumns[filter];
   resetJobPages();
   remember('filter', filter);
-  renderJobs(true, null, true);
-  if (layout === 'board' && filterColumns[filter]) jumpToBoardColumn();
+  const firstQueueOnly = filter === 'queue-only' ? jobs.find(job => job.archive_status === 'queue_only') : null;
+  renderJobs(true, firstQueueOnly, true);
+  if (layout === 'board' && (filterColumns[filter] || firstQueueOnly)) jumpToBoardColumn();
   document.dispatchEvent(new Event('queue-ui-updated'));
 }
 for (const button of filters) button.onclick = () => selectJobFilter(button.dataset.filter);
@@ -4882,6 +5722,7 @@ async function poll() {
     document.querySelector('#queue-settings').hidden = role !== 'admin' && !status.can_invite_team;
     document.querySelector('#queue-settings-title').textContent = 'Connected queue' + (status.queue_name ? ' · ' + status.queue_name : '');
     document.querySelector('#scratch-settings').hidden = role !== 'admin';
+    document.querySelector('#analytics-settings').hidden = role !== 'admin' || !status.capabilities?.render_analytics;
     workerOptions = (status.workers || []).map(({id, name, online, pool, draining, paused}) => ({id, name, online, pool, draining, paused}));
     const workerRefreshStatus = document.querySelector('#worker-refresh-status');
     try {
@@ -5348,7 +6189,7 @@ document.body.append(queueSheet);
 const compactStrip = element('div', '', 'compact-queue-strip');
 const filterChoice = element('select');
 filterChoice.setAttribute('aria-label', 'Filter jobs by status');
-for (const [value,label] of [['all','All jobs'],['attention','Needs attention'],['queued','Queued'],['rendering','Rendering'],['review','Ready to review'],['done','Done']]) {
+for (const [value,label] of [['all','All jobs'],['attention','Needs attention'],['queued','Queued'],['rendering','Rendering'],['review','Ready to review'],['done','Done'],['queue-only','Queue only']]) {
   const option = element('option', label);
   option.value = value;
   filterChoice.append(option);
@@ -5387,14 +6228,14 @@ function syncCompactQueue() {
   filterChoice.value = filter;
   const counts = {all:jobs.length,attention:document.querySelector('#attention-count').textContent,
     rendering:document.querySelector('#rendering-count').textContent,queued:document.querySelector('#queued-count').textContent,
-    review:document.querySelector('#review-count').textContent,done:document.querySelector('#done-count').textContent};
+    review:document.querySelector('#review-count').textContent,done:document.querySelector('#done-count').textContent,'queue-only':document.querySelector('#queue-only-count').textContent};
   for (const option of filterChoice.options) {
-    const labels = {all:'All jobs',attention:'Needs attention',rendering:'Rendering',queued:'Queued',review:'Ready to review',done:'Done'};
+    const labels = {all:'All jobs',attention:'Needs attention',rendering:'Rendering',queued:'Queued',review:'Ready to review',done:'Done','queue-only':'Queue only'};
     option.textContent = labels[option.value] + ' (' + counts[option.value] + ')';
   }
   stageField.hidden = layout !== 'board' || !jobs.length;
   openControls.dataset.active = String(filter !== 'all' || !!search || jobSort !== 'queue');
-  const currentLabel = {all:'All jobs',attention:'Needs attention',rendering:'Rendering',queued:'Queued',review:'Ready to review',done:'Done'}[filter];
+  const currentLabel = {all:'All jobs',attention:'Needs attention',rendering:'Rendering',queued:'Queued',review:'Ready to review',done:'Done','queue-only':'Queue only'}[filter];
   openControls.setAttribute('aria-label', 'Queue controls · ' + currentLabel);
   openControls.title = 'Queue controls · ' + currentLabel;
 }

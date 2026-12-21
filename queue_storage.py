@@ -1,13 +1,115 @@
 """SQLite schema and durable render task/attempt records for the manager."""
 
 from contextlib import contextmanager
+from datetime import datetime, timezone
 import json
+from math import isfinite
+import os
+import re
+import shutil
 import sqlite3
+import stat
 from time import time
 from uuid import uuid4
 
 
 SCHEMA_VERSION = 4
+
+
+def storage_category(parts, jobs, project_filename):
+    root, *inside = parts
+    name = parts[-1]
+    if not inside and root in {"queue.sqlite", "queue.sqlite-wal", "queue.sqlite-shm", "queue.sqlite-journal"}:
+        return "database"
+    if root == ".assets" or (root in jobs and inside[:1] == ["asset-files"]):
+        return "assets"
+    if root not in jobs or not inside:
+        return "other"
+    if inside[0].startswith(("work-", "batch-")) or name.endswith((".publishing", ".preview", ".stage")):
+        return "temporary"
+    if len(inside) != 1:
+        return "other"
+    if name == project_filename:
+        return "projects"
+    if name.endswith(".log"):
+        return "logs"
+    if re.fullmatch(r"frame_-?\d+\.[a-zA-Z0-9]+", name):
+        extension = name.rsplit(".", 1)[-1].lower()
+        if extension in {"output", "sha256"}:
+            return "other"
+        if extension == "png" and jobs[root] in {"OPEN_EXR", "TIFF", "JPEG"}:
+            return "previews"
+        return "frames"
+    return "other"
+
+
+def scan_storage(root, jobs, project_filename, cleanup_candidates):
+    """Measure files on the queue volume without reading their contents."""
+    volume = root.stat().st_dev
+    free = shutil.disk_usage(root).free
+    categories = {}
+    hard_links = {}
+    total = reclaimable = skipped = 0
+    estimated = False
+    directories = [root]
+    while directories:
+        directory = directories.pop()
+        try:
+            info = directory.lstat()
+            if (not stat.S_ISDIR(info.st_mode) or info.st_dev != volume
+                    or getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT):
+                skipped += 1
+                continue
+            with os.scandir(directory) as entries:
+                for entry in entries:
+                    try:
+                        # Windows DirEntry.stat may omit device, inode and link count.
+                        info = os.lstat(entry.path)
+                    except OSError:
+                        skipped += 1
+                        continue
+                    if (info.st_dev != volume or stat.S_ISLNK(info.st_mode)
+                            or getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT):
+                        skipped += 1
+                        continue
+                    path = directory / entry.name
+                    if stat.S_ISDIR(info.st_mode):
+                        directories.append(path)
+                        continue
+                    if not stat.S_ISREG(info.st_mode):
+                        skipped += 1
+                        continue
+                    category = storage_category(path.relative_to(root).parts, jobs, project_filename)
+                    size = getattr(info, "st_blocks", None)
+                    estimated |= size is None
+                    size = info.st_size if size is None else size * 512
+                    candidate = path in cleanup_candidates and category in {"temporary", "assets"}
+                    if info.st_nlink > 1:
+                        if not info.st_ino:
+                            skipped += 1
+                            continue
+                        key = (info.st_dev, info.st_ino)
+                        if key in hard_links:
+                            previous, size, remaining, eligible = hard_links[key]
+                            if previous != category:
+                                category = "assets" if "assets" in (category, previous) else "other"
+                                categories[previous] -= size
+                                categories[category] = categories.get(category, 0) + size
+                            hard_links[key] = (category, size, remaining - 1, eligible and candidate)
+                            continue
+                        hard_links[key] = (category, size, info.st_nlink - 1, candidate)
+                    elif candidate:
+                        reclaimable += size
+                    categories[category] = categories.get(category, 0) + size
+                    total += size
+        except OSError:
+            skipped += 1
+    reclaimable += sum(size for _, size, remaining, eligible in hard_links.values() if remaining == 0 and eligible)
+    if skipped:
+        reclaimable = 0
+    return dict(categories=categories, total_bytes=total, free_bytes=free,
+                reclaimable_bytes=reclaimable, protected_bytes=total - reclaimable,
+                skipped=skipped, estimated=estimated, scanned_at=time())
 
 
 @contextmanager
@@ -30,6 +132,7 @@ def migrate(db, renderer_id, *, allow_untagged_jobs=True):
     version = db.execute("PRAGMA user_version").fetchone()[0]
     if not 0 <= version <= SCHEMA_VERSION:
         raise RuntimeError(f"Unsupported queue schema version {version}. Use a compatible manager.")
+    fresh = version == 0 and db.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'jobs'").fetchone() is None
     if version == 0:
         migrate_unversioned(db)
     if version == 2:
@@ -65,11 +168,47 @@ def migrate(db, renderer_id, *, allow_untagged_jobs=True):
         ("sample_budget", "INTEGER"),
         ("calibration_frames", "TEXT"),
     ))
-    add_columns(db, "render_settings", (("super_smart", "INTEGER NOT NULL DEFAULT 0"),))
+    add_columns(db, "render_settings", (
+        ("super_smart", "INTEGER NOT NULL DEFAULT 0"),
+        ("asset_cleanup_days", "INTEGER NOT NULL DEFAULT 0"),
+        ("archive_after_days", "INTEGER"),
+        ("archive_policy_since", "REAL"),
+    ))
+    add_columns(db, "jobs", (("archived_at", "REAL"),))
+    if fresh:
+        db.execute("""UPDATE render_settings SET scratch_days = 7, asset_cleanup_days = 7,
+                      archive_after_days = 30, archive_policy_since = ? WHERE id = 1""", (time(),))
     db.execute("""CREATE TABLE IF NOT EXISTS frame_forecasts (
         job_id TEXT NOT NULL, frame INTEGER NOT NULL, seconds REAL NOT NULL,
         PRIMARY KEY (job_id, frame)
     )""")
+    db.execute("""CREATE TABLE IF NOT EXISTS render_history (
+        job_id TEXT PRIMARY KEY, name TEXT NOT NULL, mode TEXT NOT NULL,
+        ended_at REAL, elapsed_seconds REAL, completed INTEGER NOT NULL,
+        rendered_frames INTEGER NOT NULL, reused_frames INTEGER NOT NULL,
+        unclassified_frames INTEGER NOT NULL, timed_frames INTEGER NOT NULL,
+        worker_seconds REAL, workers TEXT NOT NULL
+    )""")
+    db.execute("CREATE INDEX IF NOT EXISTS render_history_date ON render_history(ended_at DESC, job_id DESC)")
+    db.execute("""CREATE TABLE IF NOT EXISTS managed_backups (
+        id TEXT PRIMARY KEY, path TEXT NOT NULL UNIQUE, created_at REAL NOT NULL
+    )""")
+    add_columns(db, "managed_backups", (
+        ("scheduled_for", "REAL"),
+        ("verified_at", "REAL"),
+        ("verification", "TEXT"),
+        ("retired_path", "TEXT"),
+        ("schedule_owner", "TEXT"),
+    ))
+    db.execute("""CREATE TABLE IF NOT EXISTS backup_schedule (
+        id INTEGER PRIMARY KEY CHECK(id=1), enabled INTEGER NOT NULL,
+        folder TEXT NOT NULL, folder_identity TEXT,
+        interval_days INTEGER NOT NULL, retain_count INTEGER NOT NULL,
+        next_due REAL, last_success REAL, last_error TEXT, retry_at REAL
+    )""")
+    db.execute("""INSERT OR IGNORE INTO backup_schedule
+                  (id, enabled, folder, interval_days, retain_count) VALUES (1, 0, '', 7, 3)""")
+    add_columns(db, "backup_schedule", (("rotation_backup_id", "TEXT"), ("queue_identity", "TEXT")))
     saved_renderer = db.execute("SELECT renderer_id FROM render_settings WHERE id = 1").fetchone()[0]
     if saved_renderer and saved_renderer != renderer_id:
         raise RuntimeError("This queue uses a different renderer module. Select another queue folder.")
@@ -137,6 +276,7 @@ def migrate_unversioned(db):
         SELECT DISTINCT attempts.job_id, attempts.frames FROM attempts JOIN jobs ON jobs.id = attempts.job_id
         ON CONFLICT (job_id, frames) DO NOTHING
     """)
+
     db.execute("""
         UPDATE attempts SET task_id = (SELECT id FROM render_tasks
                                        WHERE job_id = attempts.job_id AND frames = attempts.frames)
@@ -246,3 +386,103 @@ def delete_job_rows(db, identifier):
     for table in ("frame_grants", "attempts", "render_tasks", "activity", "frame_measurements", "frame_forecasts"):
         db.execute(f"DELETE FROM {table} WHERE job_id = ?", (identifier,))
     db.execute("DELETE FROM jobs WHERE id = ?", (identifier,))
+
+
+def save_render_history(db, job, planned, retained=()):
+    """Keep the per-job record independent of the queue rows and files."""
+    identifier = job["id"]
+    planned = None if planned is None else set(planned)
+    measurements = {row["frame"]: row for row in db.execute(
+        "SELECT frame, worker, seconds FROM frame_measurements WHERE job_id = ?", (identifier,))
+        if planned is None or row["frame"] in planned}
+    published = {row[0] for row in db.execute(
+        "SELECT frame FROM frame_grants WHERE job_id = ? AND state = 'Published'", (identifier,))}
+    if planned is not None:
+        published &= planned
+    rendered = set(measurements) | published
+    completed = (job["state"] == "Complete" or job["state"] == "Finished" and
+                 (job["render_ended_at"] is not None or job["accepted_at"] is not None
+                  or bool(planned) and planned <= rendered))
+    # A requeue can replace a retained frame. A publication for this job wins.
+    reused = (planned & set(retained)) - rendered if completed and planned is not None else set()
+    if not (completed or rendered):
+        return
+    workers = {}
+    timed = 0
+    for row in measurements.values():
+        name = row["worker"] or "Unknown worker"
+        counts = workers.setdefault(name, {"name": name, "frames": 0, "seconds": None})
+        counts["frames"] += 1
+        seconds = row["seconds"]
+        if isinstance(seconds, (float, int)) and isfinite(seconds) and seconds >= 0:
+            timed += 1
+            counts["seconds"] = (counts["seconds"] or 0) + seconds
+    worker_seconds = sum(worker["seconds"] or 0 for worker in workers.values()) if timed else None
+    ended = job["render_ended_at"] or job["accepted_at"]
+    started = job["render_started_at"]
+    rendered_end = job["render_ended_at"]
+    elapsed = rendered_end - started if rendered_end is not None and started is not None and rendered_end >= started else None
+    unclassified = len(planned - rendered - reused) if completed and planned is not None else 0
+    db.execute("""
+        INSERT INTO render_history VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(job_id) DO UPDATE SET
+            name=excluded.name, mode=excluded.mode, ended_at=excluded.ended_at, elapsed_seconds=excluded.elapsed_seconds,
+            completed=excluded.completed, rendered_frames=excluded.rendered_frames, reused_frames=excluded.reused_frames,
+            unclassified_frames=excluded.unclassified_frames, timed_frames=excluded.timed_frames,
+            worker_seconds=excluded.worker_seconds, workers=excluded.workers
+    """, (identifier, job["name"] or "Untitled job", job["mode"], ended, elapsed, int(completed), len(rendered),
+          len(reused), unclassified, timed, worker_seconds, json.dumps(list(workers.values()))))
+
+
+def analytics_bounds(period, now):
+    if period == "all":
+        return None
+    if period == "12m":
+        current = datetime.fromtimestamp(now, timezone.utc)
+        first = current.year * 12 + current.month - 12
+        year, month = divmod(first, 12)
+        return datetime(year, month + 1, 1, tzinfo=timezone.utc).timestamp()
+    return now - {"30d": 30, "90d": 90}[period] * 86400
+
+
+def render_analytics(db, period, search, page, *, now=None):
+    cutoff = analytics_bounds(period, time() if now is None else now)
+    where = "WHERE ended_at >= ?" if cutoff is not None else ""
+    params = (cutoff,) if cutoff is not None else ()
+    metrics = """COUNT(*) AS records, COALESCE(SUM(completed), 0) AS completed_jobs,
+                 COALESCE(SUM(rendered_frames), 0) AS rendered_frames,
+                 COALESCE(SUM(reused_frames), 0) AS reused_frames,
+                 COALESCE(SUM(unclassified_frames), 0) AS unclassified_frames,
+                 COALESCE(SUM(timed_frames), 0) AS timed_frames, SUM(worker_seconds) AS worker_seconds"""
+    totals = dict(db.execute(f"""SELECT {metrics}, COUNT(*) - COUNT(ended_at) AS undated
+                                 FROM render_history {where}""", params).fetchone())
+    lifetime = dict(db.execute(f"SELECT {metrics} FROM render_history").fetchone()) if params else totals
+    months = [dict(row) for row in db.execute(f"""
+        SELECT strftime('%Y-%m', ended_at, 'unixepoch') AS month, {metrics}
+        FROM render_history {where} GROUP BY month HAVING month IS NOT NULL ORDER BY month
+    """, params)]
+    workers = [dict(row) for row in db.execute(f"""
+        SELECT json_extract(worker.value, '$.name') AS name,
+               SUM(json_extract(worker.value, '$.frames')) AS frames,
+               SUM(json_extract(worker.value, '$.seconds')) AS seconds
+        FROM render_history, json_each(render_history.workers) AS worker {where}
+        GROUP BY json_extract(worker.value, '$.name') ORDER BY frames DESC, name
+    """, params)]
+    db.create_function("analytics_casefold", 1, str.casefold, deterministic=True)
+    conditions = ["history.ended_at >= ?"] if params else []
+    if search:
+        conditions.append("instr(analytics_casefold(history.name), ?) > 0")
+        params += (search.casefold(),)
+    where = "WHERE " + " AND ".join(conditions) if conditions else ""
+    count = db.execute(f"SELECT COUNT(*) FROM render_history AS history {where}", params).fetchone()[0]
+    page_size = 20
+    page = min(page, max(0, (count - 1) // page_size))
+    jobs = [dict(row) for row in db.execute(f"""
+        SELECT history.*, jobs.id IS NULL AS deleted
+        FROM render_history AS history LEFT JOIN jobs ON jobs.id = history.job_id
+        {where} ORDER BY history.ended_at DESC, history.job_id DESC LIMIT ? OFFSET ?
+    """, (*params, page_size, page * page_size))]
+    for job in jobs:
+        job["workers"] = json.loads(job["workers"])
+    return dict(totals=totals, lifetime=lifetime, months=months, workers=workers, jobs=jobs,
+                page=page, page_size=page_size, count=count)

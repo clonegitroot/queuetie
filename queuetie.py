@@ -3,6 +3,7 @@ import argparse
 from bisect import bisect_left, insort
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from contextlib import ExitStack, closing, contextmanager
+from datetime import datetime, timezone
 import errno
 from functools import lru_cache
 import hashlib
@@ -82,9 +83,11 @@ def database():
     return queue_storage.database(ROOT / "queue.sqlite")
 
 @contextmanager
-def manager_lock(directory):
-    directory.mkdir(parents=True, exist_ok=True)
-    with (directory / "manager.lock").open("a+b") as lock:
+def manager_lock(directory, *, create=True):
+    if create:
+        directory.mkdir(parents=True, exist_ok=True)
+    mode = "a+b" if create else "r+b" if os.name == "nt" else "rb"
+    with (directory / "manager.lock").open(mode) as lock:
         if os.name == "nt":
             import msvcrt
             if lock.seek(0, os.SEEK_END) == 0:
@@ -114,6 +117,21 @@ def job_frames(job):
 def requeue_output_policy(folder):
     config = folder / "requeue-output.json"
     return json.loads(config.read_text(encoding="utf-8")) if config.is_file() else {}
+
+
+def save_job_history(db, identifier):
+    job = db.execute("SELECT * FROM jobs WHERE id = ?", (identifier,)).fetchone()
+    if job is None:
+        return
+    try:
+        retained = {int(frame) for frame in requeue_output_policy(ROOT / identifier).get("retained", {})}
+    except (OSError, ValueError, TypeError, AttributeError):
+        retained = set()
+    try:
+        planned = job_frames(job)
+    except (TypeError, ValueError, IndexError):
+        planned = None
+    queue_storage.save_render_history(db, job, planned, retained)
 
 
 def sampling_frames(job, retained):
@@ -354,31 +372,266 @@ def batch_recommendation(db, job):
     return max(1, min(cap, int(45 / max(median, .01))))
 
 
-def tidy_scratch(db, days, apply=False):
-    if not days:
-        return 0
-    cutoff = time() - days * 86400
-    total = 0
-    jobs = db.execute("SELECT id FROM jobs WHERE state IN ('Complete', 'Finished', 'Aborted', 'Canceled', 'Failed')")
-    for job in jobs:
+CLEANUP_SCOPES = {"all", "scratch", "assets"}
+CLEANUP_LOCK = threading.Lock()
+CLEANUP_KEY = secrets.token_bytes(32)
+SCRATCH_ARTIFACT = re.compile(r"(?:frame_-?\d+\.(?:png|exr|jpe?g|tiff?|tga|bmp|webp)|"
+                              r"destinations\.json|destination(?:--?\d+)?\.txt)", re.IGNORECASE)
+
+
+def cleanup_file(path):
+    info = path.lstat()
+    if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or not info.st_ino
+            or getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT):
+        return None
+    return info
+
+
+def cleanup_directory(path):
+    info = path.lstat()
+    return (stat.S_ISDIR(info.st_mode)
+            and not getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
+            and info.st_dev == ROOT.stat().st_dev)
+
+
+def cleanup_outputs(db, folders):
+    outputs = set()
+
+    def protect(raw, template=False):
+        if not raw:
+            return
+        target = Path(raw)
+        if not target.is_absolute():
+            raise ValueError("Unverified output path")
+        if template and "#" in str(target):
+            target = Path(str(target).split("#", 1)[0]).parent
+        target = target.resolve()
+        if target.is_relative_to(ROOT) or ROOT.is_relative_to(target):
+            outputs.add(target)
+
+    for folder in folders:
+        references = (folder / "output.json", folder / "output-share.json",
+                      *folder.glob("frame_*.output"), *folder.glob("*.publishing"))
+        for reference in references:
+            if reference.is_symlink():
+                raise ValueError("Unverified output reference")
+            if not reference.is_file():
+                continue
+            raw = reference.read_text(encoding="utf-8")
+            value = raw if reference.suffix == ".output" else json.loads(raw)
+            if reference.suffix == ".publishing":
+                protect(value["target"])
+                protect(value.get("stage"))
+            else:
+                protect(value, template=reference.name == "output.json")
+    for row in db.execute("SELECT receipt FROM frame_grants WHERE state = 'Received'"):
+        protect(json.loads(row["receipt"])["target"])
+    return outputs
+
+
+def cleanup_identity(info):
+    return (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+
+
+def cleanup_plan(db, pairing, days, scope, asset_days=None):
+    files = {}
+    skipped = {}
+    asset_days = days if asset_days is None else asset_days
+    scratch_enabled = days and scope in {"all", "scratch"}
+    assets_enabled = asset_days and scope in {"all", "assets"}
+    if not (scratch_enabled or assets_enabled):
+        return files, skipped
+    if UPLOAD_RESERVATIONS.copy():
+        return files, {"uploads": 1}
+
+    def skip(reason):
+        skipped[reason] = skipped.get(reason, 0) + 1
+
+    def overlaps(path):
+        return any(target.is_relative_to(path) or path.is_relative_to(target) for target in outputs)
+
+    def consider(file, category):
+        try:
+            info = cleanup_file(file)
+        except OSError:
+            skip("unavailable")
+            return
+        if info is None or info.st_dev != volume:
+            skip("shared_or_unverified")
+        elif info.st_mtime >= (scratch_cutoff if category == "scratch" else asset_cutoff):
+            skip("recent")
+        else:
+            files[file] = category, info
+
+    now = time()
+    scratch_cutoff = now - days * 86400
+    asset_cutoff = now - asset_days * 86400
+    volume = ROOT.stat().st_dev
+    folders = {}
+    for job in db.execute("SELECT id, state FROM jobs"):
         folder = ROOT / job["id"]
-        if not folder.is_dir() or any(folder.glob("*.publishing")):
+        try:
+            if folder.parent != ROOT or not cleanup_directory(folder):
+                return {}, {"unverified_outputs": 1}
+        except FileNotFoundError:
             continue
-        retained = {f"work-{row['attempt_id']}" for row in queue_storage.received_frames(db, job["id"])}
-        for directory in folder.iterdir():
-            if (directory.is_symlink() or not directory.is_dir() or directory.name in retained
-                    or not directory.name.startswith(("work-", "batch-"))):
-                continue
-            files = [file for file in directory.iterdir() if file.is_file() and not file.is_symlink()]
-            if directory.stat().st_mtime >= cutoff or any(file.stat().st_mtime >= cutoff for file in files):
-                continue
-            total += sum(file.stat().st_size for file in files)
-            if apply:
-                for file in files:
-                    file.unlink(missing_ok=True)
-                if not any(directory.iterdir()):
-                    directory.rmdir()
-    return total
+        folders[folder] = job["state"]
+    try:
+        outputs = cleanup_outputs(db, folders)
+    except (OSError, ValueError, TypeError, RuntimeError, KeyError, AttributeError):
+        return {}, {"unverified_outputs": 1}
+
+    if scratch_enabled:
+        settled = {"Complete", "Finished", "Aborted", "Canceled", "Failed"}
+        busy = {row[0] for row in db.execute("SELECT DISTINCT job_id FROM attempts WHERE state = 'Running'")}
+        busy.update(row[0] for row in db.execute("""SELECT DISTINCT job_id FROM frame_grants
+                                                   WHERE state = 'Received' OR (state = 'Leased' AND expires > ?)""", (time(),)))
+        busy.update(pairing.active_jobs.copy())
+        busy.update(pairing.pending_finalizations.copy())
+        for folder, state in folders.items():
+            for directory in folder.iterdir():
+                if not directory.name.startswith(("work-", "batch-")):
+                    continue
+                try:
+                    if state not in settled or folder.name in busy or any(folder.glob("*.publishing")):
+                        skip("active_or_recovering")
+                    elif not cleanup_directory(directory):
+                        skip("shared_or_unverified")
+                    elif overlaps(directory):
+                        skip("output")
+                    elif directory.lstat().st_mtime >= scratch_cutoff:
+                        skip("recent")
+                    else:
+                        for file in directory.iterdir():
+                            if SCRATCH_ARTIFACT.fullmatch(file.name):
+                                consider(file, "scratch")
+                            else:
+                                skip("unknown")
+                except OSError:
+                    skip("unavailable")
+
+    if assets_enabled:
+        store = ROOT / ".assets"
+        try:
+            if not cleanup_directory(store):
+                skip("shared_or_unverified")
+            elif overlaps(store):
+                skip("output")
+            else:
+                for file in store.iterdir():
+                    if verified_assets.DIGEST.fullmatch(file.name):
+                        consider(file, "assets")
+                    else:
+                        skip("unknown")
+        except FileNotFoundError:
+            pass
+        except OSError:
+            skip("unavailable")
+    return files, skipped
+
+
+def cleanup_summary(files, skipped, days, scope):
+    signature = hmac.new(CLEANUP_KEY, f"{days}:{scope}".encode(), hashlib.sha256)
+    categories = {}
+    estimated = False
+    for path, (category, info) in sorted(files.items()):
+        signature.update(repr((str(path), cleanup_identity(info))).encode())
+        counts = categories.setdefault(category, {"files": 0, "bytes": 0})
+        counts["files"] += 1
+        blocks = getattr(info, "st_blocks", None)
+        estimated |= blocks is None
+        counts["bytes"] += info.st_size if blocks is None else blocks * 512
+    return {"token": signature.hexdigest(), "categories": categories, "skipped": skipped,
+            "bytes": sum(item["bytes"] for item in categories.values()), "estimated": estimated,
+            "logical_bytes": sum(info.st_size for _, info in files.values())}
+
+
+class CleanupChanged(ValueError):
+    pass
+
+
+def run_cleanup(pairing, days, scope, *, apply=False, token=None, asset_days=None):
+    if not (days or asset_days):
+        return cleanup_summary({}, {}, days, scope)
+    with CLEANUP_LOCK, UPLOAD_LOCK, verified_assets.STORE_LOCK, database() as db:
+        if apply:
+            db.execute("BEGIN IMMEDIATE")
+        files, skipped = cleanup_plan(db, pairing, days, scope, asset_days)
+        preview = cleanup_summary(files, skipped, days, scope)
+        if not apply:
+            return preview
+        if token is not None and not hmac.compare_digest(token, preview["token"]):
+            raise CleanupChanged("The cleanup list changed. Preview it again before removing files.")
+        initial_free = shutil.disk_usage(ROOT).free if token is not None and files else None
+        removed = {}
+        failed = 0
+        for path, (category, before) in files.items():
+            try:
+                if not cleanup_directory(path.parent) or (
+                        category == "scratch" and not cleanup_directory(path.parent.parent)):
+                    failed += 1
+                    continue
+                current = cleanup_file(path)
+                if current is None or cleanup_identity(current) != cleanup_identity(before):
+                    failed += 1
+                    continue
+                path.unlink()
+                removed[path] = category, before
+            except OSError:
+                failed += 1
+        free_change = None
+        if initial_free is not None:
+            try:
+                free_change = shutil.disk_usage(ROOT).free - initial_free
+            except OSError:
+                pass
+        return dict(cleanup_summary(removed, skipped, days, scope), failed=failed, free_change=free_change)
+
+
+class StorageScan:
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.running = False
+        self.result = None
+        self.error = False
+
+    def status(self, refresh, pairing):
+        with self.lock:
+            if refresh and not self.running:
+                self.running = True
+                self.error = False
+                threading.Thread(target=self.measure, args=(pairing,), daemon=True).start()
+            return dict(running=self.running, result=self.result, failed=self.error)
+
+    def measure(self, pairing):
+        result = None
+        started = monotonic()
+        try:
+            with database() as db:
+                jobs = {row["id"]: row["output_format"] for row in db.execute("SELECT id, output_format FROM jobs")}
+                days, asset_days = cleanup_settings(db)
+                files, skipped = cleanup_plan(db, pairing, days, "all", asset_days)
+                candidates = set(files)
+                candidate_check_failed = bool(set(skipped) & {"unverified_outputs", "unavailable", "uploads"})
+            result = queue_storage.scan_storage(ROOT, jobs, renderer.PROJECT_FILENAME, candidates)
+            result.update(scratch_days=days, asset_cleanup_days=asset_days,
+                          candidate_check_failed=candidate_check_failed,
+                          duration_seconds=round(monotonic() - started, 3))
+        except (OSError, sqlite3.Error):
+            pass
+        finally:
+            with self.lock:
+                self.error = result is None
+                if result is not None:
+                    self.result = result
+                self.running = False
+
+
+STORAGE_SCAN = StorageScan()
+
+
+def cleanup_settings(db):
+    return db.execute("SELECT scratch_days, asset_cleanup_days FROM render_settings WHERE id = 1").fetchone()
 
 
 UPLOAD_LOCK = threading.Lock()
@@ -420,23 +673,374 @@ def job_retention():
     return 0, time()
 
 
-def expire_finished_jobs(pairing):
-    days, since = job_retention()
-    if not days:
-        return 0
-    cutoff = time() - days * 86400
-    if since >= cutoff:
-        return 0
-    with database() as db:
-        candidates = db.execute("""SELECT id FROM jobs WHERE state = 'Finished'
-                                    AND NOT EXISTS (SELECT 1 FROM frame_grants
-                                      WHERE job_id = jobs.id AND state = 'Received')""").fetchall()
-    removed = 0
-    for row in candidates:
-        status, _ = delete_job(row["id"], pairing, cutoff=cutoff)
-        removed += status == 200
-    return removed
+def archive_settings(db):
+    return db.execute("SELECT archive_after_days, archive_policy_since FROM render_settings WHERE id = 1").fetchone()
 
+
+ARCHIVE_LOCK = threading.Lock()
+ARCHIVE_FILES = {renderer.PROJECT_FILENAME, "asset-files", "assets.json", ".snapshot"}
+
+
+class ArchiveBlocked(ValueError):
+    def __init__(self, status, message):
+        super().__init__(message)
+        self.status = status
+
+
+def archive_regular(path):
+    info = path.lstat()
+    if (not stat.S_ISREG(info.st_mode)
+            or getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT):
+        raise ArchiveBlocked("unverified", "A file or link could not be verified.")
+    return info
+
+
+def archive_frame_target(folder, frame, output_format):
+    stem = f"frame_{frame:04d}"
+    reference = folder / (stem + ".output")
+    checksum = folder / (stem + ".sha256")
+    try:
+        try:
+            reference_info = archive_regular(reference)
+        except FileNotFoundError:
+            extension = FORMATS[output_format][0]
+            if (folder / (stem + extension)).is_file():
+                raise ArchiveBlocked("queue_only", "These frames are stored inside the queue. Deliver them outside the queue before archiving.")
+            raise
+        target = Path(reference.read_text(encoding="utf-8"))
+        if not target.is_absolute():
+            raise ValueError("Invalid delivery path")
+        resolved = target.resolve(strict=True)
+        if resolved.is_relative_to(ROOT):
+            raise ArchiveBlocked("queue_only", "These frames are stored inside the queue. Deliver them outside the queue before archiving.")
+        target_info = archive_regular(target)
+        checksum_info = archive_regular(checksum)
+        fingerprint = checksum.read_text(encoding="ascii")
+        if not re.fullmatch(r"[a-f0-9]{64}", fingerprint):
+            raise ValueError("Invalid checksum")
+        proof = (str(resolved), cleanup_identity(target_info), cleanup_identity(reference_info),
+                 cleanup_identity(checksum_info), fingerprint)
+        return target, proof
+    except ArchiveBlocked:
+        raise
+    except (OSError, ValueError, RuntimeError, KeyError) as exc:
+        raise ArchiveBlocked("unverified", "A frame or its delivery checksum could not be verified.") from exc
+
+
+def archive_delivery(job, *, verify=False):
+    folder = ROOT / job["id"]
+    proofs = []
+    issue = None
+    for frame in job_frames(job):
+        try:
+            target, proof = archive_frame_target(folder, frame, job["output_format"])
+            if verify and (frame_digest(target) != proof[-1] or cleanup_identity(archive_regular(target)) != proof[1]):
+                raise ArchiveBlocked("unverified", "A delivered frame has changed since publication.")
+            proofs.append(proof)
+        except ArchiveBlocked as exc:
+            if exc.status == "queue_only":
+                raise
+            issue = exc
+        except OSError as exc:
+            issue = ArchiveBlocked("unverified", "The output destination could not be read.")
+    if issue:
+        raise issue
+    if not proofs:
+        raise ArchiveBlocked("unverified", "No delivered frames could be verified.")
+    return proofs
+
+
+def archive_badge(job, folder):
+    """Classify local delivery records without hashing or opening remote frames."""
+    try:
+        stamp = folder.stat().st_mtime_ns
+    except OSError:
+        return "unverified"
+    local = archive_local_badge(folder, job["total"], job["allow_file_outputs"],
+                                stamp, int(monotonic() // 20))
+    if local == "queue_only":
+        return local
+    status = ARCHIVE_REQUEST.status
+    if status:
+        for item in status["jobs"]:
+            if item["id"] == job["id"] and item["status"] in ("queue_only", "unverified"):
+                return item["status"]
+    return local
+
+
+@lru_cache(maxsize=256)
+def archive_local_badge(folder, total, extra_outputs, stamp, interval):
+    known = frame_files(folder)
+    incomplete = len(known) < total or extra_outputs
+    for frame in known:
+        reference = (folder / frame).with_suffix(".output")
+        try:
+            if not reference.is_file():
+                return "queue_only"
+            target = Path(reference.read_text(encoding="utf-8"))
+            if target.is_absolute() and Path(os.path.abspath(target)).is_relative_to(ROOT):
+                return "queue_only"
+            if not target.is_absolute() or not reference.with_suffix(".sha256").is_file():
+                incomplete = True
+        except (OSError, ValueError):
+            incomplete = True
+    return "unverified" if incomplete else "check_delivery"
+
+
+def archive_inputs(folder):
+    if not cleanup_directory(folder):
+        raise ArchiveBlocked("unverified", "The original job folder could not be verified.")
+    entries = {}
+    files = {}
+    for name in sorted(ARCHIVE_FILES):
+        path = folder / name
+        try:
+            info = path.lstat()
+        except FileNotFoundError:
+            if name == renderer.PROJECT_FILENAME:
+                raise ArchiveBlocked("unverified", "The original project file could not be verified.")
+            continue
+        if name == "asset-files":
+            if not cleanup_directory(path):
+                raise ArchiveBlocked("unverified", "The managed asset folder could not be verified.")
+            for asset in path.iterdir():
+                if not verified_assets.DIGEST.fullmatch(asset.name):
+                    raise ArchiveBlocked("unverified", "The managed asset folder contains an unrecognized file.")
+                files[asset] = archive_regular(asset)
+        else:
+            files[path] = archive_regular(path)
+        entries[path] = cleanup_identity(info)
+    return entries, files
+
+
+def archive_savings(files):
+    distinct = {}
+    for info in files.values():
+        key = (info.st_dev, info.st_ino)
+        count, _ = distinct.get(key, (0, info))
+        distinct[key] = count + 1, info
+    return sum(info.st_blocks * 512 if hasattr(info, "st_blocks") else info.st_size
+               for count, info in distinct.values() if info.st_ino and count == info.st_nlink)
+
+
+def archive_ready(db, job, pairing, automated):
+    if job is None:
+        raise ArchiveBlocked("skipped", "This job is no longer in the queue.")
+    if job["archived_at"]:
+        raise ArchiveBlocked("skipped", "This job is already archived.")
+    if job["state"] not in ("Complete", "Finished"):
+        raise ArchiveBlocked("skipped", "Finish the render before archiving.")
+    if job["id"] in pairing.active_jobs or job["id"] in pairing.pending_finalizations or db.execute("""
+        SELECT 1 FROM frame_grants WHERE job_id = ? AND state IN ('Received', 'Offered', 'Leased', 'Local')
+        LIMIT 1
+    """, (job["id"],)).fetchone():
+        raise ArchiveBlocked("skipped", "This job still has work or delivery in progress.")
+    if any((ROOT / job["id"]).glob("*.publishing")):
+        raise ArchiveBlocked("unverified", "Publication recovery is still pending.")
+    if job["allow_file_outputs"]:
+        raise ArchiveBlocked("unverified", "Extra Blender output passes cannot be verified for archiving.")
+    if automated:
+        days, since = archive_settings(db)
+        cutoff = time() - days * 86400 if days else 0
+        if (job["state"] != "Finished" or not job["accepted_at"] or not since
+                or since >= cutoff or job["accepted_at"] >= cutoff):
+            raise ArchiveBlocked("skipped", "The job is still within its automatic archive period.")
+
+
+def archive_token(identifier, deliveries, entries, files):
+    inputs = sorted((str(path), cleanup_identity(info)) for path, info in files.items())
+    payload = (identifier, deliveries, sorted((str(path), info) for path, info in entries.items()), inputs)
+    return hmac.new(CLEANUP_KEY, repr(("archive", payload)).encode(), hashlib.sha256).hexdigest()
+
+
+def restore_archive_inputs(stage, folder):
+    if not cleanup_directory(stage) or not cleanup_directory(folder):
+        raise RuntimeError("Archive recovery could not verify the queue folders.")
+    for path in stage.iterdir():
+        target = folder / path.name
+        if path.name not in ARCHIVE_FILES or os.path.lexists(target):
+            raise RuntimeError("Archive recovery found an unexpected file. Preserve both queue folders.")
+        path.rename(target)
+    sync_folder(folder)
+    stage.rmdir()
+    sync_folder(stage.parent)
+
+
+def archive_outputs(db, entries):
+    try:
+        folders = []
+        for row in db.execute("SELECT id FROM jobs"):
+            folder = ROOT / row[0]
+            if not os.path.lexists(folder):
+                continue
+            if not cleanup_directory(folder):
+                raise ValueError("Unverified job folder")
+            folders.append(folder)
+        outputs = cleanup_outputs(db, folders)
+    except (OSError, ValueError, TypeError, RuntimeError, KeyError, AttributeError) as exc:
+        raise ArchiveBlocked("unverified", "A queue output path could not be verified.") from exc
+
+    def overlaps(path):
+        return any(target.is_relative_to(path) or path.is_relative_to(target) for target in outputs)
+
+    if any(overlaps(path) for path in entries):
+        raise ArchiveBlocked("unverified", "Another delivery uses files in this job’s project data.")
+    return overlaps
+
+
+def recover_archives():
+    retired = ROOT / ".archived-inputs"
+    if not os.path.lexists(retired):
+        return
+    if not cleanup_directory(retired):
+        raise RuntimeError("The archive recovery folder could not be verified.")
+    with database() as db:
+        for stage in retired.iterdir():
+            if not re.fullmatch(r"[a-f0-9]{32}", stage.name) or not cleanup_directory(stage):
+                raise RuntimeError("The archive recovery folder contains unexpected data.")
+            row = db.execute("SELECT archived_at FROM jobs WHERE id=?", (stage.name,)).fetchone()
+            if row is None or row["archived_at"]:
+                shutil.rmtree(stage)
+            else:
+                restore_archive_inputs(stage, ROOT / stage.name)
+
+
+def archive_job(identifier, pairing, approved=None, *, automated=False):
+    folder = ROOT / identifier
+    retired = ROOT / ".archived-inputs"
+    stage = retired / identifier
+    name = identifier
+    try:
+        with database() as db:
+            job = db.execute("SELECT * FROM jobs WHERE id=?", (identifier,)).fetchone()
+            if job:
+                name = job["name"]
+            archive_ready(db, job, pairing, automated)
+        if not cleanup_directory(folder):
+            raise ArchiveBlocked("unverified", "The original job folder could not be verified.")
+        delivery = archive_delivery(job, verify=True)
+        entries, files = archive_inputs(folder)
+        token = archive_token(identifier, delivery, entries, files)
+        result = dict(id=identifier, name=name, status="ready", bytes=archive_savings(files), token=token)
+        if approved is None and not automated:
+            with database() as db:
+                archive_outputs(db, entries)
+            return result
+        if approved is not None and not hmac.compare_digest(token, approved):
+            raise ArchiveBlocked("unverified", "Delivery or project files changed after the preview. Check delivery again.")
+        # Hashing is outside the writer. Recheck file identities and all queue
+        # ownership before moving anything under the writer and asset locks.
+        with UPLOAD_LOCK, verified_assets.STORE_LOCK, database() as db:
+            staged = False
+            try:
+                db.execute("BEGIN IMMEDIATE")
+                current = db.execute("SELECT * FROM jobs WHERE id=?", (identifier,)).fetchone()
+                archive_ready(db, current, pairing, automated)
+                current_entries, current_files = archive_inputs(folder)
+                check = archive_token(identifier, archive_delivery(current), current_entries, current_files)
+                if not hmac.compare_digest(token, check):
+                    raise ArchiveBlocked("unverified", "Delivery or project files changed during verification.")
+                if UPLOAD_RESERVATIONS:
+                    raise ArchiveBlocked("skipped", "An upload is in progress. Try again after it completes.")
+                overlaps = archive_outputs(db, entries)
+                if not db.execute("SELECT 1 FROM render_history WHERE job_id=?", (identifier,)).fetchone():
+                    save_job_history(db, identifier)
+                retired.mkdir(exist_ok=True)
+                if not cleanup_directory(retired):
+                    raise ArchiveBlocked("unverified", "The archive recovery folder could not be verified.")
+                sync_folder(ROOT)
+                stage.mkdir()
+                staged = True
+                sync_folder(retired)
+                for path in entries:
+                    path.rename(stage / path.name)
+                sync_folder(stage)
+                sync_folder(folder)
+                db.execute("UPDATE jobs SET archived_at = ?, state = 'Finished' WHERE id=?", (time(), identifier))
+                db.commit()
+            except (OSError, sqlite3.Error):
+                db.rollback()
+                if staged and stage.exists():
+                    row = db.execute("SELECT archived_at FROM jobs WHERE id=?", (identifier,)).fetchone()
+                    if row and not row["archived_at"]:
+                        restore_archive_inputs(stage, folder)
+                raise
+            except ArchiveBlocked:
+                db.rollback()
+                raise
+            try:
+                shutil.rmtree(stage)
+                sync_folder(retired)
+                store = ROOT / ".assets"
+                if os.path.lexists(store) and cleanup_directory(store):
+                    for path, before in files.items():
+                        if path.parent.name != "asset-files":
+                            continue
+                        blob = store / path.name
+                        try:
+                            info = cleanup_file(blob)
+                            if (info and not overlaps(blob)
+                                    and (info.st_dev, info.st_ino) == (before.st_dev, before.st_ino)):
+                                blob.unlink()
+                        except FileNotFoundError:
+                            pass
+            except OSError:
+                # The archive is committed. A restart can clear the retired
+                # inputs and ordinary cleanup can reclaim unused cache files.
+                return dict(id=identifier, name=name, status="archived", reason="Some retired data is still awaiting cleanup.")
+        return dict(id=identifier, name=name, status="archived")
+    except ArchiveBlocked as exc:
+        return dict(id=identifier, name=name, status=exc.status, reason=str(exc))
+    except (OSError, sqlite3.Error, ValueError):
+        return dict(id=identifier, name=name, status="unverified",
+                    reason="The job or delivery storage could not be verified. No archive was confirmed.")
+
+
+def archive_finished_jobs(pairing):
+    if not ARCHIVE_LOCK.acquire(blocking=False):
+        return
+    try:
+        with database() as db:
+            days, since = archive_settings(db)
+            cutoff = time() - days * 86400 if days else 0
+            if not since or since >= cutoff:
+                return
+            candidates = [row[0] for row in db.execute("""
+                SELECT id FROM jobs WHERE state = 'Finished' AND archived_at IS NULL AND accepted_at < ?
+                ORDER BY accepted_at
+            """, (cutoff,))]
+        for identifier in candidates:
+            archive_job(identifier, pairing, automated=True)
+    finally:
+        ARCHIVE_LOCK.release()
+
+
+class ArchiveRequest:
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.status = None
+
+    def start(self, identifiers, tokens, pairing):
+        with self.lock:
+            if self.status and self.status["running"]:
+                return None
+            operation = uuid4().hex
+            self.status = dict(id=operation, running=True, jobs=[])
+            threading.Thread(target=self.process, args=(operation, identifiers, tokens, pairing), daemon=True).start()
+            return dict(self.status)
+
+    def process(self, operation, identifiers, tokens, pairing):
+        results = []
+        try:
+            with ARCHIVE_LOCK:
+                for index, identifier in enumerate(identifiers):
+                    results.append(archive_job(identifier, pairing, tokens[index] if tokens else None))
+        finally:
+            with self.lock:
+                self.status = dict(id=operation, running=False, jobs=results)
+
+
+ARCHIVE_REQUEST = ArchiveRequest()
 
 
 def reassignment_pending(job_id):
@@ -2477,7 +3081,9 @@ def render_loop(blender, cycles_device, pairing, version, shutdown, workstation)
                 if outcome == "retry":
                     queue_state.retry(db, job["id"], error, time())
                 else:
-                    queue_state.transition(db, outcome, job["id"], value=error)
+                    changed = queue_state.transition(db, outcome, job["id"], value=error)
+                    if changed and outcome == "complete":
+                        save_job_history(db, job["id"])
                     if outcome in ("complete", "fail"):
                         with smart_rebalance_lock:
                             smart_rebalances.pop(job["id"], None)
@@ -2488,6 +3094,9 @@ def render_loop(blender, cycles_device, pairing, version, shutdown, workstation)
     next_cleanup = 0
     next_presence = 0
     while not shutdown.is_set():
+        if pairing.backup_active:
+            shutdown.wait(.1)
+            continue
         if monotonic() >= next_presence:
             next_presence = monotonic() + 2
             try:
@@ -2500,10 +3109,9 @@ def render_loop(blender, cycles_device, pairing, version, shutdown, workstation)
             next_cleanup = monotonic() + 3600
             try:
                 with database() as db:
-                    db.execute("BEGIN IMMEDIATE")
-                    days = db.execute("SELECT scratch_days FROM render_settings WHERE id = 1").fetchone()[0]
-                    tidy_scratch(db, days, apply=True)
-                expire_finished_jobs(pairing)
+                    days, asset_days = cleanup_settings(db)
+                run_cleanup(pairing, days, "all", apply=True, asset_days=asset_days)
+                threading.Thread(target=archive_finished_jobs, args=(pairing,), daemon=True).start()
             except (OSError, sqlite3.Error) as exc:
                 print(f"Scratch cleanup: {exc}", flush=True)
         broker = pairing.broker if pairing.listener else None
@@ -2553,7 +3161,7 @@ def render_loop(blender, cycles_device, pairing, version, shutdown, workstation)
                     SELECT jobs.*, EXISTS (SELECT 1 FROM frame_grants WHERE job_id = jobs.id
                                            AND state = 'Received' AND receipt IS NOT NULL) AS has_receipts
                     FROM jobs WHERE state = 'Queued' AND retry_at <= ? AND ? = 0 ORDER BY {queue_state.QUEUE_ORDER}
-                """, (time(), pairing.draining)):
+                """, (time(), pairing.draining or pairing.backup_active)):
                     target = candidate["worker_target"]
                     if candidate["id"] in running:
                         continue
@@ -3117,6 +3725,9 @@ class Pairing:
         self.pending_finalizations = set()
         self.dispatch_blocked = False
         self.draining = False
+        self.backup_gate = threading.Lock()
+        self.backup_active = False
+        self.posts_in_progress = 0
         self.listener = None
         self.lock = threading.Lock()
         self.discovery_stop = threading.Event()
@@ -3391,7 +4002,7 @@ def job_progress(identifier, pairing, *, analysis=False):
     return result
 
 
-def delete_job(identifier, pairing, *, cutoff=None):
+def delete_job(identifier, pairing):
     if not re.fullmatch(r"[a-f0-9]{32}", identifier):
         return 404, {"error": "Job not found"}
     folder = ROOT / identifier
@@ -3405,27 +4016,8 @@ def delete_job(identifier, pairing, *, cutoff=None):
                 return 404, {"error": "Job not found"}
             if not queue_state.can_delete(row["state"], identifier in pairing.active_jobs):
                 return 409, {"error": "Pause or abort the job and wait for its current work to stop before deleting."}
-            if cutoff is not None:
-                days, since = job_retention()
-                if not days or since >= time() - days * 86400:
-                    return 409, {"error": "Job is still retained."}
-                cutoff = min(cutoff, time() - days * 86400)
-                # Automatic cleanup only touches old, settled job directories.
-                if (row["state"] != "Finished" or not row["accepted_at"] or row["accepted_at"] >= cutoff
-                        or not folder.is_dir()
-                        or folder.is_symlink() or folder.stat().st_mtime >= cutoff
-                        or any(folder.glob("*.publishing"))
-                        or queue_storage.received_frames(db, identifier)):
-                    return 409, {"error": "Job is still retained."}
-                for other in db.execute("SELECT id FROM jobs"):
-                    destination = ROOT / other["id"] / "output.json"
-                    if destination.is_file():
-                        try:
-                            target = Path(json.loads(destination.read_text(encoding="utf-8"))).resolve()
-                        except (ValueError, TypeError, RuntimeError, OSError):
-                            return 409, {"error": "Check the queue output paths."}
-                        if target.is_relative_to(folder) or folder.is_relative_to(target):
-                            return 409, {"error": "Job folder may contain delivered output."}
+            if not db.execute("SELECT 1 FROM render_history WHERE job_id = ?", (identifier,)).fetchone():
+                save_job_history(db, identifier)
             if folder.exists():
                 retired.parent.mkdir(exist_ok=True)
                 folder.replace(retired)
@@ -3780,9 +4372,9 @@ class Handler(BaseHTTPRequestHandler):
     def forward_team_queue(self, url):
         if self.team_client() or self.server.gateway_key:
             return False
-        reads = {"/notifications", "/jobs", "/queue-forecast", "/workers", "/asset-mappings", "/render-settings", "/attempts", "/activity", "/profiles", "/job-progress"}
+        reads = {"/notifications", "/jobs", "/queue-forecast", "/workers", "/asset-mappings", "/render-settings", "/storage-usage", "/render-analytics", "/job-archive", "/managed-backups", "/attempts", "/activity", "/profiles", "/job-progress"}
         writes = {"/upload-check", "/upload-policy", "/notifications", "/delete-job", "/jobs", "/asset-jobs", "/asset-check", "/queue-action", "/requeue", "/stop", "/worker-settings", "/revoke-worker", "/worker-command",
-                  "/render-settings", "/scratch", "/asset-mappings"}
+                  "/render-settings", "/scratch", "/storage-cleanup", "/asset-mappings", "/job-archive", "/job-retention", "/managed-backups"}
         allowed = (url.path in reads or url.path.startswith(("/files/", "/thumbs/"))) if self.command == "GET" else url.path in writes
         if not allowed:
             return False
@@ -3857,6 +4449,58 @@ class Handler(BaseHTTPRequestHandler):
         if self.forward_team_queue(url):
             return
         path = url.path
+        if path == "/managed-backups":
+            if not self.can_manage_backups():
+                self.respond(403, {"error": "Manage backups from the queue host dashboard."})
+                return
+            operation = parse_qs(url.query).get("operation", [""])[0]
+            if operation:
+                with MANAGED_BACKUPS.lock:
+                    result = MANAGED_BACKUPS.status
+                if not result or operation != result["operation"]:
+                    self.respond(404, {"error": "This backup operation is no longer available. Refresh the backup list."})
+                    return
+                self.respond(200, result)
+            elif parse_qs(url.query).get("status") == ["1"]:
+                self.respond(200, MANAGED_BACKUPS.schedule_status())
+            else:
+                self.respond(200, MANAGED_BACKUPS.list())
+            return
+        if path == "/job-archive":
+            if self.user()[1] != "admin":
+                self.respond(403, {"error": "Only queue administrators can view archive operations."})
+                return
+            operation = parse_qs(url.query).get("operation", [""])[0]
+            with ARCHIVE_REQUEST.lock:
+                result = ARCHIVE_REQUEST.status
+            if result and result["id"] == operation:
+                self.respond(200, result)
+            else:
+                self.respond(404, {"error": "This archive check expired. Start a new preview."})
+            return
+        if path == "/render-analytics":
+            if self.user()[1] != "admin":
+                self.respond(403, {"error": "Only queue administrators can view Analytics."})
+                return
+            params = parse_qs(url.query)
+            period = params.get("period", ["12m"])[0]
+            search = params.get("search", [""])[0].strip()
+            page = params.get("page", ["0"])[0]
+            if period not in {"30d", "90d", "12m", "all"} or not re.fullmatch(r"[0-9]{1,6}", page) or len(search) > 160:
+                self.respond(400, {"error": "Choose a valid date range and search term."})
+                return
+            with database() as db:
+                db.execute("BEGIN")
+                report = queue_storage.render_analytics(db, period, search, int(page))
+            self.respond(200, report)
+            return
+        if path == "/storage-usage":
+            if self.user()[1] != "admin":
+                self.respond(403, {"error": "Only queue administrators can view storage usage."})
+                return
+            refresh = parse_qs(url.query).get("refresh") == ["1"]
+            self.respond(200, STORAGE_SCAN.status(refresh, self.server.pairing))
+            return
         if path == "/network-settings":
             self.network_settings()
             return
@@ -3905,12 +4549,20 @@ class Handler(BaseHTTPRequestHandler):
             return
         if path == "/render-settings":
             with database() as db:
-                settings = dict(db.execute("SELECT batch_size, scratch_days, super_smart FROM render_settings WHERE id = 1").fetchone())
+                settings = dict(db.execute("""SELECT batch_size, scratch_days, asset_cleanup_days,
+                                              super_smart FROM render_settings WHERE id = 1""").fetchone())
                 settings["super_smart"] = bool(settings["super_smart"])
                 settings["capabilities"] = {"super_smart": True}
                 settings["upload_policy"] = upload_policy(db)
-                settings["reclaimable_bytes"] = tidy_scratch(db, settings["scratch_days"])
-            settings["finished_days"] = job_retention()[0]
+                settings["archive_days"] = archive_settings(db)[0]
+                settings["managed_backups"] = self.can_manage_backups()
+                try:
+                    files, _ = cleanup_plan(db, self.server.pairing, settings["scratch_days"], "scratch")
+                    settings["reclaimable_bytes"] = sum(info.st_size for _, info in files.values())
+                except OSError:
+                    settings["reclaimable_bytes"] = 0
+            settings["legacy_finished_days"] = job_retention()[0]
+            settings["finished_days"] = settings["archive_days"] or 0
             if not self.team_client() and not self.server.gateway_key:
                 settings["queue_folder"] = str(ROOT)
             self.respond(200, settings)
@@ -4001,7 +4653,8 @@ class Handler(BaseHTTPRequestHandler):
                 queue_name = db.execute("SELECT queue_name FROM render_settings WHERE id = 1").fetchone()[0]
             self.respond(200, {"lan_enabled": pairing.listener is not None,
                                "queue_name": queue_name, "manager_app_version": VERSION,
-                               "capabilities": {"notifications": True, "super_smart": True, "queue_forecast": True},
+                               "capabilities": {"notifications": True, "super_smart": True, "queue_forecast": True,
+                                                "render_analytics": True, "job_archive": True},
                                "can_restart_manager": self.user()[1] == "admin" and not self.team_client(),
                                "secure_team_connections": self.server.team.require_tls,
                                "secure_worker_pairing": bool(pairing.strict and pairing.tls and not pairing.setup_error),
@@ -4025,7 +4678,7 @@ class Handler(BaseHTTPRequestHandler):
                 jobs = [dict(row) for row in db.execute("""
                     SELECT jobs.rowid AS sequence, jobs.*,
                            CASE WHEN jobs.state = 'Finished'
-                                THEN COALESCE(jobs.accepted_at, stopped.occurred) END AS finished_at
+                                THEN COALESCE(jobs.accepted_at, stopped.occurred, jobs.archived_at) END AS finished_at
                     FROM jobs
                     LEFT JOIN (
                         SELECT job_id, MAX(occurred) AS occurred FROM activity
@@ -4077,6 +4730,8 @@ class Handler(BaseHTTPRequestHandler):
                 }
                 job["total"] = len(job_frames(job))
                 job["frames"] = sorted(frame_files(folder), key=lambda name: int(name[6:-4]))
+                if job["state"] in ("Complete", "Finished") and not job["archived_at"]:
+                    job["archive_status"] = archive_badge(job, folder)
             with database() as db:
                 for job in jobs:
                     job["requeue_output_policy_supported"] = True
@@ -4119,7 +4774,27 @@ class Handler(BaseHTTPRequestHandler):
                         return
         self.respond(404, {"error": "Page not found"})
 
+    def can_manage_backups(self):
+        return not self.team_client() and not self.server.gateway_key and self.user()[1] == "admin"
+
     def do_POST(self):
+        pairing = self.server.pairing
+        with pairing.backup_gate:
+            if pairing.backup_active:
+                self.respond(409, {"error": "A queue backup is in progress. Try again when it finishes."})
+                return
+            # Backup starts from its own request and must not count itself.
+            backup_request = urlsplit(self.path).path == "/managed-backups"
+            if not backup_request:
+                pairing.posts_in_progress += 1
+        try:
+            self.handle_post()
+        finally:
+            if not backup_request:
+                with pairing.backup_gate:
+                    pairing.posts_in_progress -= 1
+
+    def handle_post(self):
         url = urlsplit(self.path)
         if self.valid_host() and self.team_client() and url.path == "/team/join":
             workstation = self.headers.get("X-Queuetie-Workstation") == "1"
@@ -4262,6 +4937,32 @@ class Handler(BaseHTTPRequestHandler):
             return
         if self.forward_team_queue(url):
             return
+        if url.path == "/managed-backups":
+            if not self.can_manage_backups() or self.headers.get("X-Queuetie-Action") != "backup":
+                self.respond(403, {"error": "Manage backups from the queue host dashboard."})
+                return
+            params = parse_qs(url.query)
+            action = params.get("action", [""])[0]
+            if action == "schedule":
+                try:
+                    self.respond(200, MANAGED_BACKUPS.configure_schedule(params))
+                except (OSError, ValueError, RuntimeError, sqlite3.Error) as exc:
+                    self.respond(409, {"error": str(exc)})
+                return
+            identifier = params.get("id", [""])[0]
+            source = params.get("source", [""])[0]
+            if action not in {"create", "verify", "restore"} or (
+                    action != "create" and not (source or re.fullmatch(r"[a-f0-9]{32}", identifier))):
+                self.respond(400, {"error": "Select a managed backup or choose a destination for a new backup."})
+                return
+            try:
+                destination = backup_destination(params.get("destination", [""])[0]) if action != "verify" else None
+                result = MANAGED_BACKUPS.start(self.server, action, identifier, source, destination)
+            except (OSError, ValueError, RuntimeError) as exc:
+                self.respond(409, {"error": str(exc)})
+                return
+            self.respond(202, result)
+            return
         if (url.path == "/workstation" and not self.server.studio and not self.team_client() and not self.server.gateway_key
                 and self.headers.get("X-Queuetie-Action") == "workstation"):
             workstation = self.server.workstation
@@ -4372,7 +5073,7 @@ class Handler(BaseHTTPRequestHandler):
             else:
                 self.respond(201, {"link": link})
             return
-        admin_routes = {"/upload-policy", "/update-drain", "/pair-worker", "/nearby/approve", "/worker-settings", "/render-settings", "/scratch", "/revoke-worker", "/asset-mappings"}
+        admin_routes = {"/upload-policy", "/update-drain", "/pair-worker", "/nearby/approve", "/worker-settings", "/render-settings", "/scratch", "/storage-cleanup", "/job-archive", "/revoke-worker", "/asset-mappings"}
         if url.path in admin_routes and user[1] != "admin":
             self.respond(403, {"error": "This action requires an administrator"})
             return
@@ -4515,19 +5216,62 @@ class Handler(BaseHTTPRequestHandler):
                 enabled = db.execute("SELECT super_smart FROM render_settings WHERE id = 1").fetchone()[0]
             self.respond(200, {"batch_size": value, "super_smart": bool(enabled)})
             return
-        if url.path == "/scratch" and self.valid_host() and self.headers.get("X-Queuetie-Action") == "scratch":
-            value = parse_qs(url.query).get("days", [""])[0]
-            if not value.isascii() or not value.isdecimal() or len(value) > 3 or int(value) > 365:
+        if url.path == "/storage-cleanup" and self.headers.get("X-Queuetie-Action") == "cleanup":
+            params = parse_qs(url.query)
+            days = params.get("days", [""])[0]
+            scope = params.get("scope", ["all"])[0]
+            token = params.get("token", [None])[0]
+            if (not re.fullmatch(r"[0-9]{1,3}", days) or not 1 <= int(days) <= 365
+                    or scope not in CLEANUP_SCOPES
+                    or (token is not None and not re.fullmatch(r"[a-f0-9]{64}", token))):
+                self.respond(400, {"error": "Choose a cleanup category and an age from 1 to 365 days."})
+                return
+            try:
+                summary = run_cleanup(self.server.pairing, int(days), scope,
+                                      apply=token is not None, token=token)
+                self.respond(200, summary)
+            except CleanupChanged as exc:
+                self.respond(409, {"error": str(exc)})
+            except (OSError, sqlite3.Error):
+                self.respond(500, {"error": "Cleanup could not verify queue storage. Try again."})
+            return
+        if url.path == "/scratch" and self.headers.get("X-Queuetie-Action") == "scratch":
+            params = parse_qs(url.query)
+            days = params.get("days", [""])[0]
+            asset_days = params.get("asset_days", [None])[0]
+            if any(not re.fullmatch(r"[0-9]{1,3}", value) or int(value) > 365
+                   for value in (days, asset_days) if value is not None):
                 self.respond(400, {"error": "Use 0 to disable or enter 1 to 365 days"})
                 return
             try:
-                with database() as db:
-                    db.execute("BEGIN IMMEDIATE")
-                    db.execute("UPDATE render_settings SET scratch_days = ? WHERE id = 1", (int(value),))
-                    total = tidy_scratch(db, int(value), apply="clean=1" in url.query.split("&"))
+                if params.get("clean") == ["1"]:
+                    summary = run_cleanup(self.server.pairing, int(days), "scratch", apply=True)
+                    total = summary.get("logical_bytes", 0)
+                else:
+                    with database() as db:
+                        db.execute("""UPDATE render_settings SET scratch_days = ?,
+                                      asset_cleanup_days = COALESCE(?, asset_cleanup_days) WHERE id = 1""",
+                                   (int(days), int(asset_days) if asset_days is not None else None))
+                    total = run_cleanup(self.server.pairing, int(days), "scratch")["logical_bytes"]
                 self.respond(200, {"bytes": total})
-            except OSError as exc:
-                self.respond(500, {"error": str(exc)})
+            except (OSError, sqlite3.Error):
+                self.respond(500, {"error": "Could not update cleanup settings."})
+            return
+        if url.path == "/job-archive" and self.headers.get("X-Queuetie-Action") == "archive":
+            params = parse_qs(url.query)
+            identifiers = params.get("ids", [""])[0].split(",")
+            tokens = params.get("tokens", [""])[0].split(",") if "tokens" in params else []
+            if (not 1 <= len(identifiers) <= 50 or len(set(identifiers)) != len(identifiers)
+                    or any(not re.fullmatch(r"[a-f0-9]{32}", value) for value in identifiers)
+                    or tokens and (len(tokens) != len(identifiers)
+                                   or any(not re.fullmatch(r"[a-f0-9]{64}", value) for value in tokens))):
+                self.respond(400, {"error": "Select up to 50 jobs and use a current archive preview."})
+                return
+            result = ARCHIVE_REQUEST.start(identifiers, tokens, self.server.pairing)
+            if result is None:
+                self.respond(409, {"error": "An archive check is already running."})
+            else:
+                self.respond(202, result)
             return
         if url.path == "/job-retention" and self.headers.get("X-Queuetie-Action") == "settings":
             if user[1] != "admin":
@@ -4540,9 +5284,9 @@ class Handler(BaseHTTPRequestHandler):
             try:
                 with database() as db:
                     db.execute("BEGIN IMMEDIATE")
-                    previous, since = job_retention()
-                    write_publication_file(ROOT / "job-retention.json",
-                                           json.dumps([int(days), since if previous == int(days) else time()]))
+                    previous, since = archive_settings(db)
+                    db.execute("UPDATE render_settings SET archive_after_days=?, archive_policy_since=? WHERE id=1",
+                               (int(days), since if previous == int(days) and since else time()))
             except OSError:
                 self.respond(500, {"error": "Could not save retention settings."})
                 return
@@ -5023,6 +5767,9 @@ class Handler(BaseHTTPRequestHandler):
             if original is None:
                 self.respond(400, {"error": "Job not found"})
                 return
+            if original["archived_at"]:
+                self.respond(409, {"error": "This job was archived. Submit the original project to render it again."})
+                return
             try:
                 validate_frame_range(start, end, original["frame_step"])
                 if output_policy and (mode or original["mode"]) != "full":
@@ -5081,6 +5828,7 @@ class Handler(BaseHTTPRequestHandler):
 
 
 COPY_MARKER = ".queue-copy-incomplete"
+BACKUP_MANIFEST = ".managed-backup.json"
 
 
 def copy_stopped_queue(source, destination):
@@ -5091,12 +5839,35 @@ def copy_stopped_queue(source, destination):
         raise ValueError("Choose a destination outside the source queue")
     if not (source / "queue.sqlite").is_file() or (source / COPY_MARKER).exists():
         raise ValueError("Choose a complete queuetie queue")
+    if destination.exists():
+        raise FileExistsError("Choose a new folder name. The existing destination was kept.")
+    if os.path.lexists(source / BACKUP_MANIFEST):
+        source, expected, reference_root = selected_backup(source)
+        restore_managed_backup(source, backup_destination(str(destination)), expected, reference_root)
+        return
+    desktop_updates = source / ".desktop-updates"
+    if desktop_updates.is_symlink() or (desktop_updates / "manager.lock").is_symlink():
+        raise ValueError("Queue copies do not follow symbolic links")
+    with ExitStack() as locks:
+        if desktop_updates.is_dir():
+            locks.enter_context(manager_lock(desktop_updates))
+        locks.enter_context(manager_lock(source))
+        copy_queue_contents(source, destination)
+
+
+def copy_queue_contents(source, destination, *, managed=False, live=False, prepare=None,
+                        verify=None, reference_root=None, guard=None):
+    desktop_updates = source / ".desktop-updates"
+    reference_root = reference_root or source
     copied = {}
 
     def copy_file(path, target):
         info = os.stat(path, follow_symlinks=False)
-        if not stat.S_ISREG(info.st_mode):
+        if (not stat.S_ISREG(info.st_mode)
+                or getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT):
             raise ValueError("Queue copies require regular files")
+        if info.st_nlink > 1 and not info.st_ino:
+            raise ValueError("This filesystem cannot identify a shared queue file.")
         key = (info.st_dev, info.st_ino)
         if info.st_nlink > 1 and key in copied:
             os.link(copied[key], target)
@@ -5105,55 +5876,678 @@ def copy_stopped_queue(source, destination):
             if info.st_nlink > 1:
                 copied[key] = target
 
-    if destination.exists():
-        raise FileExistsError("Choose a new folder name. The existing destination was kept.")
-    desktop_updates = source / ".desktop-updates"
-    if desktop_updates.is_symlink() or (desktop_updates / "manager.lock").is_symlink():
-        raise ValueError("Queue copies do not follow symbolic links")
-    with ExitStack() as locks:
-        if desktop_updates.is_dir():
-            locks.enter_context(manager_lock(desktop_updates))
-        locks.enter_context(manager_lock(source))
-        with tempfile.TemporaryDirectory(prefix=".queuetie-copy-", dir=destination.parent) as stage:
-            staged = Path(stage) / "queue"
-            def reject_link(path, names):
-                for name in names:
-                    if (Path(path) / name).is_symlink():
-                        raise ValueError("Queue copies do not follow symbolic links")
-                return {"manager.lock"} if Path(path) in (source, desktop_updates) else set()
+    if guard:
+        guard()
+    with tempfile.TemporaryDirectory(prefix=".queuetie-copy-", dir=destination.parent) as stage:
+        staged = Path(stage) / "queue"
+        def reject_link(path, names):
+            excluded = {"manager.lock"} if Path(path) in (source, desktop_updates) else set()
+            if Path(path) == source and managed:
+                excluded.update({BACKUP_MANIFEST, BACKUP_CHECKSUMS})
+                if live:
+                    excluded.update({"queue.sqlite", "queue.sqlite-wal", "queue.sqlite-shm", "queue.sqlite-journal",
+                                     "preview-cache", ".desktop-updates"})
+            for name in set(names) - excluded:
+                info = (Path(path) / name).lstat()
+                if (stat.S_ISLNK(info.st_mode)
+                        or getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT):
+                    raise ValueError("Queue copies do not follow symbolic links")
+            return excluded
 
-            shutil.copytree(source, staged, copy_function=copy_file, ignore=reject_link)
-            # Rebase only queue-owned, canonical frame names in this exact job.
-            # External shares and user-defined delivery patterns stay unchanged.
-            for reference in staged.glob("*/frame_*.output"):
-                job = reference.parent.name
-                if not re.fullmatch(r"[a-f0-9]{32}", job) or not re.fullmatch(r"frame_[0-9]{4,6}", reference.stem):
-                    continue
-                target = Path(reference.read_text(encoding="utf-8"))
-                if target.parent != source / job or target.stem != reference.stem:
-                    continue
-                if not (reference.parent / target.name).is_file():
-                    raise ValueError(f"Missing queue-owned delivery: {target.name}")
-                write_publication_file(reference, str(destination / job / target.name))
-            network_file = staged / "network-settings.json"
-            original_network = NetworkSettings(source / network_file.name, None)
-            if original_network.generated(original_network.saved):
-                settings = original_network.saved.copy()
-                for field in ("certificate", "private_key"):
-                    settings[field] = str(destination / Path(settings[field]).relative_to(source))
-                write_publication_file(network_file, json.dumps(settings) + "\n")
+        shutil.copytree(source, staged, copy_function=copy_file, ignore=reject_link)
+        if live:
+            with closing(sqlite3.connect((source / "queue.sqlite").as_uri() + "?mode=ro", uri=True)) as original:
+                with closing(sqlite3.connect(staged / "queue.sqlite")) as snapshot:
+                    original.backup(snapshot)
+                    snapshot.execute("PRAGMA journal_mode=DELETE")
+                    snapshot.execute("DELETE FROM managed_backups")
+                    snapshot.execute("""UPDATE backup_schedule SET enabled=0, next_due=NULL,
+                                        last_success=NULL, last_error=NULL, retry_at=NULL,
+                                        rotation_backup_id=NULL, queue_identity=NULL WHERE id=1""")
+                    snapshot.commit()
+        if verify:
+            verify(staged)
+        # Rebase only queue-owned, canonical frame names in this exact job.
+        # External shares and user-defined delivery patterns stay unchanged.
+        for reference in (() if managed else staged.glob("*/frame_*.output")):
+            job = reference.parent.name
+            if not re.fullmatch(r"[a-f0-9]{32}", job) or not re.fullmatch(r"frame_[0-9]{4,6}", reference.stem):
+                continue
+            target = Path(reference.read_text(encoding="utf-8"))
+            if target.parent != source / job or target.stem != reference.stem:
+                continue
+            if not (reference.parent / target.name).is_file():
+                raise ValueError(f"Missing queue-owned delivery: {target.name}")
+            write_publication_file(reference, str(destination / job / target.name))
+        network_file = staged / "network-settings.json"
+        original_network = NetworkSettings(network_file, None)
+        original_network.path = reference_root / network_file.name
+        if original_network.generated(original_network.saved):
+            settings = original_network.saved.copy()
+            for field in ("certificate", "private_key"):
+                settings[field] = str(destination / Path(settings[field]).relative_to(reference_root))
+            write_publication_file(network_file, json.dumps(settings) + "\n")
+        if managed:
+            rebase_managed_outputs(staged, reference_root, destination)
+        else:
             with closing(sqlite3.connect((staged / "queue.sqlite").as_uri() + "?mode=ro", uri=True)) as db:
                 if db.execute("PRAGMA quick_check").fetchall() != [("ok",)]:
                     raise ValueError("Copied queue failed its SQLite integrity check")
-            destination.mkdir(mode=0o700)
-            with manager_lock(destination):
-                if any(path.name != "manager.lock" for path in destination.iterdir()):
-                    raise ValueError("The destination was modified during the copy")
-                marker = destination / COPY_MARKER
-                marker.touch()
-                for path in staged.iterdir():
-                    path.rename(destination / path.name)
-                marker.unlink()
+        result = prepare(staged) if prepare else None
+        if managed:
+            for directory, _, names in os.walk(staged, topdown=False):
+                for name in names:
+                    with (Path(directory) / name).open("r+b" if os.name == "nt" else "rb") as stream:
+                        os.fsync(stream.fileno())
+                sync_folder(Path(directory))
+        if guard:
+            guard()
+        destination.mkdir(mode=0o700)
+        with manager_lock(destination):
+            if any(path.name != "manager.lock" for path in destination.iterdir()):
+                raise ValueError("The destination was modified during the copy")
+            marker = destination / COPY_MARKER
+            marker.touch()
+            sync_folder(destination)
+            sync_folder(destination.parent)
+            for path in staged.iterdir():
+                path.rename(destination / path.name)
+            sync_folder(destination)
+            marker.unlink()
+            sync_folder(destination)
+        return result
+
+
+BACKUP_CHECKSUMS = ".managed-backup-checksums.json"
+
+
+def rebase_managed_outputs(staged, source, destination):
+    def rebase(value):
+        if not value:
+            return value
+        path = Path(value)
+        if not path.is_absolute():
+            return value
+        absolute = Path(os.path.abspath(path))
+        if not absolute.is_relative_to(source):
+            absolute = path.resolve()
+            if not absolute.is_relative_to(source):
+                return value
+        target = str(destination / absolute.relative_to(source))
+        return target + os.sep if value.endswith(("/", os.sep)) else target
+
+    for folder in staged.iterdir():
+        if not folder.is_dir() or not re.fullmatch(r"[a-f0-9]{32}", folder.name):
+            continue
+        for reference in folder.glob("frame_*.output"):
+            previous = reference.read_text(encoding="utf-8")
+            value = rebase(previous)
+            if value != previous:
+                expected = staged / Path(value).relative_to(destination)
+                if not expected.is_file():
+                    raise ValueError("A queue-owned delivery is missing from the copy.")
+                write_publication_file(reference, value)
+        for name in ("output.json", "output-share.json"):
+            config = folder / name
+            if config.is_file():
+                previous = json.loads(config.read_text(encoding="utf-8"))
+                value = rebase(previous)
+                if value != previous:
+                    write_publication_file(config, json.dumps(value))
+
+    with database_at(staged) as db:
+        for row in db.execute("SELECT job_id, frame, receipt FROM frame_grants WHERE receipt IS NOT NULL"):
+            receipt = json.loads(row["receipt"])
+            previous = receipt.get("target")
+            target = rebase(previous)
+            if target != previous:
+                receipt["target"] = target
+                db.execute("UPDATE frame_grants SET receipt=? WHERE job_id=? AND frame=?",
+                           (json.dumps(receipt), row["job_id"], row["frame"]))
+
+
+def database_at(folder):
+    return queue_storage.database(folder / "queue.sqlite")
+
+
+def backup_inventory(folder):
+    files = {}
+    seen = {}
+    total = 0
+
+    def inaccessible(error):
+        raise error
+
+    for directory, children, names in os.walk(folder, onerror=inaccessible):
+        parent = Path(directory)
+        for name in children:
+            info = (parent / name).lstat()
+            if stat.S_ISLNK(info.st_mode) or getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+                raise ValueError("A backup contains a linked folder.")
+        for name in sorted(names):
+            if parent == folder and name in {BACKUP_MANIFEST, BACKUP_CHECKSUMS, "manager.lock"}:
+                continue
+            path = parent / name
+            info = archive_regular(path)
+            key = (info.st_dev, info.st_ino)
+            linked = info.st_ino != 0 and info.st_nlink > 1
+            if linked and key in seen:
+                digest, first = seen[key]
+            else:
+                digest = frame_digest(path)
+                first = path.relative_to(folder).as_posix()
+                total += info.st_size
+                if linked:
+                    seen[key] = digest, first
+            files[path.relative_to(folder).as_posix()] = [digest, first]
+        children.sort()
+    return files, total
+
+
+def backup_database_info(folder):
+    with closing(sqlite3.connect((folder / "queue.sqlite").as_uri() + "?mode=ro", uri=True)) as db:
+        version = db.execute("PRAGMA user_version").fetchone()[0]
+        if version != queue_storage.SCHEMA_VERSION:
+            raise ValueError("This backup needs a manager compatible with its queue format.")
+        module = db.execute("SELECT renderer_id FROM render_settings WHERE id=1").fetchone()
+        if not module or module[0] != renderer.MODULE_ID:
+            raise ValueError("This backup uses a different renderer integration.")
+        if db.execute("PRAGMA quick_check").fetchall() != [("ok",)]:
+            raise ValueError("The backup database failed verification.")
+        jobs = db.execute("SELECT id, archived_at FROM jobs").fetchall()
+        for identifier, archived in jobs:
+            if (not re.fullmatch(r"[a-f0-9]{32}", identifier)
+                    or not (folder / identifier).is_dir()
+                    or (not archived and not (folder / identifier / renderer.PROJECT_FILENAME).is_file())):
+                raise ValueError("A job folder or required project is missing from the copy.")
+        return dict(jobs=len(jobs),
+                    history=db.execute("SELECT COUNT(*) FROM render_history").fetchone()[0])
+
+
+def read_backup_manifest(folder, identifier=None):
+    if (folder / COPY_MARKER).exists():
+        raise ValueError("The backup was interrupted.")
+    path = folder / BACKUP_MANIFEST
+    try:
+        archive_regular(path)
+    except FileNotFoundError as exc:
+        raise ValueError("No complete managed backup was found in that folder.") from exc
+    manifest = json.loads(path.read_text(encoding="utf-8"))
+    if (not isinstance(manifest, dict) or manifest.get("format") != 1
+            or not re.fullmatch(r"[a-f0-9]{32}", str(manifest.get("id")))
+            or (identifier is not None and manifest.get("id") != identifier)):
+        raise ValueError("The backup folder no longer matches the recorded backup.")
+    return manifest
+
+
+def backup_destination(raw):
+    path = Path(raw).expanduser()
+    if not path.is_absolute():
+        raise ValueError("Enter the full path of a new folder on the queue host.")
+    if os.path.lexists(path):
+        raise ValueError("That folder already exists. Choose a new folder name.")
+    parent = path.parent.resolve(strict=True)
+    destination = parent / path.name
+    if inside_active_queue(parent):
+        raise ValueError("Choose a folder outside the active queue.")
+    if any((folder / BACKUP_MANIFEST).exists() for folder in (parent, *parent.parents)):
+        raise ValueError("Choose a folder outside existing managed backups.")
+    return destination
+
+
+def inside_active_queue(folder):
+    return folder.is_relative_to(ROOT) or any(candidate.samefile(ROOT) for candidate in (folder, *folder.parents))
+
+
+def prepare_managed_backup(staged, identifier, destination):
+    counts = backup_database_info(staged)
+    files, size = backup_inventory(staged)
+    checksums = staged / BACKUP_CHECKSUMS
+    write_publication_file(checksums, json.dumps({"queue_root": str(destination), "files": files}))
+    manifest = dict(format=1, id=identifier, bytes=size,
+                    checksums=frame_digest(checksums), **counts)
+    write_publication_file(staged / BACKUP_MANIFEST, json.dumps(manifest))
+    return counts | {"bytes": size}
+
+
+def backup_source(identifier):
+    with database() as db:
+        row = db.execute("SELECT path FROM managed_backups WHERE id=?", (identifier,)).fetchone()
+    if row is None:
+        raise ValueError("This backup is not registered with the active queue.")
+    source = Path(row["path"])
+    if source.resolve(strict=True) != source:
+        raise ValueError("The path of the managed backup changed.")
+    return selected_backup(source, identifier)
+
+
+def selected_backup(source, identifier=None):
+    source = Path(source).expanduser()
+    if not source.is_absolute():
+        raise ValueError("Enter the full path of a managed backup folder on the queue host.")
+    source = source.resolve(strict=True)
+    manifest = read_backup_manifest(source, identifier)
+    checksums = source / BACKUP_CHECKSUMS
+    archive_regular(checksums)
+    raw = checksums.read_bytes()
+    if hashlib.sha256(raw).hexdigest() != manifest.get("checksums"):
+        raise ValueError("The backup verification file has changed.")
+    payload = json.loads(raw)
+    if not isinstance(payload, dict) or not isinstance(payload.get("files"), dict) or not isinstance(payload.get("queue_root"), str):
+        raise ValueError("The backup has no valid recorded queue location.")
+    reference_root = Path(payload["queue_root"])
+    if not reference_root.is_absolute():
+        raise ValueError("The backup has no valid recorded queue location.")
+    return source, payload["files"], reference_root
+
+
+def verify_backup_files(folder, expected):
+    actual, _ = backup_inventory(folder)
+    if actual != expected:
+        raise ValueError("Backup verification failed. Files are missing, changed, or no longer share their stored data.")
+    return backup_database_info(folder)
+
+
+def restore_managed_backup(source, destination, expected, reference_root):
+    archive_regular(source / "manager.lock")
+    with manager_lock(source, create=False):
+        return copy_queue_contents(source, destination, managed=True,
+                                   verify=lambda staged: verify_backup_files(staged, expected),
+                                   prepare=backup_database_info, reference_root=reference_root)
+
+
+class BackupDeferred(ValueError):
+    pass
+
+
+def create_managed_backup(server, identifier, destination, *, scheduled_for=None, guard=None):
+    pairing = server.pairing
+    if not server.studio_update_lock.acquire(blocking=False):
+        raise BackupDeferred("Waiting for the manager update to finish.")
+    try:
+        with ARCHIVE_LOCK, CLEANUP_LOCK:
+            with pairing.backup_gate:
+                if pairing.posts_in_progress:
+                    raise BackupDeferred("Waiting for queue changes and uploads to finish.")
+                if server.workstation.status()["next"] is not None:
+                    raise BackupDeferred("Waiting for this workstation to finish switching queues.")
+                pairing.backup_active = True
+            try:
+                with UPLOAD_LOCK, verified_assets.STORE_LOCK, database() as db:
+                    db.execute("BEGIN IMMEDIATE")
+                    if (pairing.active_jobs or pairing.pending_finalizations or UPLOAD_RESERVATIONS
+                            or db.execute("SELECT 1 FROM jobs WHERE state='Rendering' LIMIT 1").fetchone()
+                            or db.execute("SELECT 1 FROM frame_grants WHERE state='Received' LIMIT 1").fetchone()
+                            or any(ROOT.glob("*/frame_*.publishing"))):
+                        raise BackupDeferred("Waiting for rendering and pending delivery to finish.")
+                    db.execute("""INSERT INTO managed_backups
+                                  (id, path, created_at, scheduled_for, schedule_owner) VALUES (?,?,?,?,?)
+                                  ON CONFLICT(path) DO UPDATE SET id=excluded.id, created_at=excluded.created_at,
+                                  scheduled_for=excluded.scheduled_for, schedule_owner=excluded.schedule_owner,
+                                  verified_at=NULL, verification=NULL, retired_path=NULL""",
+                               (identifier, str(destination), time(), scheduled_for,
+                                backup_queue_identity() if scheduled_for is not None else None))
+                with database() as db:
+                    db.execute("BEGIN IMMEDIATE")
+                    return copy_queue_contents(ROOT, destination, managed=True, live=True, guard=guard,
+                                               prepare=lambda staged: prepare_managed_backup(staged, identifier, destination))
+            finally:
+                with pairing.backup_gate:
+                    pairing.backup_active = False
+    finally:
+        server.studio_update_lock.release()
+
+
+def backup_directory_identity(folder):
+    info = folder.lstat()
+    if (not stat.S_ISDIR(info.st_mode) or not info.st_ino
+            or getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT):
+        raise ValueError("The backup folder identity could not be verified.")
+    return [info.st_dev, info.st_ino]
+
+
+def backup_queue_identity():
+    return json.dumps([str(ROOT), backup_directory_identity(ROOT)])
+
+
+def check_schedule_folder(folder, expected=None):
+    if not folder.is_absolute():
+        raise ValueError("Enter the full path of a backup destination folder on this host.")
+    requested = folder
+    folder = folder.resolve(strict=True)
+    identity = backup_directory_identity(folder)
+    if inside_active_queue(folder):
+        raise ValueError("Choose a destination outside the active queue.")
+    if any((parent / BACKUP_MANIFEST).exists() for parent in (folder, *folder.parents)):
+        raise ValueError("Choose a destination outside existing managed backups.")
+    if expected is not None and (identity != expected or folder != requested):
+        raise ValueError("The backup destination changed. Check the drive and save its location again.")
+    return folder, identity
+
+
+def read_backup_schedule(db):
+    return dict(db.execute("SELECT * FROM backup_schedule WHERE id=1").fetchone())
+
+
+def backup_proof(row, *, verify_files):
+    path = Path(row["path"])
+    if path.resolve(strict=True) != path:
+        raise ValueError("The backup location changed.")
+    identity = backup_directory_identity(path)
+    archive_regular(path / "manager.lock")
+    metadata = read_backup_manifest(path, row["id"])
+    proof = json.dumps([identity, metadata["checksums"]])
+    if row["verification"] and proof != row["verification"]:
+        raise ValueError("The backup contents or folder changed.")
+    if verify_files:
+        source, files, _ = selected_backup(path, row["id"])
+        verify_backup_files(source, files)
+        after = read_backup_manifest(path, row["id"])
+        if [backup_directory_identity(path), after["checksums"]] != [identity, metadata["checksums"]]:
+            raise ValueError("The backup changed during verification.")
+    return proof
+
+
+def retire_scheduled_backup(row):
+    path = Path(row["path"])
+    archive_regular(path / "manager.lock")
+    with ExitStack() as locks:
+        locks.enter_context(manager_lock(path, create=False))
+        # Recheck the recorded location after obtaining the queue lock.
+        proof = backup_proof(row, verify_files=True)
+        holder = Path(tempfile.mkdtemp(prefix=".queuetie-retired-", dir=path.parent))
+        retired = holder / path.name
+        try:
+            with database() as db:
+                db.execute("UPDATE managed_backups SET retired_path=? WHERE id=?", (str(retired), row["id"]))
+            if os.name == "nt":
+                # Windows can refuse renames while our lock file is open.
+                locks.close()
+            path.rename(retired)
+            sync_folder(path.parent)
+            sync_folder(holder)
+            moved = dict(row, path=str(retired))
+            if os.name == "nt":
+                with manager_lock(retired, create=False):
+                    if backup_proof(moved, verify_files=True) != proof:
+                        raise ValueError("The backup changed during rotation.")
+            elif backup_proof(moved, verify_files=True) != proof:
+                raise ValueError("The backup changed during rotation.")
+            shutil.rmtree(retired)
+            holder.rmdir()
+            sync_folder(path.parent)
+            with database() as db:
+                db.execute("DELETE FROM managed_backups WHERE id=?", (row["id"],))
+        except (OSError, ValueError, sqlite3.Error):
+            # Keep any moved copy at the recorded location for manual recovery.
+            if not os.path.lexists(retired):
+                holder.rmdir()
+                with database() as db:
+                    db.execute("UPDATE managed_backups SET retired_path=NULL WHERE id=?", (row["id"],))
+            raise
+
+
+def rotate_scheduled_backups(retain_count, shutdown, replacement_id):
+    with database() as db:
+        backups = [dict(row) for row in db.execute("""
+            SELECT * FROM managed_backups
+            WHERE schedule_owner=? AND scheduled_for IS NOT NULL AND verified_at IS NOT NULL
+            ORDER BY scheduled_for DESC, verified_at DESC, id DESC
+        """, (backup_queue_identity(),))]
+    if len(backups) <= retain_count:
+        return sum(bool(row["retired_path"]) for row in backups)
+    retained = skipped = 0
+    for row in backups:
+        if shutdown.is_set():
+            break
+        if row["retired_path"]:
+            try:
+                if os.path.lexists(row["retired_path"]):
+                    raise ValueError("A retired copy needs review.")
+                backup_proof(row, verify_files=False)
+                # The process stopped before moving the original directory.
+                with database() as db:
+                    db.execute("UPDATE managed_backups SET retired_path=NULL WHERE id=?", (row["id"],))
+                row["retired_path"] = None
+            except (OSError, ValueError, sqlite3.Error, KeyError):
+                skipped += 1
+                continue
+        try:
+            if retained < retain_count:
+                backup_proof(row, verify_files=row["id"] != replacement_id)
+                retained += 1
+            else:
+                retire_scheduled_backup(row)
+        except (OSError, RuntimeError, ValueError, sqlite3.Error, KeyError):
+            skipped += 1
+    return skipped
+
+
+def scheduled_backup(server, schedule, shutdown):
+    due = schedule["next_due"]
+    folder, _ = check_schedule_folder(Path(schedule["folder"]), json.loads(schedule["folder_identity"]))
+
+    def guard():
+        if shutdown.is_set():
+            raise BackupDeferred("Waiting for the manager to restart.")
+        check_schedule_folder(folder, json.loads(schedule["folder_identity"]))
+
+    with database() as db:
+        attempts = [dict(row) for row in db.execute("""
+            SELECT * FROM managed_backups WHERE scheduled_for=? AND schedule_owner=? ORDER BY created_at DESC
+        """, (due, backup_queue_identity()))]
+    completed = None
+    # A restart after publishing but before recording completion can reuse the verified copy.
+    for row in attempts:
+        try:
+            completed = row["id"], backup_proof(row, verify_files=True)
+            break
+        except (OSError, ValueError, KeyError):
+            continue
+    if completed is None:
+        identifier = uuid4().hex
+        name = time_display_for_backup(time()) + "-" + identifier[:8]
+        destination = backup_destination(str(folder / name))
+        try:
+            create_managed_backup(server, identifier, destination, scheduled_for=due, guard=guard)
+            proof = backup_proof({"path": str(destination), "id": identifier, "verification": None},
+                                 verify_files=True)
+        except (OSError, ValueError, sqlite3.Error):
+            if not os.path.lexists(destination):
+                with database() as db:
+                    db.execute("DELETE FROM managed_backups WHERE id=?", (identifier,))
+            raise
+        completed = identifier, proof
+
+    identifier, proof = completed
+    now = time()
+    with database() as db:
+        db.execute("BEGIN IMMEDIATE")
+        db.execute("UPDATE managed_backups SET verified_at=?, verification=? WHERE id=?", (now, proof, identifier))
+        db.execute("""UPDATE backup_schedule SET last_success=?, next_due=?, last_error=NULL, retry_at=NULL,
+                      rotation_backup_id=? WHERE id=1""", (now, now + schedule["interval_days"] * 86400, identifier))
+    finish_scheduled_rotation(identifier, schedule["retain_count"], shutdown, just_verified=True)
+
+
+def finish_scheduled_rotation(identifier, retain_count, shutdown, *, just_verified=False):
+    if shutdown.is_set():
+        return
+    with database() as db:
+        replacement = db.execute("""SELECT * FROM managed_backups WHERE id=? AND schedule_owner=?
+                                    AND scheduled_for IS NOT NULL AND verified_at IS NOT NULL
+                                    AND retired_path IS NULL""", (identifier, backup_queue_identity())).fetchone()
+    warning = None
+    try:
+        if replacement is None:
+            raise ValueError("Scheduled replacement is unavailable.")
+        backup_proof(replacement, verify_files=not just_verified)
+    except (OSError, ValueError, KeyError):
+        warning = "Rotation skipped because the new backup could no longer be verified."
+    else:
+        skipped = rotate_scheduled_backups(retain_count, shutdown, identifier)
+        if skipped:
+            warning = f"Rotation kept {skipped} backup(s) that were unavailable, changed, or in use."
+    if not shutdown.is_set():
+        with database() as db:
+            db.execute("UPDATE backup_schedule SET last_error=?, rotation_backup_id=NULL WHERE id=1", (warning,))
+
+
+def time_display_for_backup(timestamp):
+    return datetime.fromtimestamp(timestamp, timezone.utc).strftime("queuetie-%Y%m%d-%H%M%SZ")
+
+
+class ManagedBackupOperations:
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.status = None
+        self.automatic_running = False
+        self.automatic_message = ''
+
+    def start(self, server, action, identifier, source, destination):
+        with self.lock:
+            if self.automatic_running or (self.status and self.status["running"]):
+                raise ValueError("Another backup operation is already running.")
+            operation = uuid4().hex
+            self.status = {"operation": operation, "running": True}
+            threading.Thread(target=self.process, args=(server, action, identifier, source, destination, operation),
+                             daemon=True).start()
+            return dict(self.status)
+
+    def process(self, server, action, identifier, source, destination, operation):
+        state = {"operation": operation, "running": False}
+        try:
+            if action == "create":
+                state.update(create_managed_backup(server, uuid4().hex, destination), path=str(destination))
+            else:
+                source, expected, reference_root = selected_backup(source) if source else backup_source(identifier)
+                if action == "verify":
+                    state.update(verify_backup_files(source, expected))
+                else:
+                    counts = restore_managed_backup(source, destination, expected, reference_root)
+                    state.update(counts, path=str(destination))
+        except (ValueError, RuntimeError) as exc:
+            state["error"] = str(exc)
+        except (OSError, sqlite3.Error):
+            state["error"] = "Could not complete the backup operation. Check access, free space and the backup folder."
+        finally:
+            with self.lock:
+                self.status = state
+
+    def configure_schedule(self, params):
+        enabled = params.get("enabled", ["0"])[0]
+        interval = params.get("interval", [""])[0]
+        retain = params.get("retain", [""])[0]
+        if (enabled not in ("0", "1") or not re.fullmatch(r"[0-9]{1,3}", interval)
+                or not re.fullmatch(r"[0-9]{1,2}", retain)
+                or not 1 <= int(interval) <= 365 or not 1 <= int(retain) <= 50):
+            raise ValueError("Choose an interval of 1–365 days and keep 1–50 scheduled backups.")
+        cadence, count = int(interval), int(retain)
+        folder = params.get("folder", [""])[0].strip()
+        identity = None
+        enabled = enabled == "1"
+        if enabled:
+            path, identity = check_schedule_folder(Path(folder).expanduser())
+            folder = str(path)
+        key = json.dumps(identity) if identity else None
+        owner = backup_queue_identity() if enabled else None
+        with self.lock:
+            if self.automatic_running:
+                raise ValueError("Wait for the scheduled backup and rotation to finish.")
+            with database() as db:
+                db.execute("BEGIN IMMEDIATE")
+                previous = read_backup_schedule(db)
+                same = (previous["enabled"] and previous["folder"] == folder
+                        and previous["interval_days"] == cadence and previous["folder_identity"] == key
+                        and previous["queue_identity"] == owner)
+                next_due = (previous["next_due"] if same else time() + cadence * 86400) if enabled else None
+                db.execute("""UPDATE backup_schedule SET enabled=?, folder=?, folder_identity=?, interval_days=?,
+                               retain_count=?, next_due=?, retry_at=NULL, last_error=NULL,
+                               rotation_backup_id=?, queue_identity=? WHERE id=1""",
+                               (int(enabled), folder, key, cadence, count, next_due,
+                            previous["rotation_backup_id"] if enabled and same else None, owner))
+            self.automatic_message = ""
+        return {"ok": True}
+
+    def run_schedule(self, server, shutdown):
+        while not shutdown.is_set():
+            try:
+                self.check_schedule(server, shutdown)
+            except (OSError, RuntimeError, ValueError, sqlite3.Error) as exc:
+                print(f"Scheduled backup: {exc}", flush=True)
+            shutdown.wait(5)
+
+    def check_schedule(self, server, shutdown):
+        with self.lock:
+            if self.automatic_running or (self.status and self.status["running"]):
+                return
+            with database() as db:
+                schedule = read_backup_schedule(db)
+                if schedule["enabled"] and schedule["queue_identity"] != backup_queue_identity():
+                    db.execute("""UPDATE backup_schedule SET enabled=0, next_due=NULL, retry_at=NULL,
+                                  rotation_backup_id=NULL, last_error=? WHERE id=1""",
+                               ("The active queue folder changed. Review and save the backup schedule.",))
+                    return
+            now = time()
+            due = schedule["next_due"] is not None and schedule["next_due"] <= now
+            if (not schedule["enabled"] or (not due and not schedule["rotation_backup_id"])
+                    or (schedule["retry_at"] or 0) > now):
+                return
+            self.automatic_running = True
+            self.automatic_message = "Checking queue and backup destination."
+        try:
+            if server.pairing.active_jobs or server.pairing.pending_finalizations:
+                raise BackupDeferred("Waiting for rendering and pending delivery to finish.")
+            if schedule["rotation_backup_id"]:
+                finish_scheduled_rotation(schedule["rotation_backup_id"], schedule["retain_count"], shutdown)
+            else:
+                scheduled_backup(server, schedule, shutdown)
+        except BackupDeferred as exc:
+            with self.lock:
+                self.automatic_message = str(exc)
+        except (OSError, ValueError, sqlite3.Error, KeyError) as exc:
+            with self.lock:
+                self.automatic_message = ""
+            message = str(exc) if isinstance(exc, ValueError) else (
+                "The scheduled backup failed. Check the destination, access and free space.")
+            with database() as db:
+                db.execute("UPDATE backup_schedule SET last_error=?, retry_at=? WHERE id=1", (message, time() + 60))
+        else:
+            with self.lock:
+                self.automatic_message = ""
+        finally:
+            with self.lock:
+                self.automatic_running = False
+
+    def schedule_status(self):
+        with database() as db:
+            schedule = read_backup_schedule(db)
+        schedule.pop("folder_identity")
+        schedule.pop("rotation_backup_id")
+        schedule.pop("queue_identity")
+        with self.lock:
+            schedule.update(running=self.automatic_running, message=self.automatic_message)
+        schedule["overdue"] = bool(schedule["enabled"] and (schedule["next_due"] or 0) <= time())
+        return schedule
+
+    def list(self):
+        schedule = self.schedule_status()
+        with database() as db:
+            rows = [dict(row) for row in db.execute("""
+                SELECT id, path, created_at, scheduled_for, verified_at, retired_path
+                FROM managed_backups ORDER BY created_at DESC
+            """)]
+        for row in rows:
+            try:
+                if row["retired_path"] or row["scheduled_for"] is not None and row["verified_at"] is None:
+                    raise ValueError("Backup is awaiting verification or rotation recovery.")
+                manifest = read_backup_manifest(Path(row["path"]), row["id"])
+                row.update(state="ready", bytes=manifest["bytes"])
+            except (OSError, ValueError, KeyError):
+                row.update(state="unavailable")
+        return {"backups": rows, "schedule": schedule}
+
+
+MANAGED_BACKUPS = ManagedBackupOperations()
 
 
 def main(on_ready=None):
@@ -5184,6 +6578,8 @@ def main(on_ready=None):
         parser.error("Use a private DNS name or IPv4 address for --worker-advertised-host")
     try:
         with manager_lock(ROOT):
+            if (ROOT / BACKUP_MANIFEST).exists():
+                raise RuntimeError("Restore this managed backup to a new queue folder before opening it.")
             if (ROOT / COPY_MARKER).exists():
                 raise RuntimeError("The queue copy was interrupted. Restore to a new folder from a complete backup.")
             while serve_manager(options, blender, cycles_device, on_ready):
@@ -5231,6 +6627,7 @@ def serve_manager(options, blender, cycles_device, on_ready):
     with database() as db:
         queue_storage.migrate(db, renderer.MODULE_ID,
                               allow_untagged_jobs=not getattr(renderer, "REQUIRES_EXPLICIT_QUEUE", False))
+    recover_archives()
     recover_deleted_jobs()
     shutil.rmtree(ROOT / ".asset-incoming", ignore_errors=True)
     with database() as db:
@@ -5246,6 +6643,12 @@ def serve_manager(options, blender, cycles_device, on_ready):
         queue_storage.interrupt_attempts(db)
         queue_state.transition(db, "recover")
         worker_settings = list(db.execute("SELECT id, alias, pool, draining FROM worker_settings"))
+        historical_jobs = [row[0] for row in db.execute("""
+            SELECT jobs.id FROM jobs LEFT JOIN render_history ON render_history.job_id = jobs.id
+            WHERE jobs.state IN ('Complete', 'Finished') AND render_history.job_id IS NULL
+        """)]
+        for identifier in historical_jobs:
+            save_job_history(db, identifier)
     try:
         pairing.broker.worker_power = json.loads((ROOT / "worker-power.json").read_text(encoding="utf-8"))
     except FileNotFoundError:
@@ -5274,6 +6677,8 @@ def serve_manager(options, blender, cycles_device, on_ready):
                                                               shutdown, server.workstation), daemon=True)
     server.render_thread = render_thread
     render_thread.start()
+    backup_thread = threading.Thread(target=MANAGED_BACKUPS.run_schedule, args=(server, shutdown), daemon=True)
+    backup_thread.start()
     print(f"queuetie is running at http://127.0.0.1:{server.server_port}", flush=True)
     previous_signal = None
     if threading.current_thread() is threading.main_thread():
@@ -5290,6 +6695,7 @@ def serve_manager(options, blender, cycles_device, on_ready):
         shutdown.set()
         server.workstation.stop()
         render_thread.join(timeout=3)
+        backup_thread.join(timeout=1)
         server.server_close()
         server.team.stop()
         pairing.discovery_stop.set()

@@ -9,5 +9,10 @@
 | [005 Studio container and manager updates](005-studio-container-updates.md) | QNAP preview | Authenticate the studio dashboard and update the manager runtime without exposing the Docker socket. |
 | [006 Linux desktop queue-copy dialogs](006-linux-queue-backup-dialogs.md) | Implemented and tested on Ubuntu | Use an optional desktop dialog program with the shared stopped-queue copy service. |
 | [007 Delivery protection](007-delivery-protection.md) | 0.4 development | Create-only publication, explicit acceptance and Blender output check. |
+| [008 Queue cleanup](008-queue-cleanup.md) | Implemented, platform checks open | Use the same manager checks for automatic and manual cleanup. Keep legacy retention settings. |
+| [009 Persistent render history](009-render-history.md) | Implemented, platform checks open | Save compact per-job summaries that survive queue deletion. |
+| [010 Job archiving and delivery protection](010-job-archiving.md) | Implemented, platform checks open | Archive only after verified external delivery. Keep queue-only jobs intact. |
+| [011 Managed backups and guided restore](011-managed-backups.md) | Implemented, platform checks open | Verify a manual backup and restore it into a separate queue folder. |
+| [012 Idle backup scheduling and rotation](012-scheduled-backups.md) | Implemented, platform checks open | Defer due backups until idle and rotate only verified scheduled copies. |
 
 Revisit proposed decisions using the corresponding milestone evidence. Record any superseding decision and its compatibility impact.

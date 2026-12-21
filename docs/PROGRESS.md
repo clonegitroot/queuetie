@@ -1,5 +1,65 @@
 # Progress
 
+## Queue storage roadmap milestone 6 — Idle scheduled backups and rotation
+
+**Settings → Queue storage → Backups** offers an opt-in schedule with a seven-day interval and three retained scheduled copies by default. It shows the next due time, last success, overdue status and any backup or rotation problem. The manager waits for rendering, uploads and delivery recovery to settle and records one successful copy for a missed interval. Rotation follows successful verification and preserves manual backups and copies whose identity, contents or lock cannot be verified.
+
+**Evidence.** The macOS disposable farm test held a real worker grant over an overdue schedule, completed the frame, and verified one backup after it became idle. The rehearsal covered recovery after publication and before rotation, a simulated missing destination, the fourth-copy cutoff, and protection for manual, locked and altered copies. A stopped queue copy paused its inherited schedule while the original stayed enabled. The dashboard fixture verified saving a schedule and showing the overdue reason at desktop and mobile widths. Manual backup, restore and interrupted-copy regressions passed.
+
+**Migration and remaining checks.** Schema 4 adds the schedule and scheduled-copy metadata. Existing queues begin with scheduling off. Managed backups disable scheduling and clear their catalog on restore. A stopped queue copy also pauses scheduling when opened from its new folder. Rotation remains tied to the queue folder that created each backup. Windows, Linux and live NAS remain open as requested. Verify rotation on each native filesystem, including handling of a locked backup on Windows and reconnected shares. See [Idle backup scheduling and rotation](decisions/012-scheduled-backups.md).
+
+## Queue storage roadmap milestone 5 — Managed backups and guided restore
+
+The queue host dashboard now creates manual backups from an idle queue in **Settings → Queue storage → Backups**. The catalog shows the size and availability of registered copies. Verify a copy and restore it into a new folder. If the original queue and catalog are gone, check the managed backup by folder path or restore it with the stopped-copy command. The new folder is ready for an explicit queue switch.
+
+**Evidence.** macOS tests backed up a disposable queue with queue-only frames, a queue-owned delivery path, shared asset links, and archived Analytics history. The restored manager rendered a fresh job, and the original external delivery kept its bytes. Tests also recovered a moved backup, rejected a changed file, simulated full disk and manager loss during publication, and verified the existing stopped-copy command. Chromium exercised creation and guided restore at desktop and mobile widths.
+
+**Migration and remaining checks.** Schema 4 adds a backup catalog. Backups preserve queue access settings and need private storage. Managed backup verification requires a compatible renderer and manager. External outputs need separate backups. Windows, Linux, and live NAS verification remain open. Automatic idle scheduling and rotation are the next milestone. See [Managed backups and guided restore](decisions/011-managed-backups.md).
+
+## Queue storage roadmap milestone 4 — Job archiving and delivery protection
+
+Queue administrators can archive one job through **Job actions** or review a selection in **Settings → Queue storage**. Jobs with rendered frames inside the queue show **Queue only** in the list and Board and can be found through the matching filter. Manual and automatic archiving skip those jobs in full. Changed, missing and unverifiable deliveries are also skipped. A verified archive releases saved project inputs and unpinned snapshot assets while retaining the job, delivery references and Analytics.
+
+**Evidence.** macOS tests covered the automatic cutoff, suspended legacy deletion, a mixed bulk selection, a simulated unavailable destination, changed delivery checksums, shared asset pins and manager termination before and after archive commit. The skipped queue-only job remained rerenderable. A disposable Blender run preserved all eight external PNG and queue-only OpenEXR frame hashes. Only the externally delivered job was archived. Chromium verified the badges, filter and bulk preview on desktop and mobile.
+
+**Migration and remaining checks.** New queues default to archiving eligible accepted jobs after 30 days. Existing queues require review of their archive interval. Schema 4 adds archive timestamps and settings. See [Job archiving and delivery protection](decisions/010-job-archiving.md) for rollback details. Windows and Linux remain open as requested, along with verification on a live NAS during disconnection and large-queue archive timing.
+
+## Queue storage roadmap milestone 3 — Analytics and persistent render history
+
+Settings → Analytics shows period and lifetime totals, monthly trends, worker contributions and searchable job history for the selected queue. Worker time is summed across machines. The history shows elapsed time separately and counts reused frames separately from new renders. Reports identify older frames without a known origin and records with missing dates or timing.
+
+**Evidence.** macOS tests verified two concurrent workers contribute two worker-hours during one elapsed hour. The unit fixtures cover a UTC month boundary, repeat saves, partial historical data and case-insensitive search. In a disposable manager, startup rebuilt history for a surviving job, a requeue reused two frames without inflating the rendered count, and deleting the original preserved its name and statistics across restart. The two retained frame checksums matched. Dashboard tests covered desktop and mobile, and manager tests verified administrator access and queue forwarding.
+
+**Migration and remaining checks.** Schema 4 adds a separate summary table and date index. The manager backfills available completed jobs and cannot recover jobs removed before Analytics existed. The table stores no project payload, output path or media. Native Windows and Linux remain open as agreed. Archiving remains a later milestone and must preserve these summaries. See [Persistent render history](decisions/009-render-history.md) for compatibility details.
+
+## Queue storage roadmap milestone 2 — Automatic and manual cleanup
+
+Settings → Queue storage now has separate schedules for render scratch and unused assets, plus a manual preview with category and age controls. The preview shows estimated reclaimable space and why files were kept. The manager rechecks the approved file list before removal and reports the result. A manual run leaves both schedules intact.
+
+Automatic and manual cleanup share the same eligibility rules. They retain active work, incomplete transfers, receipts, publication journals, output references, linked assets and unknown files. This stage handles recognized direct files under inactive work folders and old unpinned cache files. Nested scratch, logs and other previews remain outside the cleanup policy.
+
+**Evidence.** On macOS with Python 3.12, storage and asset unit tests, targeted farm tests, dashboard worker tests and Chromium checks at desktop and mobile widths passed. An output reference added after preview invalidated the approval. Cleanup skipped an interrupted upload and its stale grant was rejected after restart. A manager stopped after the first unlink resumed with a fresh preview and preserved the published frame. A disposable Cycles render queue reclaimed the predicted 233,472 bytes and all eight PNG and OpenEXR checksums matched after cleanup.
+
+**Migration and remaining checks.** Existing scratch retention is preserved and scheduled asset cleanup starts off for existing queues. Both schedules default to seven days on fresh queues. The schema remains at version 4 and records the new asset interval in an additive column. See [Queue cleanup](decisions/008-queue-cleanup.md) for rollback notes. Native Windows and Linux remain open as agreed. Cleanup on a network volume and at large queue scale still needs verification, so this milestone remains open.
+
+## Queue storage roadmap milestone 1 — Storage visibility (open)
+
+Settings → Queue storage now lets queue administrators scan the selected queue. A background manager task reports free space, allocated file bytes where available, a category breakdown, scan time and a conservative estimate under the existing scratch policy. It counts hard-linked assets once and excludes links and other volumes. Partial inventories suppress reclaim estimates. The scan does not change policy, delete files or traverse external output folders.
+
+**Evidence.** Python 3.12 unit tests and macOS disposable farm checks passed for the scan, dispatch during a held scan, manager restart, existing retention and workstation queue routing. Chromium checks cover desktop and touch widths. A synthetic macOS fixture with 50 jobs, 10,000 frame and scratch files and one shared 8 MiB asset accounted for 255,787,008 allocated bytes, matching an independent device and inode inventory. Temporary files made up 163,840,000 bytes, which were eligible in the fixture. The inventory pass took 0.21 seconds. This fixture establishes neither production usage nor actual space freed.
+
+**Blender workload.** On macOS, two jobs rendered a generated Cycles scene to four external PNGs and four queue-owned OpenEXRs. The scan estimated 233,472 bytes reclaimable from disposable scratch. Running the existing manual cleanup reduced both counted queue usage and observed drive usage by that amount. All eight delivered frame hashes matched before the scan and after cleanup. The manager scan took 0.004 seconds for this fixture.
+
+**Network volume.** A disposable folder on a mounted SMB share contained 117,760 allocated bytes, including 17,408 bytes of scratch. The scan matched the independent allocation totals and preserved all fixture contents. This share refused hard links, so network hard-link accounting still needs a compatible share. The fixture did not run a manager or remove scratch on the share.
+
+**Migration and remaining checks.** No database migration or changes to saved settings are required. The estimate covers the current scratch policy. Managed backup sizes will be shown when backup registration exists. File metadata uses a direct non-following stat so Windows can supply volume and hard-link identity. Native Windows and Linux verification remain open. No Windows VM was running and no local Linux test runtime was available. The milestone remains open. Cleanup policy changes, archiving, Analytics and managed backups belong to later milestones.
+
+## queuetie 0.5.0 stable
+
+Published [0.5.0](https://github.com/clonegitroot/queuetie/releases/tag/v0.5.0) from `c3cb1cfb14c468c2847c556b53b50e3776095e1f`. All five [GitHub validation jobs](https://github.com/clonegitroot/queuetie/actions/runs/50647271166) passed. Downloaded and verified all nine packaged assets against the published checksums. The 0.4.18 updater detected 0.5.0, and a disposable upgrade and rollback rehearsal used the same studio runtime contents as the release.
+
+The release includes verified delivery, optional macOS source SMB publication, queue isolation, shorter requeue transactions, and the Smart scheduler fix for a newly free manager. The exact candidate passed local Blender mapped-output, mounted SMB recovery, and desktop and emulated mobile dashboard checks. The public README and both Vibes locales now point to 0.5.0.
+
 ## Smart and Super Smart can use a newly free manager
 
 An eligible job on Auto can now consider the manager as a helper even if another job occupied the manager during dispatch. The existing handoff compares predicted savings against reload cost, respects higher priority work, and replans after a frame publishes. When the current allocation has no manager timing, the offer uses the same conservative estimate as other unmeasured helpers. Worker assignments and the queue schema need no migration.

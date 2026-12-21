@@ -6,6 +6,16 @@ Run from the source directory. Use Python 3.12 for CI parity. The farm tests bin
 
 With Playwright and its Chromium engine installed, run `python3 tests/check-dashboard-queue-isolation.py` to exercise queue switching with delayed replies at desktop and touch-emulated mobile widths. The browser test uses fictional responses. The workstation integration test covers actual request routing with disposable queues.
 
+For Settings → Queue storage, run `python3 tests/test_queue_storage.py -v` and `python3 tests/test_farm.py FarmTest.test_storage_scan_runs_in_background_while_manager_dispatches FarmTest.test_manager_restart_and_scratch_retention -v`. The inventory tests check shared files, links outside the queue and partial scans. The farm tests hold a scan open while a render completes, then check the estimate against allocated scratch space and confirm the scan preserves render and scratch files. The dashboard queue isolation check also verifies that storage totals reset on queue switch at both widths.
+
+When checking on another filesystem, compare a disposable queue with an independent inventory of regular files on its volume. Count each hard-linked file once. Include queue frames, shared assets and abandoned scratch. Record the platform, filesystem, counted bytes, partial results and scan time. Validate separately that the reported estimate matches space freed by the applicable cleanup policy. Some filesystems report apparent file sizes or count shared extents individually.
+
+Run `python3 tests/test_farm.py FarmTest.test_storage_cleanup_preview_protects_outputs_and_pins_and_preserves_schedule FarmTest.test_interrupted_cleanup_can_resume_without_touching_delivered_frames FarmTest.test_single_frame_upload_restart_and_replay_preserve_authoritative_bytes -v`. The fixtures add an output reference after a preview, interrupt the manager after the first unlink, and hold a worker upload open during a preview. Compare delivered bytes and check that replaying a stale worker grant fails. The dashboard queue isolation check covers preview, confirmation, and queue routing at desktop and mobile widths.
+
+For Settings → Analytics, run `python3 tests/test_queue_storage.py -v` and `python3 tests/test_farm.py FarmTest.test_render_history_keeps_deleted_jobs_and_does_not_count_reused_frames_as_new FarmTest.test_roles_and_revocable_worker_pairing FarmTest.test_a_workstation_runs_the_dashboard_and_helps_another_queue -v`. The tests cover time across concurrent workers, UTC month boundaries, repeated migration, reused frames, historical names after deletion and role enforcement. The browser queue isolation check exercises the month chart, date filters, search and selected queue on desktop and mobile.
+
+For archive protection, run `python3 tests/test_farm.py FarmTest.test_archive_automatically_keeps_queue_only_jobs_and_verifies_delivery FarmTest.test_archive_bulk_skips_queue_only_and_changed_deliveries FarmTest.test_archive_manager_restart_restores_uncommitted_inputs_and_retires_committed_inputs -v`. These fixtures cover the archive schedule, mixed selections, changed and unavailable deliveries, shared assets and restart on both sides of the archive commit. The dashboard queue isolation check exercises the Queue only badge and filter, then confirms that only verified selected jobs are submitted for archiving.
+
 Run `PYTHONPATH=tests python3 -m unittest test_requeue_recovery` on a host that allows loopback listeners. This holds frame verification past the original worker lease, checks renewals and delivery, and interrupts the manager during preparation and after folder promotion. It also checks that a retained EXR reference resolves after promotion.
 
 ```sh
@@ -175,6 +185,10 @@ For passcode pairing, select a trusted manager from the launcher and match the r
 
 ## Rehearse a stopped-queue restore
 
+For managed backups, run `python3 tests/test_farm.py FarmTest.test_managed_backup_restores_queue_frames_assets_history_and_renders FarmTest.test_manual_backup_refuses_active_render FarmTest.test_backup_copies_never_expose_unfinished_queues FarmTest.test_stopped_queue_copy_preserves_hardlinks_and_existing_destination -v`. The rehearsal checks queue-owned frame bytes, archived history, shared asset links, moved backup recovery, a fresh render on the restored queue, and rejection of changed or interrupted copies. Compare the original external delivery bytes after the run. The dashboard queue isolation check covers manual creation and guided restore on desktop and mobile.
+
+Run `python3 tests/test_farm.py FarmTest.test_scheduled_backups_wait_recover_and_rotate_only_verified_copies -v` for the automatic schedule. The fixture models a worker holding a grant at an overdue time, missing several intervals, restarting after publication and before rotation, and losing the destination temporarily. It checks that a fourth verified copy retires only the oldest eligible copy and that manual, changed, and locked copies stay in place. The dashboard queue isolation check covers saving a schedule and displaying an overdue reason.
+
 For the packaged Windows launcher, the native installer job runs
 `--queue-copy-check` with a disposable original, backup and restore, verifies
 SQLite and frame bytes, and starts the restored queue. The desktop entry and
@@ -328,11 +342,12 @@ workload, transfer throughput, and remote worker scaling need separate runs.
 
 ## Queue storage checks
 
-Run `python3 tests/test_farm.py FarmTest.test_retention_expires_accepted_jobs_and_preserves_delivery -v`.
-Use a disposable accepted render and a render awaiting review. Compare delivered
-file bytes and timestamps before and after the manager restarts and expires
-only the accepted job. Exercise the folder picker while stopped, then verify the
-next launch reports the selected path. Keep the original queue for rollback.
+Run `python3 tests/test_farm.py FarmTest.test_archive_automatically_keeps_queue_only_jobs_and_verifies_delivery -v`.
+Use an externally delivered accepted render, a queue-only accepted render, and a
+render awaiting review. Compare delivered file bytes before and after the manager
+restarts. Confirm only the verified and accepted external job archives. Exercise
+the folder picker while stopped, then verify the next launch reports the selected
+path. Keep the original queue for rollback.
 
 ### 0.4 delivery stalls
 

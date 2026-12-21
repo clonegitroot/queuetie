@@ -279,6 +279,299 @@ class FarmTest(unittest.TestCase):
     def job(self, identifier):
         return next(job for job in self.request("/jobs") if job["id"] == identifier)
 
+    def backup_operation(self, action, **values):
+        operation = self.request("/managed-backups", "backup", action=action, **values)["operation"]
+
+        def finished():
+            state = self.request("/managed-backups", operation=operation)
+            return state if not state["running"] else None
+
+        return self.until(finished)
+
+    def test_managed_backup_restores_queue_frames_assets_history_and_renders(self):
+        self.start_bars_batch()
+        queue = Path(self.environment["QUEUETIE_DATA"])
+        internal = self.submit_bars(2)
+        mapped = self.submit_bars(1, str(queue / "inside-output" / "frame-####.png"))
+        delivered = self.submit_bars(1, str(self.root / "external" / "frame-####.png"))
+        for job in (internal, mapped, delivered):
+            self.until(lambda job=job: self.job(job)["state"] == "Complete")
+        archive = self.archive_operation([delivered])[0]
+        self.assertEqual(self.archive_operation([delivered], [archive["token"]])[0]["status"], "archived")
+        frames = {path.name: path.read_bytes() for path in (queue / internal).glob("frame_*.png")}
+        external = next((self.root / "external").glob("*.png"))
+        external_bytes = external.read_bytes()
+        store = queue / ".assets"
+        store.mkdir()
+        blob = store / ("a" * 64)
+        blob.write_bytes(b"fixture shared data")
+        pins = queue / internal / "asset-files"
+        pins.mkdir()
+        os.link(blob, pins / blob.name)
+        original_backup = self.root / "older-copy"
+        original_backup.mkdir()
+        self.assertFalse(self.request("/managed-backups")["backups"])
+        backup = self.root / "managed-copy"
+        created = self.backup_operation("create", destination=str(backup))
+        self.assertNotIn("error", created, created)
+        self.assertGreater(created["bytes"], 0)
+        saved = self.request("/managed-backups")["backups"]
+        self.assertEqual([(entry["path"], entry["state"]) for entry in saved], [(str(backup.resolve()), "ready")])
+        identifier = saved[0]["id"]
+        self.assertNotIn("error", self.backup_operation("verify", id=identifier))
+        original_hash = hashlib.sha256((backup / "queue.sqlite").read_bytes()).hexdigest()
+
+        damaged = next((backup / internal).glob("*.png"))
+        original = damaged.read_bytes()
+        damaged.write_bytes(b"damaged")
+        bad_destination = self.root / "damaged-restore"
+        self.assertIn("error", self.backup_operation("restore", id=identifier, destination=str(bad_destination)))
+        self.assertFalse(bad_destination.exists())
+        damaged.write_bytes(original)
+        restored = self.root / "restored"
+        result = self.backup_operation("restore", id=identifier, destination=str(restored))
+        self.assertNotIn("error", result, result)
+        self.assertEqual((result["jobs"], result["history"]), (3, 3))
+        self.assertTrue(os.path.samefile(restored / ".assets" / blob.name,
+                                         restored / internal / "asset-files" / blob.name))
+        self.assertEqual({name: (restored / internal / name).read_bytes() for name in frames}, frames)
+        self.assertEqual(hashlib.sha256((backup / "queue.sqlite").read_bytes()).hexdigest(), original_hash)
+        self.assertTrue(self.job(delivered)["archived_at"])
+        rebased = (restored / mapped / "frame_0001.output").read_text()
+        self.assertEqual(Path(rebased), restored.resolve() / "inside-output" / "frame-0001.png")
+        self.assertEqual(Path(rebased).read_bytes(), (queue / "inside-output" / "frame-0001.png").read_bytes())
+
+        self.stop_process(self.manager)
+        offline = self.root / "offline-recovery"
+        moved = backup.rename(self.root / "moved-managed-backup")
+        subprocess.run([sys.executable, PROJECT / "queuetie.py", "--copy-queue-to", offline],
+                       env=self.environment | {"QUEUETIE_DATA": str(moved)}, check=True, timeout=15)
+        self.assertTrue((offline / internal / "frame_0001.png").is_file())
+        self.assertEqual(Path((offline / mapped / "frame_0001.output").read_text()),
+                         offline.resolve() / "inside-output" / "frame-0001.png")
+        self.environment["QUEUETIE_DATA"] = str(restored)
+        self.manager = self.start_manager()
+        history = self.request("/render-analytics", period="all")
+        self.assertEqual(history["totals"]["rendered_frames"], 4)
+        self.assertFalse(self.request("/managed-backups")["backups"])
+        self.assertNotIn("error", self.backup_operation("verify", source=str(moved)))
+        new = self.submit_bars(1)
+        self.until(lambda: self.job(new)["state"] == "Complete")
+        self.assertTrue((restored / new / "frame_0001.png").is_file())
+        self.assertFalse((queue / new).exists())
+        self.assertEqual(external.read_bytes(), external_bytes)
+
+    def test_manual_backup_refuses_active_render(self):
+        self.start_bars_batch(remote_only=True)
+        self.worker_request("/claim", batch=True)
+        job = self.submit_bars(1)
+        grant = self.until(lambda: self.worker_request("/claim", batch=True))
+        destination = self.root / "busy-copy"
+        result = self.backup_operation("create", destination=str(destination))
+        self.assertIn("pending delivery", result["error"])
+        self.assertFalse(destination.exists())
+        self.worker_request(f"/frame/{grant['token']}/1", render_image(16, 16, 1), batch=True, seconds=2)
+        self.until(lambda: self.job(job)["state"] == "Complete")
+        self.assertNotIn("error", self.backup_operation("create", destination=str(destination)))
+
+    def test_scheduled_backups_wait_recover_and_rotate_only_verified_copies(self):
+        from queuetie import manager_lock
+
+        self.start_bars_batch(remote_only=True)
+        queue = Path(self.environment["QUEUETIE_DATA"])
+        folder = self.root / "scheduled"
+        folder.mkdir()
+        manual = folder / "my-manual-copy"
+        self.assertNotIn("error", self.backup_operation("create", destination=str(manual)))
+
+        def status():
+            return self.request("/managed-backups", status=1)
+
+        def scheduled():
+            return [row for row in self.request("/managed-backups")["backups"]
+                    if row["scheduled_for"] is not None and row["verified_at"] is not None]
+
+        self.assertEqual((status()["enabled"], status()["interval_days"], status()["retain_count"]), (0, 7, 3))
+        with self.assertRaises(HTTPError) as rejected:
+            self.request("/managed-backups", "backup", action="schedule", enabled=1, interval=7, retain=3, folder=str(queue))
+        with rejected.exception as response:
+            self.assertEqual(response.code, 409)
+        self.request("/managed-backups", "backup", action="schedule", enabled=1, interval=7, retain=3, folder=str(folder))
+
+        def set_due(stamp=None):
+            stamp = stamp if stamp is not None else time.time() - 1
+            with closing(sqlite3.connect(queue / "queue.sqlite")) as db, db:
+                db.execute("UPDATE backup_schedule SET next_due=?, retry_at=NULL WHERE id=1", (stamp,))
+            return stamp
+
+        def wait_backup(due):
+            self.until(lambda: not (current := status())["running"] and current["next_due"] > due, timeout=16)
+
+        self.worker_request("/claim", batch=True)
+        job = self.submit_bars(1)
+        grant = self.until(lambda: self.worker_request("/claim", batch=True))
+        missed = set_due(time.time() - 15 * 86400)
+        self.until(lambda: status()["overdue"] and "rendering" in status()["message"], timeout=12)
+        self.assertFalse(scheduled())
+        self.assertEqual(self.job(job)["state"], "Rendering")
+        image = render_image(16, 16, 1)
+        self.worker_request(f"/frame/{grant['token']}/1", image, batch=True, seconds=2)
+        self.until(lambda: self.job(job)["state"] == "Complete")
+        wait_backup(missed)
+        first = scheduled()[0]
+        self.assertEqual(first["scheduled_for"], missed)
+        self.assertEqual((queue / job / "frame_0001.png").read_bytes(), image)
+        self.assertGreater(status()["next_due"], time.time() + 6 * 86400)
+
+        # Model interruption after publishing a copy but before recording success.
+        self.stop_process(self.manager)
+        with closing(sqlite3.connect(queue / "queue.sqlite")) as db, db:
+            db.execute("UPDATE managed_backups SET verified_at=NULL, verification=NULL WHERE id=?", (first["id"],))
+            db.execute("UPDATE backup_schedule SET next_due=?, last_success=NULL WHERE id=1", (missed,))
+        self.manager = self.start_manager()
+        wait_backup(missed)
+        self.assertEqual([row["id"] for row in scheduled()], [first["id"]])
+
+        for _ in range(2):
+            wait_backup(set_due())
+        previous = {row["id"]: Path(row["path"]) for row in scheduled()}
+        self.assertEqual(len(previous), 3)
+        unavailable = folder.rename(self.root / "disconnected-scheduled")
+        fourth = set_due()
+        self.until(lambda: status()["retry_at"] is not None, timeout=12)
+        self.assertIn("failed", status()["last_error"])
+        self.assertEqual(status()["next_due"], fourth)
+        self.assertTrue(all((unavailable / path.name).is_dir() for path in previous.values()))
+        unavailable.rename(folder)
+        set_due(fourth)
+        wait_backup(fourth)
+        self.assertFalse(previous[first["id"]].exists())
+        self.assertTrue(all(path.exists() for key, path in previous.items() if key != first["id"]))
+        self.assertEqual(len(scheduled()), 3)
+        self.assertTrue(manual.is_dir())
+
+        oldest = min(scheduled(), key=lambda row: row["scheduled_for"])
+        protected = Path(oldest["path"])
+        with manager_lock(protected):
+            wait_backup(set_due())
+            self.assertTrue(protected.is_dir())
+            self.assertIn("Rotation kept", status()["last_error"])
+            durable_due = status()["next_due"]
+            newest = max(scheduled(), key=lambda row: row["scheduled_for"])
+            self.stop_process(self.manager)
+            with closing(sqlite3.connect(queue / "queue.sqlite")) as db, db:
+                db.execute("UPDATE backup_schedule SET rotation_backup_id=?, last_error=NULL WHERE id=1", (newest["id"],))
+            self.manager = self.start_manager()
+            self.until(lambda: "Rotation kept" in (status()["last_error"] or ""), timeout=12)
+            self.assertEqual(status()["next_due"], durable_due)
+            self.assertTrue(protected.is_dir())
+        (protected / "queue.sqlite").write_bytes(b"changed by fixture")
+        wait_backup(set_due())
+        self.assertEqual((protected / "queue.sqlite").read_bytes(), b"changed by fixture")
+        self.assertTrue(manual.is_dir())
+        active_backups = [row for row in scheduled() if row["id"] != oldest["id"]]
+        self.assertEqual(len(active_backups), 3)
+        with closing(sqlite3.connect(Path(active_backups[0]["path"]) / "queue.sqlite")) as db:
+            self.assertEqual(db.execute("SELECT enabled, next_due FROM backup_schedule").fetchone(), (0, None))
+        self.stop_process(self.manager)
+        clone = self.root / "stopped-copy"
+        subprocess.run([sys.executable, PROJECT / "queuetie.py", "--copy-queue-to", clone],
+                       env=self.environment, check=True, timeout=15)
+        self.environment["QUEUETIE_DATA"] = str(clone)
+        self.manager = self.start_manager()
+        self.until(lambda: not status()["enabled"])
+        self.assertIn("active queue folder changed", status()["last_error"])
+        with closing(sqlite3.connect(queue / "queue.sqlite")) as db:
+            self.assertEqual(db.execute("SELECT enabled FROM backup_schedule").fetchone(), (1,))
+        self.request("/managed-backups", "backup", action="schedule", enabled=0, interval=7, retain=3)
+        self.assertFalse(status()["enabled"])
+
+    def test_backup_copies_never_expose_unfinished_queues(self):
+        self.start_bars_batch()
+        job = self.submit_bars(1)
+        self.until(lambda: self.job(job)["state"] == "Complete")
+        original = Path(self.environment["QUEUETIE_DATA"]) / job / "frame_0001.png"
+        frames = original.read_bytes()
+        bootstrap = """
+import errno
+import os
+from pathlib import Path
+import runpy
+import shutil
+
+copy = shutil.copy2
+rename = Path.rename
+phase = os.environ["BACKUP_PHASE"]
+
+def fail_copy(source, destination, *args, **kwargs):
+    if phase == "no_space" and Path(destination).name == "frame_0001.png":
+        raise OSError(errno.ENOSPC, "fixture disk full")
+    return copy(source, destination, *args, **kwargs)
+
+def crash_during_publish(path, destination):
+    result = rename(path, destination)
+    if phase == "publish" and result.parent.name == "interrupted-backup":
+        os._exit(79)
+    return result
+
+shutil.copy2 = fail_copy
+Path.rename = crash_during_publish
+runpy.run_path("queuetie.py", run_name="__main__")
+"""
+        destination = self.root / "interrupted-backup"
+        self.stop_process(self.manager)
+        self.manager = self.start_manager({"BACKUP_PHASE": "no_space"}, bootstrap)
+        self.assertIn("error", self.backup_operation("create", destination=str(destination)))
+        self.assertFalse(destination.exists())
+        self.assertEqual(original.read_bytes(), frames)
+        self.stop_process(self.manager)
+        self.manager = self.start_manager({"BACKUP_PHASE": "publish"}, bootstrap)
+        self.request("/managed-backups", "backup", action="create", destination=str(destination))
+        self.assertEqual(self.manager.wait(timeout=10), 79)
+        self.assertTrue((destination / ".queue-copy-incomplete").is_file())
+        self.manager = self.start_manager()
+        self.assertEqual(self.request("/managed-backups")["backups"][0]["state"], "unavailable")
+        self.assertIn("error", self.backup_operation("verify", source=str(destination)))
+        self.assertEqual(original.read_bytes(), frames)
+        self.assertNotIn("error", self.backup_operation("create", destination=str(self.root / "retry-backup")))
+
+    def test_render_history_keeps_deleted_jobs_and_does_not_count_reused_frames_as_new(self):
+        job = self.submit("Analytics example", end=2)
+        self.until(lambda: self.job(job)["state"] == "Complete")
+        report = self.request("/render-analytics", period="all")
+        self.assertEqual(report["totals"]["rendered_frames"], 2)
+        self.assertEqual(report["totals"]["timed_frames"], 2)
+        self.assertEqual(report["totals"]["completed_jobs"], 1)
+        self.assertEqual(report["jobs"][0]["name"], "Analytics example")
+        folder = self.root / "queue" / job
+        hashes = {path.name: hashlib.sha256(path.read_bytes()).hexdigest() for path in folder.glob("frame_*.png")}
+
+        self.stop_process(self.manager)
+        with closing(sqlite3.connect(self.root / "queue" / "queue.sqlite")) as db, db:
+            db.execute("DROP TABLE render_history")
+        self.manager = self.start_manager()
+        self.assertEqual(self.request("/render-analytics", period="all")["totals"], report["totals"])
+
+        replacement = self.request("/requeue", "requeue", id=job, start=1, end=2, output_policy="keep")["id"]
+        self.until(lambda: self.job(replacement)["state"] == "Complete")
+        self.assertTrue(self.request("/delete-job", "delete", id=job)["ok"])
+        self.assertFalse(folder.exists())
+        self.stop_process(self.manager)
+        self.manager = self.start_manager()
+        report = self.request("/render-analytics", period="all", search="analytics")
+        self.assertEqual(report["count"], 2)
+        self.assertEqual(report["totals"]["completed_jobs"], 2)
+        self.assertEqual(report["totals"]["rendered_frames"], 2)
+        self.assertEqual(report["totals"]["reused_frames"], 2)
+        self.assertEqual(report["totals"]["timed_frames"], 2)
+        deleted = next(row for row in report["jobs"] if row["job_id"] == job)
+        self.assertTrue(deleted["deleted"])
+        self.assertEqual(deleted["workers"][0]["name"], "Manager")
+        kept_folder = self.root / "queue" / replacement
+        self.assertEqual({path.name: hashlib.sha256(path.read_bytes()).hexdigest()
+                          for path in kept_folder.glob("frame_*.png")}, hashes)
+        self.assertNotIn(str(self.root), json.dumps(report))
+
     def save_network(self, settings, *, action=True):
         headers = {"Content-Type": "application/json", **self.gateway_headers}
         if action:
@@ -583,39 +876,159 @@ class FarmTest(unittest.TestCase):
         self.assertEqual(self.job(failed_partial)["frames"], [frame.name])
         self.assertEqual((frame.read_bytes(), frame.stat().st_mtime_ns), snapshot)
 
-    def test_retention_expires_accepted_jobs_and_preserves_delivery(self):
+    def archive_operation(self, identifiers, tokens=()):
+        values = {"ids": ",".join(identifiers)}
+        if tokens:
+            values["tokens"] = ",".join(tokens)
+        operation = self.request("/job-archive", "archive", **values)["id"]
+
+        def finished():
+            state = self.request("/job-archive", operation=operation)
+            return state if not state["running"] else None
+
+        return self.until(finished)["jobs"]
+
+    def test_archive_automatically_keeps_queue_only_jobs_and_verifies_delivery(self):
         self.start_bars_batch()
-        destination = self.root / "delivery" / "render-####.png"
-        finished = self.submit_bars(1, str(destination))
-        self.until(lambda: self.job(finished)["state"] == "Complete")
-        rendered = self.job(finished)
-        self.assertGreater(rendered["render_started_at"], 0)
-        self.assertGreaterEqual(rendered["render_ended_at"], rendered["render_started_at"])
-        self.request("/queue-action", "queue", id=finished, action="accept")
-        accepted = self.job(finished)
-        self.assertEqual(accepted["render_ended_at"], rendered["render_ended_at"])
-        self.assertGreater(accepted["finished_at"], 0)
-        self.assertEqual(accepted["finished_at"], accepted["accepted_at"])
-        review = self.submit_bars(1)
-        self.until(lambda: self.job(review)["state"] == "Complete")
-        self.assertEqual(self.request("/render-settings")["finished_days"], 0)
-        self.request("/job-retention", "settings", days=1)
+        output = self.root / "delivery" / "render-####.png"
+        external = self.submit_bars(1, str(output))
+        internal = self.submit_bars(1)
+        review = self.submit_bars(1, str(self.root / "review" / "frame-####.png"))
+        for job in (external, internal, review):
+            self.until(lambda job=job: self.job(job)["state"] == "Complete")
+        for job in (external, internal):
+            self.request("/queue-action", "queue", id=job, action="accept")
         queue = Path(self.environment["QUEUETIE_DATA"])
-        delivered = next(destination.parent.glob("*.png"))
-        original = delivered.read_bytes(), delivered.stat().st_mtime_ns
+        delivered = next(output.parent.glob("*.png"))
+        queue_frame = queue / internal / "frame_0001.png"
+        original, only_copy = delivered.read_bytes(), queue_frame.read_bytes()
+        self.assertEqual(self.job(internal)["archive_status"], "queue_only")
+        self.assertEqual(self.request("/render-settings")["archive_days"], 30)
         self.stop_process(self.manager)
         old = time.time() - 3 * 86400
         (queue / "job-retention.json").write_text(json.dumps([1, old]))
         with closing(sqlite3.connect(queue / "queue.sqlite")) as db, db:
-            db.execute("UPDATE jobs SET accepted_at=? WHERE id=?", (old, finished))
-        for job in (finished, review):
-            os.utime(queue / job, (old, old))
+            db.execute("UPDATE render_settings SET archive_after_days=NULL, archive_policy_since=NULL")
+            db.executemany("UPDATE jobs SET accepted_at=? WHERE id=?", [(old, external), (old, internal)])
         self.manager = self.start_manager()
-        self.until(lambda: not (queue / finished).exists())
-        self.assertEqual(self.job(review)["state"], "Complete")
-        self.assertEqual((delivered.read_bytes(), delivered.stat().st_mtime_ns), original)
+        settings = self.request("/render-settings")
+        self.assertIsNone(settings["archive_days"])
+        self.assertEqual(settings["legacy_finished_days"], 1)
+        self.assertTrue((queue / external / "scene.json").exists())
+        self.assertTrue((queue / internal / "scene.json").exists())
+        self.request("/job-retention", "settings", days=1)
+        self.stop_process(self.manager)
+        with closing(sqlite3.connect(queue / "queue.sqlite")) as db, db:
+            db.execute("UPDATE render_settings SET archive_policy_since=?", (old,))
+        self.manager = self.start_manager()
+        self.until(lambda: self.job(external)["archived_at"])
+        self.assertIsNone(self.job(internal)["archived_at"])
+        self.assertIsNone(self.job(review)["archived_at"])
+        self.assertEqual(self.job(internal)["archive_status"], "queue_only")
+        self.assertTrue((queue / internal / "scene.json").exists())
+        self.assertFalse((queue / external / "scene.json").exists())
+        self.assertEqual((delivered.read_bytes(), queue_frame.read_bytes()), (original, only_copy))
+        record = self.request("/render-analytics", period="all")
+        self.assertIn(external, [item["job_id"] for item in record["jobs"]])
 
-    @unittest.skipUnless(shutil.which("openssl"), "Automatic HTTPS requires OpenSSL")
+    def test_archive_bulk_skips_queue_only_and_changed_deliveries(self):
+        self.start_bars_batch()
+        external = self.submit_bars(2, str(self.root / "verified" / "frame-####.png"))
+        changed = self.submit_bars(1, str(self.root / "changed" / "frame-####.png"))
+        offline = self.submit_bars(1, str(self.root / "offline" / "frame-####.png"))
+        internal = self.submit_bars(1)
+        for job in (external, changed, offline, internal):
+            self.until(lambda job=job: self.job(job)["state"] == "Complete")
+        (self.root / "offline").rename(self.root / "unmounted-fixture")
+        queue = Path(self.environment["QUEUETIE_DATA"])
+        store = queue / ".assets"
+        store.mkdir()
+        pins = queue / external / "asset-files"
+        pins.mkdir()
+        unshared, shared = (store / ("a" * 64), store / ("b" * 64))
+        for asset in (unshared, shared):
+            asset.write_bytes(b"fixture asset")
+            os.link(asset, pins / asset.name)
+        os.link(shared, queue / internal / "asset-pin")
+        paths = sorted((self.root / "verified").glob("*.png"))
+        digests = {path: hashlib.sha256(path.read_bytes()).hexdigest() for path in paths}
+        preview = self.archive_operation([external, internal, changed, offline])
+        self.assertEqual([row["status"] for row in preview], ["ready", "queue_only", "ready", "unverified"], preview)
+        changed_frame = next((self.root / "changed").glob("*.png"))
+        changed_frame.write_bytes(b"replaced externally")
+        ready = [row for row in preview if row["status"] == "ready"]
+        result = self.archive_operation([row["id"] for row in ready], [row["token"] for row in ready])
+        self.assertEqual([row["status"] for row in result], ["archived", "unverified"], result)
+        self.assertEqual(self.job(changed)["archive_status"], "unverified")
+        self.assertEqual(self.job(internal)["archive_status"], "queue_only")
+        self.assertTrue((queue / changed / "scene.json").is_file())
+        self.assertTrue((queue / offline / "scene.json").is_file())
+        self.assertTrue((queue / internal / "scene.json").is_file())
+        self.assertFalse((queue / external / "scene.json").exists())
+        self.assertFalse(pins.exists())
+        self.assertFalse(unshared.exists())
+        self.assertEqual(shared.read_bytes(), b"fixture asset")
+        self.assertEqual({path: hashlib.sha256(path.read_bytes()).hexdigest() for path in paths}, digests)
+        with self.assertRaises(HTTPError) as rejected:
+            self.request("/requeue", "requeue", id=external, start=1, end=2)
+        with rejected.exception as response:
+            self.assertEqual(response.code, 409)
+        kept = self.request("/requeue", "requeue", id=internal, start=1, end=1, output_policy="keep")["id"]
+        self.until(lambda: self.job(kept)["state"] == "Complete")
+
+    def test_archive_manager_restart_restores_uncommitted_inputs_and_retires_committed_inputs(self):
+        self.start_bars_batch()
+        bootstrap = """
+import os
+from pathlib import Path
+import runpy
+import shutil
+
+rename = Path.rename
+remove = shutil.rmtree
+phase = os.environ["ARCHIVE_PHASE"]
+
+def crash_after_move(path, target):
+    moved = rename(path, target)
+    if phase == "before_commit" and moved.parent.parent.name == ".archived-inputs":
+        os._exit(79)
+    return moved
+
+def crash_after_commit(path, *args, **kwargs):
+    if phase == "after_commit" and Path(path).parent.name == ".archived-inputs":
+        os._exit(79)
+    return remove(path, *args, **kwargs)
+
+Path.rename = crash_after_move
+shutil.rmtree = crash_after_commit
+runpy.run_path("queuetie.py", run_name="__main__")
+"""
+        queue = Path(self.environment["QUEUETIE_DATA"])
+        for phase in ("before_commit", "after_commit"):
+            with self.subTest(phase=phase):
+                job = self.submit_bars(1, str(self.root / phase / "frame-####.png"))
+                self.until(lambda: self.job(job)["state"] == "Complete")
+                project = queue / job / "scene.json"
+                project_bytes = project.read_bytes()
+                frame = next((self.root / phase).glob("*.png"))
+                frame_bytes = frame.read_bytes()
+                self.stop_process(self.manager)
+                self.manager = self.start_manager({"ARCHIVE_PHASE": phase}, bootstrap)
+                preview = self.archive_operation([job])[0]
+                self.assertEqual(preview["status"], "ready", preview)
+                self.request("/job-archive", "archive", ids=job, tokens=preview["token"])
+                self.assertEqual(self.manager.wait(timeout=10), 79)
+                self.assertTrue((queue / ".archived-inputs" / job).is_dir())
+                self.manager = self.start_manager()
+                self.assertFalse((queue / ".archived-inputs" / job).exists())
+                self.assertEqual(frame.read_bytes(), frame_bytes)
+                if phase == "before_commit":
+                    self.assertIsNone(self.job(job)["archived_at"])
+                    self.assertEqual(project.read_bytes(), project_bytes)
+                else:
+                    self.assertTrue(self.job(job)["archived_at"])
+                    self.assertFalse(project.exists())
+
     def test_automatic_https_pins_pairing_before_sending_worker_credentials(self):
         from urllib.error import URLError
 
@@ -985,6 +1398,16 @@ queuetie.main()
         payload = render_image(16, 16, 2)
         folder = self.root / "queue" / job
         with self.partial_upload(upload, payload, folder):
+            work = next(folder.glob("work-*"))
+            scratch = work / "frame_0099.png"
+            scratch.write_bytes(payload)
+            old = time.time() - 3 * 86400
+            os.utime(scratch, (old, old))
+            os.utime(work, (old, old))
+            preview = self.request("/storage-cleanup", "cleanup", days=1, scope="scratch")
+            self.assertFalse(preview["categories"])
+            self.assertGreater(preview["skipped"]["active_or_recovering"], 0)
+            self.assertEqual(scratch.read_bytes(), payload)
             self.manager.kill()
             self.manager.wait(timeout=5)
 
@@ -2182,7 +2605,23 @@ queuetie.main()
             self.request("/scratch", "scratch", days=1, clean=1)
         self.assertEqual(forbidden.exception.code, 403)
         forbidden.exception.close()
+        with self.assertRaises(HTTPError) as forbidden:
+            self.request("/storage-usage", refresh=1)
+        self.assertEqual(forbidden.exception.code, 403)
+        forbidden.exception.close()
+        with self.assertRaises(HTTPError) as forbidden:
+            self.request("/render-analytics", period="all")
+        with forbidden.exception as response:
+            self.assertEqual(response.code, 403)
+        with self.assertRaises(HTTPError) as forbidden:
+            self.request("/job-archive", operation="0" * 32)
+        with forbidden.exception as response:
+            self.assertEqual(response.code, 403)
         self.gateway_headers["X-Queuetie-Role"] = "artist"
+        with self.assertRaises(HTTPError) as forbidden:
+            self.request("/job-archive", "archive", ids="0" * 32)
+        with forbidden.exception as response:
+            self.assertEqual(response.code, 403)
         with self.assertRaises(HTTPError) as forbidden:
             self.request("/pair-worker", "pair")
         self.assertEqual(forbidden.exception.code, 403)
@@ -2427,6 +2866,14 @@ queuetie.main()
 
         link = self.request("/team/invite", "team", name="Artist", role="artist", render="yes")["link"]
         self.assertTrue(configure("join-team", link.encode())["shared_queue"])
+        with self.assertRaises(HTTPError) as forbidden:
+            urlopen(workstation + "/storage-usage?refresh=1", timeout=5)
+        with forbidden.exception as response:
+            self.assertEqual(response.code, 403)
+        with self.assertRaises(HTTPError) as forbidden:
+            urlopen(workstation + "/render-analytics?period=all", timeout=5)
+        with forbidden.exception as response:
+            self.assertEqual(response.code, 403)
         workers = self.until(lambda: [entry for entry in self.request("/workers")["workers"] if entry["online"]])
         self.assertTrue(workers[0]["batched"])
         self.assertTrue(self.request("/workstation?action=pause", "workstation")["paused"])
@@ -2581,6 +3028,37 @@ queuetie.main()
         self.request("/team/stop", "team")
         self.assertEqual(self.request("/team/members"), [])
 
+    def test_storage_scan_runs_in_background_while_manager_dispatches(self):
+        self.stop_process(self.manager)
+        resume = self.root / "resume-scan"
+        self.manager = self.start_manager(bootstrap=f"""
+import runpy
+from pathlib import Path
+from time import monotonic, sleep
+import queue_storage
+
+scan = queue_storage.scan_storage
+resume = Path({str(resume)!r})
+
+def delayed_scan(*args):
+    deadline = monotonic() + 15
+    while not resume.exists() and monotonic() < deadline:
+        sleep(.05)
+    return scan(*args)
+
+queue_storage.scan_storage = delayed_scan
+runpy.run_path("queuetie.py", run_name="__main__")
+""")
+        try:
+            self.assertTrue(self.request("/storage-usage", refresh=1)["running"])
+            job = self.submit("render during scan", end=1)
+            self.until(lambda: self.job(job)["state"] == "Complete")
+            self.assertTrue(self.request("/storage-usage")["running"])
+        finally:
+            resume.touch()
+        self.until(lambda: not self.request("/storage-usage")["running"])
+        self.assertFalse(self.request("/storage-usage")["failed"])
+
     def test_manager_restart_and_scratch_retention(self):
         job = self.submit("restart", end=6)
         self.until(lambda: self.job(job)["frames"])
@@ -2597,16 +3075,132 @@ queuetie.main()
         self.assertTrue(any(entry["state"] == "Published" for entry in self.request("/attempts", id=job)))
         work = folder / "work-old"
         work.mkdir()
-        scratch = work / "stale.bin"
+        scratch = work / "frame_0099.png"
         scratch.write_bytes(b"scratch")
         old = time.time() - 3 * 86400
         os.utime(scratch, (old, old))
         os.utime(work, (old, old))
+        self.request("/scratch", "scratch", days=1, clean=0)
+        expected = getattr(scratch.stat(), "st_blocks", None)
+        expected = 7 if expected is None else expected * 512
+        scan = self.request("/storage-usage", refresh=1)
+        self.until(lambda: not self.request("/storage-usage")["running"])
+        usage = self.request("/storage-usage")["result"]
+        self.assertEqual(usage["reclaimable_bytes"], expected, (scan, usage))
+        self.assertEqual(usage["total_bytes"], sum(usage["categories"].values()))
+        self.assertEqual(scratch.read_bytes(), b"scratch")
+        self.assertEqual(frame.stat().st_mtime_ns, before)
         self.assertEqual(self.request("/scratch", "scratch", days=1, clean=1)["bytes"], 7)
         self.assertFalse(scratch.exists())
         self.assertTrue(frame.exists())
         self.assertTrue(self.request("/profiles"))
         self.assertIsNotNone(self.job(job)["recommended_batch"])
+
+    def test_storage_cleanup_preview_protects_outputs_and_pins_and_preserves_schedule(self):
+        job = self.submit("cleanup", end=1)
+        self.until(lambda: self.job(job)["state"] == "Complete")
+        root = self.root / "queue"
+        folder = root / job
+        delivered = folder / self.job(job)["frames"][0]
+        delivered_bytes = delivered.read_bytes()
+        work = folder / "work-old"
+        work.mkdir()
+        disposable = work / "frame_0099.png"
+        unknown = work / "notes.txt"
+        store = root / ".assets"
+        store.mkdir()
+        unused = store / ("a" * 64)
+        shared = store / ("b" * 64)
+        for path in (disposable, unknown, unused, shared):
+            path.write_bytes(b"fixture")
+        os.link(shared, folder / "asset-pin")
+        old = time.time() - 3 * 86400
+        for path in (disposable, unknown, unused, shared, work):
+            os.utime(path, (old, old))
+        self.request("/scratch", "scratch", days=14, asset_days=21)
+        preview = self.request("/storage-cleanup", "cleanup", days=1, scope="all")
+        self.assertEqual(preview["categories"]["scratch"]["files"], 1)
+        self.assertEqual(preview["categories"]["assets"]["files"], 1)
+        self.assertEqual(preview["skipped"]["unknown"], 1)
+        self.assertEqual(preview["skipped"]["shared_or_unverified"], 1)
+
+        # A published reference added after preview must protect its only copy.
+        reference = folder / "frame_0088.output"
+        reference.write_text(str(disposable))
+        with self.assertRaises(HTTPError) as changed:
+            self.request("/storage-cleanup", "cleanup", days=1, scope="all", token=preview["token"])
+        with changed.exception as response:
+            self.assertEqual(response.code, 409)
+        self.assertTrue(disposable.exists())
+        self.assertTrue(unused.exists())
+        preview = self.request("/storage-cleanup", "cleanup", days=1, scope="all")
+        self.assertEqual(preview["skipped"]["output"], 1)
+        cleaned = self.request("/storage-cleanup", "cleanup", days=1, scope="all", token=preview["token"])
+        self.assertEqual(set(cleaned["categories"]), {"assets"})
+        self.assertIsInstance(cleaned["free_change"], int)
+        self.assertFalse(unused.exists())
+        for path in (disposable, unknown, shared):
+            self.assertEqual(path.read_bytes(), b"fixture")
+        self.assertEqual(delivered.read_bytes(), delivered_bytes)
+        settings = self.request("/render-settings")
+        self.assertEqual((settings["scratch_days"], settings["asset_cleanup_days"]), (14, 21))
+
+        # Automatic cleanup on restart uses the saved limits and the same output guard.
+        self.request("/scratch", "scratch", days=1, asset_days=0)
+        automatic = folder / "work-another-old"
+        automatic.mkdir()
+        frame = automatic / "frame_0100.png"
+        frame.write_bytes(b"expired scratch")
+        for path in (frame, automatic):
+            os.utime(path, (old, old))
+        self.stop_process(self.manager)
+        self.manager = self.start_manager()
+        self.until(lambda: not frame.exists())
+        self.assertTrue(disposable.exists())
+        self.assertEqual(delivered.read_bytes(), delivered_bytes)
+
+    def test_interrupted_cleanup_can_resume_without_touching_delivered_frames(self):
+        job = self.submit("cleanup interruption", end=1)
+        self.until(lambda: self.job(job)["state"] == "Complete")
+        root = self.root / "queue"
+        delivered = root / job / self.job(job)["frames"][0]
+        contents = delivered.read_bytes()
+        store = root / ".assets"
+        store.mkdir()
+        for name in ("a" * 64, "b" * 64):
+            blob = store / name
+            blob.write_bytes(b"unused")
+            old = time.time() - 3 * 86400
+            os.utime(blob, (old, old))
+        self.stop_process(self.manager)
+        self.manager = self.start_manager(bootstrap="""
+import os
+from pathlib import Path
+import runpy
+
+unlink = Path.unlink
+def interrupted_unlink(path, *args, **kwargs):
+    unlink(path, *args, **kwargs)
+    if path.parent.name == ".assets" and path.name == "a" * 64:
+        os._exit(79)
+
+Path.unlink = interrupted_unlink
+runpy.run_path("queuetie.py", run_name="__main__")
+""")
+        options = dict(days=1, scope="assets")
+        preview = self.request("/storage-cleanup", "cleanup", **options)
+        self.assertEqual(preview["categories"]["assets"]["files"], 2)
+        with self.assertRaises(OSError):
+            self.request("/storage-cleanup", "cleanup", token=preview["token"], **options)
+        self.assertEqual(self.manager.wait(timeout=5), 79)
+        self.assertEqual(len(list(store.iterdir())), 1)
+        self.manager = self.start_manager()
+        preview = self.request("/storage-cleanup", "cleanup", **options)
+        self.assertEqual(preview["categories"]["assets"]["files"], 1)
+        self.request("/storage-cleanup", "cleanup", token=preview["token"], **options)
+        self.assertFalse(list(store.iterdir()))
+        self.assertFalse(self.request("/storage-cleanup", "cleanup", **options)["categories"])
+        self.assertEqual(delivered.read_bytes(), contents)
 
     def test_deferred_reassignment_finishes_current_frame(self):
         worker = self.process("lan.py", self.worker_url, "--blender", self.blender,

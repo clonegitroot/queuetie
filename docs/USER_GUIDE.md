@@ -11,20 +11,19 @@ queuetie is a local-first render manager for creatives. Run it on a workstation 
 
 ## Install the full suite
 
-Download [queuetie 0.5.0](https://github.com/clonegitroot/queuetie/releases/tag/v0.5.0). For an upgrade, stop the manager and back up your queue first.
+Download [queuetie 0.4.5](https://github.com/clonegitroot/queuetie/releases/tag/v0.4.5). For an upgrade, stop the manager and back up your queue first.
 
-Frames published before checksums were recorded remain on disk. To use verified acceptance for those frames, render to a new versioned destination. The optional macOS source workflow can use a signed SMB connection to publish without overwriting existing files.
 Install Blender 4.5 or later. Each suite includes the desktop entry point,
 a LAN worker, and the same Blender extension. The packaged launchers use
 Blender’s Python runtime.
 
 | Platform | Install | Open queuetie |
 | --- | --- | --- |
-| macOS | [DMG](https://github.com/clonegitroot/queuetie/releases/download/v0.5.0/queuetie-macos.dmg) | Drag **queuetie.app** into Applications |
-| Windows | [Setup EXE](https://github.com/clonegitroot/queuetie/releases/download/v0.5.0/queuetie-windows-setup.exe) | Choose **queuetie** from Start |
-| Linux | [Debian/Ubuntu package](https://github.com/clonegitroot/queuetie/releases/download/v0.5.0/queuetie-linux.deb) or [portable archive](https://github.com/clonegitroot/queuetie/releases/download/v0.5.0/queuetie-linux.tar.gz) | Choose **queuetie** from the app menu or run **./Start-Manager.sh** from the archive |
+| macOS | [DMG](https://github.com/clonegitroot/queuetie/releases/download/v0.4.5/queuetie-macos.dmg) | Drag **queuetie.app** into Applications |
+| Windows | [Setup EXE](https://github.com/clonegitroot/queuetie/releases/download/v0.4.5/queuetie-windows-setup.exe) | Choose **queuetie** from Start |
+| Linux | [Debian/Ubuntu package](https://github.com/clonegitroot/queuetie/releases/download/v0.4.5/queuetie-linux.deb) or [portable archive](https://github.com/clonegitroot/queuetie/releases/download/v0.4.5/queuetie-linux.tar.gz) | Choose **queuetie** from the app menu or run **./Start-Manager.sh** from the archive |
 
-In Blender, choose **Preferences → Get Extensions → Install from Disk** and select **Install in Blender.zip** from your suite. Enable Blender’s **Allow Online Access**. A [standalone copy of the extension](https://github.com/clonegitroot/queuetie/releases/download/v0.5.0/queuetie-0.5.0.zip) is also available.
+In Blender, choose **Preferences → Get Extensions → Install from Disk** and select **Install in Blender.zip** from your suite. Enable Blender’s **Allow Online Access**. A [standalone copy of the extension](https://github.com/clonegitroot/queuetie/releases/download/v0.4.5/queuetie-0.4.5.zip) is also available.
 
 The Mac app is ad hoc signed. The Windows installer is unsigned. If Blender is installed in a custom location, select its executable in the desktop app. The portable launchers also accept `QUEUETIE_BLENDER`.
 
@@ -41,10 +40,6 @@ Use **Queue**, **Workers**, and **Settings** to switch between daily work and co
 Click **Open output folder** on a rendered job to reveal its destination on the manager’s desktop. For a headless or studio manager, use **Copy folder path** in Job details. Completed test jobs and jobs without a configured destination use the job’s queue folder.
 
 On macOS, **Open Workers** in the launcher goes directly to pairing and controls for this computer. The Workers page uses the computer name by default and adds a suffix when names collide. To set a persistent display name, open a worker’s settings and choose **Rename**. Settings groups shared folders and advanced rendering, team access, appearance, and updates.
-
-Open the queue forecast for combined render time and counts of blocked, paused, or unmeasured jobs. On Board, empty stages collapse automatically. A manual choice stays with that queue. On a phone, swipe between stages or use **Queue controls → Jump to stage**.
-
-Use **Copy path** on a job card or in **Job details → Output**. If the dashboard has no mapping for your computer, **Copy original path** copies the manager’s path. In **Job details → Tasks**, Render settings sit above Frame breakdown. When a job is rendering, the inspector shows its estimated remaining time as timings become available. Ready to review and Done show the actual end and duration.
 
 ## Render a shot
 
@@ -406,14 +401,29 @@ LAN. For remote access and centralized identity, use the HTTPS studio gateway.
 
 ## Keep your queue folder manageable
 
-Open **Settings → Rendering & files → Queue storage**. Choose how many days to
-keep finished jobs and temporary render files. Use **0** to keep a category
-indefinitely. queuetie checks for expired jobs at startup and once an hour.
-Changing the finished-job policy starts a fresh grace period. Accept a render
-after reviewing it to make it eligible. Cleanup removes the accepted job's
-queue entry, uploaded scene, logs and queue-only frames together. Deliver
-anything you want to keep to a separate output folder before accepting it.
-Jobs still in review or available for retry remain in the queue.
+Open **Settings → Queue storage** to inspect space, preview cleanup, and manage
+archiving. Set a category's interval to **0** to turn its schedule off.
+Archiving releases saved projects after verified external delivery and keeps
+job history. Jobs marked **Queue only** stay intact.
+
+On the queue host dashboard, open **Backups** while the queue is idle. Enter
+the full path to a new folder outside the active queue and select **Create
+backup**. Store the copy privately because it includes queue access settings.
+Back up externally delivered files separately.
+
+To automate this, enable **Schedule idle backups** and choose an existing
+destination folder outside the queue. The defaults are every seven days and
+three retained scheduled backups. A due backup waits for the queue to finish
+rendering and delivering frames. Settings shows the next due time, last
+success, and any delay or failure. Rotation keeps manual backups and skips
+scheduled copies it cannot verify. A restored queue starts with its schedule off.
+
+Choose **Verify for restore** beside a backup, then restore it to a new queue
+folder. If the original queue is unavailable, enter the managed backup folder
+under **Check backup folder**. The stopped-copy command also accepts the
+managed backup as its source. Stop the original manager before switching to
+the restored folder, then review restored access and delivery paths before
+resuming work.
 
 On macOS or Windows, stop the manager and use **Choose Queue Folder** in the
 launcher. Choose an empty folder for a new queue or select a complete queue
