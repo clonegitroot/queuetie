@@ -1456,3 +1456,11 @@ Full renders of more than ten requested frames publish up to four evenly spaced 
 Published v0.4.12 from 39adc1d1d8232a5b33667aa4f39694bb4ef71460. All nine uploaded packages passed downloaded SHA-256 verification. The previous desktop supervisor passed the exact runtime upgrade and forced rollback with frame bytes and modification time preserved. The 0.4.11 updater detected stable 0.4.12, including the verified runtime digest. Updated the public README downloads and both live Vibes locales after a verified private database and theme backup. Public project pages and Vibes listings passed verification with media and Work visibility preserved.
 
 Windows installer and launcher checks and the Linux installer passed. The first Ubuntu farm run passed, while the hosted macOS gateway fixture exceeded its 12-second deadline while still delivering frames. The revised candidate only changes that test's deadline and the README. Its farm run remained pending at publication. The local macOS suite had 139 passes and one optional real-Blender studio share skip, with separate real Blender sampling verification recorded above.
+
+## 2026-12-21 — Custom job buttons and dashboard refresh
+
+Custom buttons now has one slot beside the job chevron and four along the bottom of the expanded card. Job details remains available on every expanded card. The dashboard reads existing three-slot browser preferences, preserving the selected actions and their order and keeping a previously configured Pause / Resume in the header. There is no queue or worker migration. Filters follow the Board's stage order.
+
+Polling reuses unchanged job cards and avoids rendering the queue for identical snapshots. The inspector's frame gallery now loads when the Output tab is opened.
+
+All 13 dashboard Node checks and the inline JavaScript syntax check passed. A macOS WebKit fixture with 60 fictional jobs verified the filter order, shortcut placement, inspector opening from a collapsed card, focus return and reuse of unchanged cards at 1280 and 390 CSS pixels. Across 20 single-job updates per layout, the fixture averaged about 8 ms per Board refresh versus 14 ms in v0.5.0, and 3 ms versus 6 ms in List. This measures client rendering and layout; manager and network timing remain open. Local candidate only.

@@ -68,7 +68,7 @@ Full renders longer than ten requested frames start with four production frames 
 
 When requeueing a full render, **Keep existing frames** reuses verified frames belonging to the source job. Choose **Overwrite existing frames** to rerender and replace files in the selected range. A job that encounters an existing output without permission to replace it moves to **Needs attention** and sends a render notification that opens the job.
 
-Under **Settings → This browser → Job card shortcuts**, choose up to three icons per dashboard connection. **Job details** is always available on the expanded card. When you select **Pause / Resume**, the button appears beside the job chevron in List and Board and works with the card closed.
+Under **Settings → This browser → Custom buttons**, choose one action beside the card chevron and up to four along the bottom. The header action is available when the card is collapsed. The bottom actions and the fixed **Job details** button appear when the card is expanded. Assign **Pause / Resume** to either position; it also remains available in **Job details**. Selections are saved for this browser and queue connection.
 
 Use **Settings → Rendering & files → Frames per task** to set the default for new jobs. Choose **Render settings** on a job to override its default.
 
