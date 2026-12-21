@@ -1524,3 +1524,24 @@ Custom buttons now has one slot beside the job chevron and four along the bottom
 Polling reuses unchanged job cards and avoids rendering the queue for identical snapshots. The inspector's frame gallery now loads when the Output tab is opened.
 
 All 13 dashboard Node checks and the inline JavaScript syntax check passed. A macOS WebKit fixture with 60 fictional jobs verified the filter order, shortcut placement, inspector opening from a collapsed card, focus return and reuse of unchanged cards at 1280 and 390 CSS pixels. Across 20 single-job updates per layout, the fixture averaged about 8 ms per Board refresh versus 14 ms in v0.5.0, and 3 ms versus 6 ms in List. This measures client rendering and layout; manager and network timing remain open. Local candidate only.
+
+## Dashboard responsiveness on shared queues (open)
+
+Dashboard requests opt into summary responses on the existing jobs and render
+settings routes. Settled frame listings are cached by folder modification
+time. Delivery badges use one background scanner with at most eight pending
+jobs. Badges can fill in after the job list appears and unchanged results are
+rechecked after five minutes. Archive and cleanup operations still run their
+full validation. Settings forms load without a cleanup estimate, which remains
+available in the Storage usage and Preview cleanup paths. Older clients keep
+the existing API responses. No queue schema, protocol, or data migration.
+
+macOS Python 3.14 loopback tests used disposable queues and a synthetic Blender
+worker. With 300 and 500 jobs and 100 frames per completed job, active job list
+medians were 22 and 42 ms, and the 500-job first read took 194 ms. Render settings
+took about 2 ms while rendering at 500 jobs. The priority action and confirmation
+through the updated job list took 34 ms at 500 jobs. Dashboard Node, archive
+verification, cleanup protection and publication crash recovery passed. Native
+Windows with hundreds of delivery-backed jobs, a shared output destination,
+browser painting and long-running refresh across several badge scans remain
+open. No version bump or deployment.

@@ -903,6 +903,14 @@ runpy.run_path("queuetie.py", run_name="__main__")
         queue_frame = queue / internal / "frame_0001.png"
         original, only_copy = delivered.read_bytes(), queue_frame.read_bytes()
         self.assertEqual(self.job(internal)["archive_status"], "queue_only")
+        def dashboard_job():
+            return next(job for job in self.request("/jobs", summary=1) if job["id"] == internal)
+
+        self.assertEqual(dashboard_job()["frames"], ["frame_0001.png"])
+        self.until(lambda: dashboard_job()["archive_status"] == "queue_only")
+        summary = self.request("/render-settings", summary=1)
+        self.assertEqual(summary["archive_days"], 30)
+        self.assertNotIn("reclaimable_bytes", summary)
         self.assertEqual(self.request("/render-settings")["archive_days"], 30)
         self.stop_process(self.manager)
         old = time.time() - 3 * 86400

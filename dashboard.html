@@ -2119,7 +2119,7 @@ async function loadDefaultBatch() {
   panel.textContent = '';
   document.querySelector('#rendering-settings-summary').textContent = '';
   try {
-    const settings = await request('/render-settings');
+    const settings = await request('/render-settings', null, {summary: 1});
     if (revision !== defaultBatchRevision) return;
     showDefaultBatch(settings);
     panel.append(batchControl('Frames per task', settings.batch_size, async (value, options) => {
@@ -2428,7 +2428,7 @@ scratch.ontoggle = async () => {
   if (!scratch.open || panel.children.length) return;
   const revision = workstationStateRevision;
   try {
-    const settings = await request('/render-settings');
+    const settings = await request('/render-settings', null, {summary: 1});
     const form = element('form', '', 'range');
     const label = element('label', 'Keep render scratch for (days)');
     const field = element('input');
@@ -5106,8 +5106,13 @@ document.addEventListener('pointerdown', event => {
   if (!queueForecastControl.contains(event.target)) queueForecastControl.open = false;
 });
 
+let jobRequestSequence = 0;
+let appliedJobRequest = 0;
 async function refreshJobs(force = false) {
-  const result = await request('/jobs');
+  const sequence = ++jobRequestSequence;
+  const result = await request('/jobs', null, {summary: 1});
+  if (sequence < appliedJobRequest) return;
+  appliedJobRequest = sequence;
   document.querySelector('#queue-refresh-status').hidden = true;
   jobs = result.map((job, position) => ({...job, sequence: job.sequence ?? (result.length - position)}));
   renderJobs(force);

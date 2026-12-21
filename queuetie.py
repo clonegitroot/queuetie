@@ -750,6 +750,46 @@ def archive_delivery(job, *, verify=False):
     return proofs
 
 
+# Bound background storage work so polling cannot create a scan backlog.
+DASHBOARD_ARCHIVE_POOL = ThreadPoolExecutor(max_workers=1, thread_name_prefix="archive-badge")
+DASHBOARD_ARCHIVE_LOCK = threading.Lock()
+DASHBOARD_ARCHIVE_PENDING = {}
+DASHBOARD_ARCHIVE_RESULTS = {}
+
+
+def dashboard_archive_badge(job, folder, stamp):
+    key = (stamp, job["total"], job["allow_file_outputs"])
+    now = monotonic()
+    with DASHBOARD_ARCHIVE_LOCK:
+        for pending_folder, future in tuple(DASHBOARD_ARCHIVE_PENDING.items()):
+            if future.done():
+                del DASHBOARD_ARCHIVE_PENDING[pending_folder]
+                scanned_key, badge, completed = future.result()
+                DASHBOARD_ARCHIVE_RESULTS[pending_folder] = (scanned_key, badge, completed)
+        cached = DASHBOARD_ARCHIVE_RESULTS.get(folder)
+        if cached and cached[0] == key and now - cached[2] < 300:
+            return archive_status_override(job, cached[1])
+        if folder not in DASHBOARD_ARCHIVE_PENDING and len(DASHBOARD_ARCHIVE_PENDING) < 8:
+            DASHBOARD_ARCHIVE_PENDING[folder] = DASHBOARD_ARCHIVE_POOL.submit(
+                scan_dashboard_archive_badge, folder, key)
+        if len(DASHBOARD_ARCHIVE_RESULTS) > 2048:
+            del DASHBOARD_ARCHIVE_RESULTS[next(iter(DASHBOARD_ARCHIVE_RESULTS))]
+        return archive_status_override(job, cached[1]) if cached and cached[0] == key else "check_delivery"
+
+
+def scan_dashboard_archive_badge(folder, key):
+    try:
+        badge = archive_local_badge(folder, key[1], key[2], key[0], int(monotonic() // 20))
+    except OSError:
+        badge = "unverified"
+    return key, badge, monotonic()
+
+
+@lru_cache(maxsize=2048)
+def finished_dashboard_frames(folder, stamp):
+    return tuple(sorted(frame_files(folder), key=lambda name: int(name[6:-4])))
+
+
 def archive_badge(job, folder):
     """Classify local delivery records without hashing or opening remote frames."""
     try:
@@ -758,6 +798,10 @@ def archive_badge(job, folder):
         return "unverified"
     local = archive_local_badge(folder, job["total"], job["allow_file_outputs"],
                                 stamp, int(monotonic() // 20))
+    return archive_status_override(job, local)
+
+
+def archive_status_override(job, local):
     if local == "queue_only":
         return local
     status = ARCHIVE_REQUEST.status
@@ -4557,8 +4601,9 @@ class Handler(BaseHTTPRequestHandler):
                 settings["archive_days"] = archive_settings(db)[0]
                 settings["managed_backups"] = self.can_manage_backups()
                 try:
-                    files, _ = cleanup_plan(db, self.server.pairing, settings["scratch_days"], "scratch")
-                    settings["reclaimable_bytes"] = sum(info.st_size for _, info in files.values())
+                    if parse_qs(url.query).get("summary") != ["1"]:
+                        files, _ = cleanup_plan(db, self.server.pairing, settings["scratch_days"], "scratch")
+                        settings["reclaimable_bytes"] = sum(info.st_size for _, info in files.values())
                 except OSError:
                     settings["reclaimable_bytes"] = 0
             settings["legacy_finished_days"] = job_retention()[0]
@@ -4674,6 +4719,7 @@ class Handler(BaseHTTPRequestHandler):
             self.respond(200, self.server.team.members())
             return
         if path == "/jobs":
+            dashboard_summary = parse_qs(url.query).get("summary") == ["1"]
             with database() as db:
                 jobs = [dict(row) for row in db.execute("""
                     SELECT jobs.rowid AS sequence, jobs.*,
@@ -4729,9 +4775,22 @@ class Handler(BaseHTTPRequestHandler):
                     for system in PLATFORMS
                 }
                 job["total"] = len(job_frames(job))
-                job["frames"] = sorted(frame_files(folder), key=lambda name: int(name[6:-4]))
-                if job["state"] in ("Complete", "Finished") and not job["archived_at"]:
-                    job["archive_status"] = archive_badge(job, folder)
+                settled = job["state"] in ("Complete", "Finished")
+                if dashboard_summary and settled:
+                    try:
+                        stamp = folder.stat().st_mtime_ns
+                    except OSError:
+                        job["frames"] = []
+                        if not job["archived_at"]:
+                            job["archive_status"] = "unverified"
+                    else:
+                        job["frames"] = finished_dashboard_frames(folder, stamp)
+                        if not job["archived_at"]:
+                            job["archive_status"] = dashboard_archive_badge(job, folder, stamp)
+                else:
+                    job["frames"] = sorted(frame_files(folder), key=lambda name: int(name[6:-4]))
+                    if settled and not job["archived_at"]:
+                        job["archive_status"] = archive_badge(job, folder)
             with database() as db:
                 for job in jobs:
                     job["requeue_output_policy_supported"] = True

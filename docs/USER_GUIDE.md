@@ -451,3 +451,5 @@ For a job blocked by the Blender File Output check, try **Retry remaining frames
 ## Notification center and compact controls
 
 The bell collects queue events with personal read and clear state. Enable optional system alerts in Settings → This browser to receive selected events while the dashboard is open in the background. Mobile Queue controls opens filters, search and sort in a sheet. Job details uses Tasks, Output and Job actions tabs with Pause or Resume in the summary. Copy path uses configured platform mappings.
+
+On queues with many finished jobs, delivery badges can populate after the job list loads. Archive and cleanup still run their full verification when requested.
