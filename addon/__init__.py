@@ -4,6 +4,7 @@ import json
 import os
 import threading
 import textwrap
+import tomllib
 import zipfile
 import tempfile
 from urllib.error import HTTPError
@@ -33,6 +34,8 @@ except ImportError:
 
 
 URL = "http://127.0.0.1:8765"
+with Path(__file__).with_name("blender_manifest.toml").open("rb") as manifest:
+    ADDON_VERSION = tomllib.load(manifest)["version"]
 
 
 
@@ -99,6 +102,43 @@ class QUEUETIE_Preferences(bpy.types.AddonPreferences):
 
     def draw(self, context):
         self.layout.prop(self, "manager_url")
+
+class QUEUETIE_OT_check_version(bpy.types.Operator):
+    bl_idname = "queuetie.check_version"
+    bl_label = "Check add-on version"
+
+    def execute(self, context):
+        try:
+            manager, headers = submission_manager(context)
+        except ValueError as exc:
+            self.report({"ERROR"}, str(exc))
+            return {"CANCELLED"}
+        panel = QUEUETIE_PT_queue
+        panel.checking_version = True
+        panel.version_note = "Checking manager…"
+        panel.download_url = ""
+
+        def check():
+            try:
+                request = Request(manager + "/update-version", headers=headers)
+                with open_endpoint(request, timeout=5) as response:
+                    version = json.load(response)["installed"]
+                if tuple(map(int, version.split("."))) > tuple(map(int, ADDON_VERSION.split("."))):
+                    panel.version_note = f"Add-on {ADDON_VERSION} · Manager {version}"
+                    panel.download_url = manager + "/blender-extension.zip"
+                elif version != ADDON_VERSION:
+                    panel.version_note = f"Check manager updates · Manager {version}"
+                else:
+                    panel.version_note = f"Add-on {version} matches the manager."
+            except (OSError, KeyError, TypeError, ValueError, AttributeError):
+                panel.version_note = "Could not check the manager. Try again."
+            finally:
+                panel.checking_version = False
+
+        threading.Thread(target=check, daemon=True).start()
+        refresh_panel(lambda: panel.checking_version)
+        return {"FINISHED"}
+
 
 class QUEUETIE_OT_submit(bpy.types.Operator):
     bl_idname = "queuetie.submit"
@@ -391,6 +431,9 @@ class QUEUETIE_PT_queue(bpy.types.Panel):
     status = ""
     uploading = False
     checking_assets = False
+    checking_version = False
+    version_note = ""
+    download_url = ""
     asset_scene = ""
     asset_note = ""
     asset_report = {}
@@ -406,6 +449,14 @@ class QUEUETIE_PT_queue(bpy.types.Panel):
         row.operator("queuetie.submit", text="Test Frames", icon="RENDER_STILL").test_frames = True
         row.operator("queuetie.submit", text="Full Render", icon="RENDER_ANIMATION").test_frames = False
         layout.operator("wm.url_open", text="Open Queue", icon="URL").url = manager_url(context)
+        row = layout.row()
+        row.enabled = not self.checking_version
+        row.operator("queuetie.check_version", text=f"Check add-on {ADDON_VERSION}", icon="FILE_REFRESH")
+        if self.version_note:
+            layout.label(text=self.version_note)
+        if self.download_url == manager_url(context) + "/blender-extension.zip":
+            layout.operator("wm.url_open", text="Download matching add-on", icon="URL").url = self.download_url
+            layout.label(text="Preferences → Add-ons → Install from Disk")
         if self.status:
             width = max(20, int(context.region.width / (8 * context.preferences.system.ui_scale)) - 5)
             for line in textwrap.wrap(self.status, width):
@@ -426,7 +477,7 @@ class QUEUETIE_PT_queue(bpy.types.Panel):
                 item.operator("queuetie.locate_asset", icon="RESTRICT_SELECT_OFF").path = path
 
 
-CLASSES = (QUEUETIE_Preferences, QUEUETIE_OT_submit, QUEUETIE_OT_check_assets,
+CLASSES = (QUEUETIE_Preferences, QUEUETIE_OT_check_version, QUEUETIE_OT_submit, QUEUETIE_OT_check_assets,
            QUEUETIE_OT_locate_asset, QUEUETIE_PT_queue)
 
 

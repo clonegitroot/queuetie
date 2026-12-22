@@ -55,5 +55,24 @@ shared with Container Station. The desktop supervisor installs the runtime
 under the selected queue, verifies the candidate reports the intended
 version, and rolls back from its SQLite backup if startup fails. An
 installation lock prevents two supervisors from acting on the same queue.
-Native app bundles, system packages, Blender and installed integrations
-remain installed by their platform installers.
+
+### Desktop launcher delivery amendment
+
+The December reliability review found that an online 0.6.1 manager can run
+under a 0.3.2 supervisor that checks the version alone. During a held desktop
+upgrade the manager now waits for scheduler readiness before reporting success
+to that supervisor. The runtime package keeps the existing layout and schema.
+
+The local administrator can separately request the matching stable launcher.
+Use the existing GitHub release metadata, asset identity, byte count and SHA-256
+checks. The client cannot choose a URL, executable or destination. macOS checks
+bundle identity, version and code signature before an atomic directory exchange.
+Keep the previous app beside the installation for recovery. The ad hoc signature
+checks bundle integrity. Publisher trust depends on the release channel.
+On Windows the per-user installer waits for exit and its digest is checked again
+before setup. Native rollback on Windows uses the previous installer.
+
+Keep the manager and launcher updates independent so a failed launcher download
+can be retried without a queue migration. Blender owns add-on installation.
+Read local version metadata and offer the manager's matching ZIP. No extension
+files are written into an active Blender profile by the manager.

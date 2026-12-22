@@ -9,6 +9,8 @@ import threading
 CACHE_BYTES = 32 * 1024 * 1024
 CACHE_FILES = 192
 CACHE_LOCK = threading.Lock()
+CONVERSIONS = threading.BoundedSemaphore(2)
+PENDING = {}
 
 
 def small_png(source, max_edge):
@@ -44,16 +46,33 @@ def image_bytes(source, project, executable, renderer, cache, max_edge):
         if destination.is_file():
             destination.touch()
             return destination.read_bytes()
+        pending = PENDING.get(destination)
+        if pending is None:
+            pending = PENDING[destination] = threading.Event()
+            owner = True
+        else:
+            owner = False
+    if not owner:
+        pending.wait()
+        with CACHE_LOCK:
+            return destination.read_bytes() if destination.is_file() else None
+    try:
         cache.mkdir(parents=True, exist_ok=True)
-        with tempfile.TemporaryDirectory(prefix="preview-", dir=cache) as folder:
+        with CONVERSIONS, tempfile.TemporaryDirectory(prefix="preview-", dir=cache) as folder:
             output = Path(folder) / "preview.png"
-            try:
-                subprocess.run(converter(executable, project, source, output, max_edge),
-                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True, timeout=30)
-                if output.stat().st_size > CACHE_BYTES // 4:
-                    return None
-                output.replace(destination)
-            except (OSError, subprocess.SubprocessError):
+            subprocess.run(converter(executable, project, source, output, max_edge),
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True, timeout=30)
+            current = source.stat()
+            if (output.stat().st_size > CACHE_BYTES // 4 or
+                    (current.st_ino, current.st_mtime_ns, current.st_size) !=
+                    (stat.st_ino, stat.st_mtime_ns, stat.st_size)):
                 return None
-        trim(cache, destination)
-        return destination.read_bytes()
+            with CACHE_LOCK:
+                output.replace(destination)
+                trim(cache, destination)
+                return destination.read_bytes()
+    except (OSError, subprocess.SubprocessError):
+        return None
+    finally:
+        with CACHE_LOCK:
+            PENDING.pop(destination).set()

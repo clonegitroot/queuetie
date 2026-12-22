@@ -278,7 +278,18 @@ dialog img { max-width: 100%; max-height: 76vh; display: block; margin: 10px aut
 #update-notes-text { overflow-wrap: anywhere; max-width: 65ch; max-height: 45vh; overflow: auto; padding: 8px; }
 #update-notes-text > * + * { margin-top: 6px; }
 #update-notes-text ul { padding-inline-start: 22px; }
-#studio-update-status:empty { display: none; }
+#studio-update-status:empty, #component-feedback:empty { display: none; }
+.review-progress { color:var(--text); }
+#component-updates { border-top:1px solid var(--line); margin-top:16px; padding-top:12px; }
+#component-updates .line { justify-content:space-between; }
+#component-list p { margin:8px 0; }
+#component-list .component-name { font-weight:650; color:var(--text); margin-top:14px; }
+#component-list .component-name:not(:first-child) { border-top:1px solid var(--line); padding-top:14px; }
+#component-list a { display:inline-block; padding:6px 0; }
+#component-list ol { padding-left:20px; margin:4px 0 16px; }
+#component-list li + li { margin-top:5px; }
+#update-links { border-top:1px solid var(--line); padding-top:12px; }
+#update-drain-status:empty { display:none; }
 #setup-wizard { padding: 0; width: min(840px, 94vw); max-height: 92dvh; border-radius: 22px; box-shadow: 0 24px 80px #11150d60; }
 .setup-shell { display: grid; grid-template-columns: 196px minmax(0, 1fr); min-height: 495px; }
 .setup-sidebar { background: var(--raised); border-right: 1px solid var(--line); padding: 30px 21px; }
@@ -752,13 +763,19 @@ button.danger { color:var(--danger); border-color:var(--danger); background:var(
 </dialog>
 <dialog id="updates" aria-labelledby="updates-title"><div class="line dialog-heading"><h2 id="updates-title">queuetie updates</h2>
 <form method="dialog"><button>Close</button></form></div>
-<div class="actions"><button type="button" id="update-drain" hidden>Drain queue for update</button></div>
-<p id="update-drain-status" role="status"></p>
 <p id="update-status" role="status"></p>
 <details id="update-notes" hidden><summary>Release notes</summary><div id="update-notes-text"></div></details>
 <div class="actions"><button type="button" class="primary" id="install-studio-update" hidden>Install update</button></div>
 <p id="studio-update-status" role="status"></p>
-<div id="update-links" class="actions"></div></dialog>
+<section id="component-updates" hidden>
+  <div class="line"><h3>On this computer</h3><button type="button" id="recheck-components">Check again</button></div>
+  <div id="component-list"></div>
+  <p id="component-feedback" role="status"></p>
+</section>
+<div id="update-links" class="actions"></div>
+<div class="actions"><button type="button" id="update-drain" hidden>Drain queue for update</button></div>
+<p id="update-drain-status" role="status"></p>
+</dialog>
 <main>
 <section id="panel-queue" aria-labelledby="queue-title"><div class="queue-chrome">
 <div class="page-heading"><h1 id="queue-title">Render queue</h1>
@@ -992,7 +1009,7 @@ button.danger { color:var(--danger); border-color:var(--danger); background:var(
   <div class="settings-grid">
     <h2 class="settings-scope">Updates</h2>
     <section class="settings-card settings-section">
-      <p id="installed-version"></p>
+      <p id="installed-version"></p><p id="component-summary" hidden></p>
       <button type="button" id="check-update">Check for updates</button>
     </section>
   </div>
@@ -1656,7 +1673,7 @@ async function confirmAction(label, message, destructive = false) {
 }
 
 async function request(path, action, values) {
-  const scoped = path !== '/workstation';
+  const scoped = !['/workstation', '/desktop-components', '/launcher-update', '/update-version'].includes(path);
   const revision = workstationStateRevision;
   const headers = action ? {'X-Queuetie-Action': action} : {};
   if (scoped && workstationActionInFlight) throw new DOMException('Queue is switching', 'AbortError');
@@ -3035,7 +3052,13 @@ function showStudioUpdate(state) {
   }
   if (state.state === 'installed' && state.version === studioUpdateVersion) {
     installStudioUpdate.hidden = true;
-    updateStatus.textContent = 'queuetie ' + state.version + ' is installed.';
+    checkComponents();
+    document.querySelector('#installed-version').textContent = 'Installed version ' + state.version;
+    updateStatus.textContent = 'Manager ' + state.version + ' installed. Reload the dashboard to use the update.';
+    const reload = element('button', 'Reload dashboard');
+    reload.type = 'button';
+    reload.onclick = () => location.reload();
+    updateStatus.append(' ', reload);
   }
   studioUpdateStatus.textContent = {
     downloading: 'Downloading and verifying the manager update…',
@@ -3068,6 +3091,75 @@ updateDialog.addEventListener('close', () => {
   clearTimeout(drainTimer);
   clearTimeout(studioUpdateTimer);
 });
+const componentPanel = document.querySelector('#component-updates');
+const componentFeedback = document.querySelector('#component-feedback');
+const componentSummary = document.querySelector('#component-summary');
+async function checkComponents() {
+  const list = document.querySelector('#component-list');
+  try {
+    const info = await request('/desktop-components');
+    if (!info.manager || !Array.isArray(info.addons)) return;
+    componentPanel.append(componentFeedback);
+    list.replaceChildren();
+    componentPanel.hidden = false;
+    if (info.launcher) {
+      const newer = compareVersions(info.launcher, info.manager) > 0;
+      const note = newer ? ' · Check for a newer manager' : info.can_update ? ' · Update available' : '';
+      list.append(element('p', 'Launcher ' + info.launcher + note, 'component-name'));
+    }
+    if (info.pending) list.append(element('p', 'Launcher update ready. Quit queuetie from the Windows tray to finish.'));
+    if (info.can_update) {
+      const install = element('button', 'Update launcher to ' + info.manager, 'primary');
+      install.type = 'button';
+      install.onclick = async () => {
+        install.disabled = true;
+        componentFeedback.textContent = 'Downloading and verifying the launcher…';
+        try {
+          const result = await request('/launcher-update', 'launcher-update', {version:info.manager});
+          componentFeedback.textContent = result.message;
+          install.hidden = true;
+        } catch (error) {
+          componentFeedback.textContent = error.message;
+          install.disabled = false;
+        }
+      };
+      list.append(install, componentFeedback);
+    }
+    const older = info.addons.some(item => compareVersions(item.version, info.manager) < 0);
+    for (const item of info.addons) {
+      const comparison = compareVersions(item.version, info.manager);
+      const note = comparison < 0 ? ' · Update available' : comparison > 0 ? ' · Check for a newer manager' : ' · Matches manager';
+      list.append(element('p', 'Blender ' + item.profile + ' · Add-on ' + item.version + note, 'component-name'));
+    }
+    if (!info.addons.length) list.append(element('p', 'Blender add-on version unknown. Check Preferences → Add-ons in Blender.'));
+    if (older || !info.addons.length) {
+      const link = element('a', 'Download Blender add-on ' + info.manager);
+      link.href = '/blender-extension.zip';
+      link.download = 'Install in Blender.zip';
+      const steps = element('ol');
+      steps.append(element('li', 'In Blender, open Preferences → Add-ons.'),
+                   element('li', 'Choose Install from Disk from the menu and select the downloaded ZIP.'),
+                   element('li', 'Confirm the update, then click Check again here.'));
+      list.append(link, steps);
+    }
+    componentSummary.hidden = !info.can_update && !older && !info.pending;
+    componentSummary.textContent = info.pending ? 'Quit queuetie to finish the launcher update.' : info.can_update && older ? 'Updates available for the launcher and Blender add-on.'
+      : info.can_update ? 'Launcher update available.' : 'Blender add-on update available.';
+  } catch {
+    componentPanel.hidden = true;
+    componentSummary.hidden = true;
+  }
+}
+function compareVersions(left, right) {
+  const a = left.split('.').map(Number);
+  const b = right.split('.').map(Number);
+  return a[0] - b[0] || a[1] - b[1] || a[2] - b[2];
+}
+document.querySelector('#recheck-components').onclick = () => {
+  componentFeedback.textContent = '';
+  checkComponents();
+};
+checkComponents();
 request('/update-version').then(({installed}) => {
   document.querySelector('#installed-version').textContent = 'Installed version ' + installed;
 }).catch(() => {});
@@ -3081,12 +3173,13 @@ updateButton.onclick = async () => {
   studioUpdateStatus.textContent = '';
   studioUpdateVersion = '';
   updateDialog.showModal();
+  checkComponents();
   refreshStudioUpdate();
   refreshDrain().catch(() => {});
   try {
     const result = await request('/updates');
     const messages = {
-      current: 'queuetie ' + result.installed + ' is up to date.',
+      current: 'Manager ' + result.installed + ' is up to date.',
       available: 'queuetie ' + result.latest + ' is available. You have ' + result.installed + '. Stop the manager or worker before replacing its files.',
       access: 'GitHub could not verify access or find a published release. Open Releases in your signed-in browser.',
       unavailable: 'No compatible release package was found.',
@@ -3130,6 +3223,49 @@ function showFrame(job, filename) {
   image.alt = label;
   image.src = '/files/' + job.id + '/' + filename;
   dialog.showModal();
+}
+async function acceptDelivery(job, status) {
+  const panel = element('span');
+  panel.className = 'review-progress';
+  status.replaceChildren(panel);
+  const review = {panel, revision:workstationStateRevision};
+  activeReviews.set(job.id, review);
+  try {
+    await followReview(job, panel);
+  } catch (error) {
+    panel.textContent = error.message;
+    throw error;
+  } finally {
+    if (activeReviews.get(job.id) === review) activeReviews.delete(job.id);
+  }
+}
+async function followReview(job, status) {
+  const revision = workstationStateRevision;
+  const progress = element('span', 'Checking delivery…');
+  const cancel = element('button', 'Cancel check');
+  cancel.type = 'button';
+  cancel.disabled = true;
+  status.replaceChildren(progress, cancel);
+  const send = (action, operation) => request('/queue-action', 'queue', {
+    id: job.id, action, background: '1', operation: operation || ''
+  });
+  let result = await send('accept');
+  if (result.ok) { status.textContent = ''; return; }
+  cancel.disabled = false;
+  cancel.onclick = async () => {
+    if (revision !== workstationStateRevision) return;
+    cancel.disabled = true;
+    try { await send('cancel-review', result.operation); }
+    catch (error) { progress.textContent = error.message; cancel.disabled = false; }
+  };
+  while (result.state === 'checking') {
+    progress.textContent = result.total ? 'Checking ' + result.checked + ' of ' + result.total + ' frames… ' : 'Checking delivery… ';
+    await new Promise(resolve => setTimeout(resolve, 500));
+    if (revision !== workstationStateRevision) return;
+    result = await send('review-status', result.operation);
+  }
+  if (result.error) throw Error(result.error);
+  status.textContent = result.state === 'cancelled' ? 'Check cancelled.' : '';
 }
 function actionButton(label, status, perform, className = '') {
   const button = element('button', label, className);
@@ -3939,6 +4075,21 @@ archiveApply.onclick = async () => {
 };
 
 const priorityLevels = [[1,'High'], [0,'Normal'], [-1,'Low']];
+const activeReviews = new Map();
+function loadVisiblePreview(image, url) {
+  image.loading = 'lazy';
+  if (typeof IntersectionObserver === 'undefined') {
+    image.src = url;
+    return;
+  }
+  // An observer scoped to the image can be collected with a discarded card.
+  const observer = new IntersectionObserver(entries => {
+    if (!image.isConnected || !entries.some(entry => entry.isIntersecting)) return;
+    observer.disconnect();
+    image.src = url;
+  });
+  observer.observe(image);
+}
 function priorityButton(job) {
   const level = priorityLevels.find(([key]) => key === Number(job.priority))?.[1] || 'Normal';
   const button = element('button', 'Priority · ' + level, 'job-priority');
@@ -4334,9 +4485,8 @@ function jobCard(job) {
         const label = 'Frame ' + Number(filename.slice(6, -4));
         const button = element('button');
         const image = element('img');
-        image.src = '/thumbs/' + job.id + '/' + filename;
         image.alt = '';
-        image.loading = 'lazy';
+        loadVisiblePreview(image, '/thumbs/' + job.id + '/' + filename);
         button.type = 'button';
         button.append(image, element('small', label));
         button.onclick = () => showFrame(job, filename);
@@ -4436,7 +4586,15 @@ function jobCard(job) {
       }));
     }
   }
-  if (job.state === 'Complete') (job.mode === 'test' ? advanced : actions).append(actionButton('Accept render', status, () => change('accept'), 'primary'));
+  if (job.state === 'Complete') {
+    const accept = actionButton('Accept render', status, () => acceptDelivery(job, status), 'primary');
+    const review = activeReviews.get(job.id);
+    if (review && review.revision === workstationStateRevision) {
+      status.replaceChildren(review.panel);
+      accept.disabled = true;
+    }
+    (job.mode === 'test' ? advanced : actions).append(accept);
+  }
   if (job.state === 'Failed' && role === 'admin' && !job.allow_file_outputs &&
       /^(Blender File Output node |Blender output check failed\.)/.test(job.error || '')) {
     advanced.append(actionButton('Retry with File Output nodes', status, async () => {

@@ -35,9 +35,9 @@ from urllib.error import HTTPError
 from urllib.request import Request
 from urllib.parse import parse_qs, quote, urlsplit
 from uuid import uuid4
-from zipfile import ZIP_DEFLATED, ZipFile
+from zipfile import BadZipFile, ZIP_DEFLATED, ZipFile
 
-from lan import (DISCOVERY_PORT, Broker, RenderHTTPServer, answer_discovery, discover_pairing_hosts, pairing_payload,
+from lan import (DISCOVERY_PORT, Broker, RenderHTTPServer, WorkerShutdown, answer_discovery, discover_pairing_hosts, pairing_payload,
                  serve_workers, supports_execution, wake_worker, worker_endpoint, worker_loop, worker_pairing_details)
 import verified_assets
 from asset_paths import match as match_asset_path
@@ -105,6 +105,32 @@ def manager_lock(directory, *, create=True):
             except BlockingIOError as exc:
                 raise RuntimeError("The queue folder is already in use by another manager") from exc
         yield
+
+def database_busy(exc):
+    return (getattr(exc, "sqlite_errorcode", 0) & 255) in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED)
+
+
+def begin_writer(db, cancel=None):
+    """Retry lock acquisition only. Never replay a filesystem operation."""
+    deadline = monotonic() + 30
+    delay = .05
+    db.execute("PRAGMA busy_timeout=250")
+    try:
+        while True:
+            try:
+                db.execute("BEGIN IMMEDIATE")
+                return
+            except sqlite3.OperationalError as exc:
+                if not database_busy(exc) or monotonic() >= deadline:
+                    raise
+                if cancel is None:
+                    sleep(delay)
+                elif cancel.wait(delay):
+                    raise ValueError("The operation was stopped.") from exc
+                delay = min(.5, delay * 2)
+    finally:
+        db.execute("PRAGMA busy_timeout=5000")
+
 
 def job_frames(job):
     frames = range(job["start"], job["end"] + 1, job["frame_step"])
@@ -226,27 +252,108 @@ def frame_digest(path):
     return digest.hexdigest()
 
 
-def frame_acceptance_issue(folder, frame, output_format):
-    extension, _ = FORMATS[output_format]
-    output = folder / f"frame_{frame:04d}{extension}"
+def delivery_snapshot(folder, frame, output_format):
+    output = folder / f"frame_{frame:04d}{FORMATS[output_format][0]}"
     reference = output.with_suffix(".output")
+    fingerprint = output.with_suffix(".sha256")
+    target = Path(reference.read_text(encoding="utf-8")) if reference.is_file() else output
+    if not target.is_file():
+        raise ValueError("is unavailable")
+    if not fingerprint.is_file():
+        raise ValueError("has no recorded checksum. Render to a new versioned path to verify delivery")
+    return target, cleanup_identity(target.stat()), fingerprint.read_text(encoding="ascii")
+
+
+def frame_acceptance_issue(folder, frame, output_format, proofs=None):
     try:
-        if reference.is_file():
-            target = reference.read_text(encoding="utf-8")
-            if not target:
-                return "is unavailable"
-            output = Path(target)
-        identity = file_identity(output)
-        if identity is None or not output.is_file():
-            return "is unavailable"
-        fingerprint = reference.with_suffix(".sha256")
-        if not fingerprint.is_file():
-            return "has no recorded checksum. Render to a new versioned path to verify delivery"
-        if frame_digest(output) != fingerprint.read_text(encoding="ascii") or file_identity(output) != identity:
+        proof = delivery_snapshot(folder, frame, output_format)
+        target, identity, checksum = proof
+        if frame_digest(target) != checksum or cleanup_identity(target.stat()) != identity:
             return "has changed since publication. Restore the original output before accepting"
-    except (OSError, ValueError):
+        if proofs is not None:
+            proofs[frame] = proof
+    except ValueError as exc:
+        return str(exc)
+    except OSError:
         return "could not be verified"
     return None
+
+
+class DeliveryReview:
+    def __init__(self):
+        self.token = uuid4().hex
+        self.cancel = threading.Event()
+        self.checked = self.total = 0
+        self.state = "checking"
+        self.error = ""
+
+    def status(self):
+        return dict(operation=self.token, state=self.state, checked=self.checked,
+                    total=self.total, error=self.error)
+
+    def verify(self, identifier):
+        with database() as db:
+            job = db.execute("SELECT * FROM jobs WHERE id=? AND state='Complete'", (identifier,)).fetchone()
+        if not job:
+            raise ValueError("This job is no longer ready for review.")
+        folder = ROOT / identifier
+        frames = job_frames(job)
+        self.total = len(frames)
+        proofs = {}
+        for frame in frames:
+            if self.cancel.is_set():
+                return
+            issue = frame_acceptance_issue(folder, frame, job["output_format"], proofs)
+            if issue:
+                raise ValueError(f"Frame {frame} {issue}.")
+            self.checked += 1
+        # Never wait for the writer with stale proofs. Repeat the metadata pass
+        # after contention, keeping all external file reads outside the writer.
+        with database() as db:
+            deadline = monotonic() + 30
+            while True:
+                for frame, proof in proofs.items():
+                    if self.cancel.is_set():
+                        return False
+                    try:
+                        if delivery_snapshot(folder, frame, job["output_format"]) != proof:
+                            raise ValueError("changed during review")
+                    except (ValueError, OSError) as exc:
+                        raise ValueError(f"Frame {frame} changed during review. Check the delivery and retry.") from exc
+                db.execute("PRAGMA busy_timeout=0")
+                try:
+                    db.execute("BEGIN IMMEDIATE")
+                    break
+                except sqlite3.OperationalError as exc:
+                    if not database_busy(exc) or monotonic() >= deadline:
+                        raise
+                    if self.cancel.wait(.25):
+                        return False
+                finally:
+                    db.execute("PRAGMA busy_timeout=5000")
+            current = db.execute("SELECT * FROM jobs WHERE id=?", (identifier,)).fetchone()
+            if self.cancel.is_set():
+                return
+            if current != job or not queue_state.transition(db, "accept", identifier):
+                raise ValueError("The job changed during review. Refresh and retry.")
+            db.execute("UPDATE jobs SET accepted_at = ? WHERE id = ?", (time(), identifier))
+            if folder.is_dir() and not folder.is_symlink():
+                try:
+                    os.utime(folder)
+                except OSError as exc:
+                    raise ValueError("Could not update this job's storage timestamp.") from exc
+
+        return True
+
+    def run(self, identifier, pairing):
+        try:
+            self.state = "accepted" if self.verify(identifier) else "cancelled"
+        except (OSError, sqlite3.Error, ValueError) as exc:
+            self.error = str(exc) if isinstance(exc, ValueError) else "Could not verify the delivery. Check storage and retry."
+            self.state = "failed"
+        finally:
+            with pairing.backup_gate:
+                pairing.posts_in_progress -= 1
 
 
 def retain_requeued_frames(original, replacement, final, frames, output_format, same_destination):
@@ -1119,7 +1226,7 @@ class WorkerDisconnected(RetryableRenderError):
 
 def issue_frame_grants(folder, frames, remote, planned_frames=None, forecasts=()):
     with database() as db:
-        db.execute("BEGIN IMMEDIATE")
+        begin_writer(db)
         attempt = queue_storage.issue_frame_grants(db, folder.name, frames, remote, planned_frames)
         db.executemany("INSERT OR IGNORE INTO frame_forecasts VALUES (?, ?, ?)",
                        ((folder.name, frame, seconds) for frame, seconds in forecasts))
@@ -1237,7 +1344,7 @@ def publish_receipt(job_id, frame, attempt, receipt, blender, active, shutdown, 
         stage = Path(record["stage"])
         destination = Path(record["target"])
         with database() as db:
-            db.execute("BEGIN IMMEDIATE")
+            begin_writer(db, shutdown)
             grant = queue_storage.frame_grant(db, job_id, frame, attempt)
             state = db.execute("SELECT state FROM jobs WHERE id = ?", (job_id,)).fetchone()["state"]
             if not grant or grant["state"] != "Received" or state != "Rendering" or shutdown.is_set():
@@ -1280,6 +1387,7 @@ def accept_local_frame(job, frame, attempt, output_format, destination, device, 
     receipt = dict(format=output_format, target=destination,
                    measurement=("Manager", job["blender_version"], device or "SCENE", seconds))
     with database() as db:
+        begin_writer(db, shutdown)
         if not queue_storage.receive_local_frame(db, attempt, frame, receipt):
             return False
     return publish_receipt(job["id"], frame, attempt, receipt, blender, active, shutdown)
@@ -2632,7 +2740,7 @@ class Workstation:
 
     def start(self):
         address, secret, pin = worker_pairing_details(self.settings["link"])
-        shutdown = self.shutdown = threading.Event()
+        shutdown = self.shutdown = WorkerShutdown()
         finish_requested = self.finish_requested = threading.Event()
         self.last_contact, self.error = 0, ""
 
@@ -3094,6 +3202,8 @@ def render_loop(blender, cycles_device, pairing, version, shutdown, workstation)
             outcome, error = ("wait", "") if job["_resize_pending"].is_set() else ("retry", str(exc))
         except RetryableRenderError as exc:
             outcome, error = "retry", str(exc)
+        except sqlite3.OperationalError as exc:
+            outcome, error = ("retry" if database_busy(exc) else "fail"), str(exc)
         except (OSError, ValueError, subprocess.SubprocessError, sqlite3.Error) as exc:
             outcome, error = "fail", str(exc)
         # Retry only the terminal transaction. Keep ownership through rollback
@@ -3767,9 +3877,10 @@ class Pairing:
         self.wait_reasons = {}
         self.capacity_pending = False
         self.pending_finalizations = set()
-        self.dispatch_blocked = False
+        self.dispatch_blocked = os.environ.get("QUEUETIE_START_DRAINED") == "1"
         self.draining = False
         self.backup_gate = threading.Lock()
+        self.reviews = {}
         self.backup_active = False
         self.posts_in_progress = 0
         self.listener = None
@@ -4286,7 +4397,7 @@ def stage_studio_update(server, root, version):
             previous_drain = pairing.draining
             pairing.draining = True
         status(root, "draining", version=version)
-        while pairing.active_jobs:
+        while pairing.active_jobs or any(r.state == "checking" for r in list(pairing.reviews.values())):
             sleep(0.5)
         status(root, "restarting", version=version)
         save_json(root / "pending.json", {"version": version})
@@ -4473,14 +4584,17 @@ class Handler(BaseHTTPRequestHandler):
             shutil.copyfileobj(upstream, self.wfile)
         return True
 
+    def manager_ready(self):
+        pairing = self.server.pairing
+        return (self.server.render_thread.is_alive() and not pairing.dispatch_blocked
+                and not pairing.pending_finalizations)
+
     def do_GET(self):
         if not self.valid_host():
             self.respond(403, {"error": "Use the loopback address"})
             return
         if urlsplit(self.path).path == "/health" and not self.team_client():
-            pairing = self.server.pairing
-            ready = (self.server.render_thread.is_alive() and not pairing.dispatch_blocked
-                     and not pairing.pending_finalizations)
+            ready = self.manager_ready()
             self.respond(200 if ready else 503, {"ready": ready})
             return
         if not self.user():
@@ -4566,7 +4680,20 @@ class Handler(BaseHTTPRequestHandler):
                 status = {"draining": pairing.draining, "active": bool(pairing.active_jobs)}
             self.respond(200, status)
             return
+        if path == "/desktop-components":
+            if self.team_client() or self.server.gateway_key or self.user()[1] != "admin" or self.server.studio:
+                self.respond(403, {"error": "Check components on the local workstation."})
+                return
+            from render_modules.desktop_components import inventory
+            self.respond(200, inventory())
+            return
         if path == "/update-version":
+            # Older desktop supervisors promote a candidate on this response alone.
+            if (not self.team_client() and os.environ.get("QUEUETIE_DESKTOP_UPDATES")
+                    and os.environ.get("QUEUETIE_START_DRAINED") == "1"
+                    and self.server.pairing.draining and not self.manager_ready()):
+                self.respond(503, {"error": "Waiting for the scheduler to start."})
+                return
             self.respond(200, {"installed": VERSION})
             return
         if path == "/studio-update" and managed_update_path() and not self.team_client() and not self.server.gateway_key:
@@ -4814,14 +4941,25 @@ class Handler(BaseHTTPRequestHandler):
                 self.respond(200, file.read_bytes(), "text/plain; charset=utf-8")
                 return
             if re.fullmatch(r"frame_[0-9]{4,6}\.png", filename):
-                if not file.is_file():
-                    reference = file.with_suffix(".output")
-                    if reference.is_file():
+                reference = file.with_suffix(".output")
+                if reference.is_file():
+                    try:
                         file = Path(reference.read_text(encoding="utf-8"))
+                    except (OSError, ValueError):
+                        self.respond(404, {"error": "The delivery is unavailable."})
+                        return
                 if file.is_file():
                     try:
                         if kind == "files" and file.suffix.lower() == ".png":
-                            contents = file.read_bytes()
+                            with file.open("rb") as stream:
+                                self.send_response(200)
+                                self.send_header("Content-Type", "image/png")
+                                self.send_header("Content-Length", str(os.fstat(stream.fileno()).st_size))
+                                self.send_header("Cache-Control", "no-store")
+                                self.send_header("X-Content-Type-Options", "nosniff")
+                                self.end_headers()
+                                shutil.copyfileobj(stream, self.wfile, 1024 * 1024)
+                            return
                         else:
                             contents = image_bytes(file, folder / renderer.PROJECT_FILENAME,
                                                    self.server.renderer_executable, renderer,
@@ -4848,6 +4986,10 @@ class Handler(BaseHTTPRequestHandler):
                 pairing.posts_in_progress += 1
         try:
             self.handle_post()
+        except sqlite3.OperationalError as exc:
+            if not database_busy(exc):
+                raise
+            self.respond(503, {"error": "The queue is busy. Refresh the job and try again."})
         finally:
             if not backup_request:
                 with pairing.backup_gate:
@@ -4947,6 +5089,27 @@ class Handler(BaseHTTPRequestHandler):
                 self.respond(500, {"error": "Could not save rendering participation to the queue volume."})
                 return
             self.respond(200, {"enabled": enabled == ["1"]})
+            return
+        if url.path == "/launcher-update":
+            if (self.team_client() or self.server.gateway_key or user[1] != "admin" or studio_update_path()
+                    or self.headers.get("X-Queuetie-Action") != "launcher-update"
+                    or parse_qs(url.query).get("version") != [VERSION]):
+                self.respond(403, {"error": "Update the launcher on the local workstation."})
+                return
+            if not self.server.studio_update_lock.acquire(blocking=False):
+                self.respond(409, {"error": "Wait for the current update or backup to finish."})
+                return
+            try:
+                from render_modules.desktop_components import update_launcher
+                message = update_launcher()
+            except ValueError as exc:
+                self.respond(409, {"error": str(exc)})
+            except (OSError, RuntimeError, subprocess.SubprocessError, KeyError, BadZipFile):
+                self.respond(503, {"error": "Could not install the launcher. Check the connection and app folder permissions."})
+            else:
+                self.respond(200, {"message": message})
+            finally:
+                self.server.studio_update_lock.release()
             return
         if url.path == "/studio-update":
             root = managed_update_path()
@@ -5238,10 +5401,16 @@ class Handler(BaseHTTPRequestHandler):
                 broker.paused_workers.discard(identity)
             self.respond(200, {"revoked": changed})
             return
+        if (url.path == "/queue-action" and self.headers.get("X-Queuetie-Action") == "queue"
+                and parse_qs(url.query).get("action", [""])[0] in ("review-status", "cancel-review")):
+            self.review_action(parse_qs(url.query))
+            return
         if url.path in admin_routes | {"/queue-action", "/requeue", "/stop"} and self.headers.get("X-Queuetie-Action"):
             identifier = parse_qs(url.query).get("id", [""])[0][:100]
             action = parse_qs(url.query).get("action", [""])[0][:40]
             with database() as db:
+                if url.path == "/queue-action":
+                    begin_writer(db)
                 db.execute("INSERT INTO activity VALUES (?, ?, ?, ?)",
                            (user[0], url.path + (" " + action if action else ""), identifier, time()))
 
@@ -5686,9 +5855,53 @@ class Handler(BaseHTTPRequestHandler):
                 target.write(data)
                 remaining -= len(data)
 
+    def review_action(self, params):
+        identifier = params.get("id", [""])[0]
+        action = params["action"][0]
+        pairing = self.server.pairing
+        with pairing.backup_gate:
+            reviews = pairing.reviews
+            review = reviews.get(identifier)
+            if action == "accept":
+                if not review or review.state != "checking":
+                    for key in list(reviews):
+                        if len(reviews) < 128:
+                            break
+                        if reviews[key].state != "checking":
+                            del reviews[key]
+                    if sum(item.state == "checking" for item in reviews.values()) >= 2:
+                        self.respond(409, {"error": "Two deliveries are being checked. Try again shortly."})
+                        return
+                    review = reviews[identifier] = DeliveryReview()
+                    pairing.posts_in_progress += 1
+                    try:
+                        threading.Thread(target=review.run, args=(identifier, pairing), daemon=True).start()
+                    except RuntimeError:
+                        pairing.posts_in_progress -= 1
+                        del reviews[identifier]
+                        raise
+            elif not review or params.get("operation") != [review.token]:
+                self.respond(409, {"error": "Review ended. Refresh the job to check its state."})
+                return
+            elif action == "cancel-review":
+                review.cancel.set()
+            result = review.status()
+        self.respond(200, result)
+
     def queue_action(self, params):
         identifier = params.get("id", [""])[0]
         action = params.get("action", [""])[0]
+        if action == "accept":
+            if params.get("background") == ["1"]:
+                self.review_action(params)
+                return
+            try:
+                DeliveryReview().verify(identifier)
+            except (OSError, ValueError) as exc:
+                self.respond(409, {"error": str(exc)})
+                return
+            self.respond(200, {"ok": True})
+            return
         with database() as db:
             if action == "resume-file-outputs":
                 if self.user()[1] != "admin":
@@ -5704,27 +5917,9 @@ class Handler(BaseHTTPRequestHandler):
                     changed = queue_state.transition(db, "resume", identifier)
                     if not changed:
                         db.rollback()
-            elif action in ("pause", "resume", "accept"):
-                if action == "accept":
-                    review = db.execute("SELECT * FROM jobs WHERE id=? AND state='Complete'", (identifier,)).fetchone()
-                    if review:
-                        for frame in job_frames(review):
-                            issue = frame_acceptance_issue(ROOT / identifier, frame, review["output_format"])
-                            if issue:
-                                self.respond(409, {"error": f"Frame {frame} {issue}."})
-                                return
+            elif action in ("pause", "resume"):
+                begin_writer(db)
                 changed = queue_state.transition(db, action, identifier)
-                if changed and action == "accept":
-                    db.execute("UPDATE jobs SET accepted_at = ? WHERE id = ?", (time(), identifier))
-                    folder = ROOT / identifier
-                    if folder.is_dir() and not folder.is_symlink():
-                        try:
-                            os.utime(folder)
-                        except OSError:
-                            # Leave the job in review when its retention clock cannot be set.
-                            db.rollback()
-                            self.respond(409, {"error": "Could not update this job's storage timestamp."})
-                            return
             elif action in ("assign", "assign_after"):
                 target = params.get("value", ["auto"])[0]
                 if target == "local" and not self.server.workstation.studio_rendering():

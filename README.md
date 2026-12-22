@@ -48,7 +48,7 @@ The **0.6.1 release** includes a manager and worker launcher. See [Render integr
 
 Use Container Station to host the queue on an x86-64 QNAP such as the TS-1685. The preview includes a private HTTPS dashboard, persistent queue storage, and a separate folder for delivered renders. Download the [QNAP image](https://github.com/clonegitroot/queuetie/releases/download/v0.3.4/queuetie-studio-qnap-amd64-legacy.tar.gz) and [Compose file](https://github.com/clonegitroot/queuetie/releases/download/v0.3.4/compose.yaml), then follow the [QNAP guide](https://github.com/clonegitroot/queuetie/blob/v0.6.1/deploy/qnap/README.md).
 
-The studio manager and supported desktop launchers can install runtime updates from **Settings → Updates → Check for updates**. Use the platform installer to update native launcher controls.
+Open **Settings → Updates → Check for updates** to install a compatible runtime. On the local desktop, **On this computer** shows launcher and Blender add-on versions. Update the macOS or standard Windows launcher there and download the matching Blender ZIP. [Update instructions](docs/USER_GUIDE.md#install-manager-updates-from-the-dashboard)
 
 **Queue backup and restore** copies a stopped queue to a new folder. Use the launcher on macOS and Windows or **queuetie Queue Backup** on Linux.
 

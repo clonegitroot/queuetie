@@ -1,7 +1,10 @@
 """Run inside Blender to verify asset ownership without touching a user scene."""
 from pathlib import Path
+from io import BytesIO
 import sys
 import tempfile
+import time
+from unittest.mock import patch
 
 import bpy
 
@@ -24,6 +27,12 @@ with tempfile.TemporaryDirectory(prefix="queuetie-blender-preflight-") as direct
     bpy.ops.wm.save_as_mainfile(filepath=str(root / "fixture.blend"))
 
     addon.register()
+    with patch.object(addon, "open_endpoint", return_value=BytesIO(b'{"installed":"99.0.0"}')):
+        assert bpy.ops.queuetie.check_version() == {"FINISHED"}
+        deadline = time.monotonic() + 3
+        while addon.QUEUETIE_PT_queue.checking_version and time.monotonic() < deadline:
+            time.sleep(.01)
+        assert addon.QUEUETIE_PT_queue.download_url == addon.URL + "/blender-extension.zip"
     path = str(root / "missing.png")
     assert (image, path) in list(addon.blender_asset_sources(bpy))
     assert addon.asset_owners(path, bpy.context.view_layer) == [cube]

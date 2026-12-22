@@ -199,7 +199,7 @@ internal sealed class Workstation : Form
         trayStartup = (ToolStripMenuItem)trayMenu.Items.Add("Start at login", null, delegate { ChangeStartup(); });
         trayMenu.Items.Add(new ToolStripSeparator());
         trayMenu.Items.Add("Quit Queuetie", null, async delegate {
-            if (busy || copying) return;
+            if (busy || copying) { ShowLauncher(); return; }
             if (await Stop()) { closeAfterStop = true; Close(); }
             else ShowLauncher();
         });
@@ -504,16 +504,25 @@ internal sealed class Workstation : Form
         try
         {
             stopped = await Task.Run(delegate {
-                if (current.HasExited) return true;
-                try { Send("/desktop-stop", true); }
-                catch (WebException) { if (cancelStartup) StopLaunchingTree(current); }
-                catch (IOException) { if (cancelStartup) StopLaunchingTree(current); }
-                return current.WaitForExit(6000);
+                for (int attempt = 0; attempt < 3; attempt++)
+                {
+                    if (current.HasExited) return true;
+                    try
+                    {
+                        Send("/desktop-stop", true);
+                        return current.WaitForExit(20000);
+                    }
+                    catch (WebException) { }
+                    catch (IOException) { }
+                    if (current.WaitForExit(500)) return true;
+                }
+                if (cancelStartup) StopLaunchingTree(current);
+                return current.WaitForExit(20000);
             });
         }
         catch (System.ComponentModel.Win32Exception ex) { issue = ex.Message; }
         if (stopped) { manager = null; current.Dispose(); online = false; issue = null; }
-        else issue = "Could not stop queuetie yet. Try again once it has started.";
+        else issue = "Still waiting for the manager to exit. Check the log and retry Quit.";
         busy = false;
         UpdateControls();
         return stopped;

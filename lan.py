@@ -7,7 +7,7 @@ import hashlib
 import hmac
 import ipaddress
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from http.client import HTTPException, HTTPSConnection
+from http.client import HTTPConnection, HTTPException, HTTPSConnection
 import json
 import os
 from pathlib import Path
@@ -20,9 +20,10 @@ import sys
 import tempfile
 import threading
 import time
+import weakref
 from urllib.parse import unquote, urlsplit
 from urllib.error import HTTPError, URLError
-from urllib.request import HTTPRedirectHandler, HTTPSHandler, ProxyHandler, Request, build_opener
+from urllib.request import HTTPHandler, HTTPRedirectHandler, HTTPSHandler, ProxyHandler, Request, build_opener
 from uuid import uuid4
 
 
@@ -742,39 +743,83 @@ def valid_certificate_pin(pin):
     return re.fullmatch(r"[a-f0-9]{64}", pin) is not None
 
 
-def worker_endpoint(pin):
-    if not pin:
+class WorkerShutdown(threading.Event):
+    """Interrupt this workstation's in-flight network I/O on Quit or Disconnect."""
+
+    def __init__(self):
+        super().__init__()
+        self.lock = threading.Lock()
+        self.sockets = weakref.WeakSet()
+
+    def track(self, connection):
+        with self.lock:
+            if self.is_set():
+                connection.close()
+                raise ConnectionAbortedError("Worker is shutting down")
+            self.sockets.add(connection)
+
+    def set(self):
+        super().set()
+        with self.lock:
+            for connection in list(self.sockets):
+                try:
+                    connection.shutdown(socket.SHUT_RDWR)
+                except OSError:
+                    pass
+
+
+def worker_endpoint(pin, shutdown=None):
+    if not pin and not isinstance(shutdown, WorkerShutdown):
         return open_endpoint
-    if not valid_certificate_pin(pin):
+    if pin and not valid_certificate_pin(pin):
         raise ValueError("Enter the full host trust code shown in Network & pairing.")
 
-    context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
-    context.check_hostname = False
-    context.verify_mode = ssl.CERT_NONE
+    context = ssl.create_default_context()
+    if pin:
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+        context.check_hostname = False
+        context.verify_mode = ssl.CERT_NONE
 
-    class PinnedConnection(HTTPSConnection):
+    class WorkerConnection(HTTPConnection):
+        def connect(self):
+            super().connect()
+            shutdown.track(self.sock)
+
+    class WorkerHTTPHandler(HTTPHandler):
+        def http_open(self, request):
+            if pin:
+                raise ValueError("A host trust code requires HTTPS.")
+            return self.do_open(WorkerConnection, request)
+
+    class WorkerTLSConnection(HTTPSConnection):
         def __init__(self, host, **kwargs):
             super().__init__(host, context=context, **kwargs)
 
         def connect(self):
             super().connect()
-            actual = hashlib.sha256(self.sock.getpeercert(binary_form=True)).hexdigest()
-            if not hmac.compare_digest(actual, pin):
-                self.close()
-                raise ssl.SSLError("The host trust code does not match. Copy a fresh pairing link.")
+            if pin:
+                actual = hashlib.sha256(self.sock.getpeercert(binary_form=True)).hexdigest()
+                if not hmac.compare_digest(actual, pin):
+                    self.close()
+                    raise ssl.SSLError("The host trust code does not match. Copy a fresh pairing link.")
+            if isinstance(shutdown, WorkerShutdown):
+                shutdown.track(self.sock)
 
-    class PinnedHandler(HTTPSHandler):
+    class WorkerHTTPSHandler(HTTPSHandler):
         def https_open(self, request):
-            return self.do_open(PinnedConnection, request)
+            return self.do_open(WorkerTLSConnection, request)
 
-    pinned_open = build_opener(ProxyHandler({}), NoRedirect(), PinnedHandler()).open
+    handlers = [NoRedirect(), WorkerHTTPHandler(), WorkerHTTPSHandler()]
+    if pin:
+        handlers.append(ProxyHandler({}))
+    worker_open = build_opener(*handlers).open
 
-    def open_https(request, *, timeout):
-        if request.type != "https":
+    def open_request(request, *, timeout):
+        if pin and request.type != "https":
             raise ValueError("A host trust code requires HTTPS.")
-        return pinned_open(request, timeout=timeout)
+        return worker_open(request, timeout=timeout)
 
-    return open_https
+    return open_request
 
 
 def wake_worker(mac):
@@ -865,7 +910,7 @@ def worker_session(url, secret, blender, device, version="", identity=None, shut
     device = resolve_device(blender, device)
     if shutdown.is_set():
         return
-    contact_manager = worker_endpoint(certificate_pin)
+    contact_manager = worker_endpoint(certificate_pin, shutdown)
     metadata = {
         "name": os.environ.get("COMPUTERNAME") or socket.gethostname(),
         "device": device, "version": version, "formats": list(FORMATS), "batch": INDEPENDENT_FRAMES,
@@ -899,7 +944,7 @@ def worker_session(url, secret, blender, device, version="", identity=None, shut
             metadata["packed_only"] = bool(spool)
             paused = (can_claim is not None and not can_claim()) or (spool and not Path(spool).is_dir())
             try:
-                with connect("/presence" if paused else "/claim") as response:
+                with connect("/presence" if paused else "/claim", timeout=2) as response:
                     if urlsplit(url).scheme == "https" and response.headers.get("X-Queuetie-Control") == "restart":
                         return True
                     keep_awake = response.headers.get("X-Queuetie-Keep-Awake") == "1"
@@ -913,9 +958,11 @@ def worker_session(url, secret, blender, device, version="", identity=None, shut
                     raise SystemExit("The manager rejected the worker key or renderer") from exc
                 shutdown.wait(2)
                 continue
-            except (OSError, URLError, ValueError, TypeError):
+            except (OSError, HTTPException, ValueError, TypeError):
                 shutdown.wait(2)
                 continue
+            if shutdown.is_set():
+                return
             if not task:
                 shutdown.wait(3 if paused else 1)
                 continue
@@ -1103,10 +1150,12 @@ def worker_session(url, secret, blender, device, version="", identity=None, shut
                 print(f"Frame {task['frame']}: {exc}", flush=True)
             except (OSError, ValueError) as exc:
                 print(f"Frame {task['frame']}: {exc}", flush=True)
+                if shutdown.is_set():
+                    return
                 try:
-                    with connect("/failed/" + token, b""):
+                    with connect("/failed/" + token, b"", timeout=3):
                         pass
-                except OSError:
+                except (OSError, HTTPException):
                     pass
             finally:
                 ended.set()

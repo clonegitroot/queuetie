@@ -2,6 +2,19 @@
 
 ## Routine checks
 
+For the [reliability review](audits/2026-12-22/README.md), run
+`PYTHONPATH=tests:. python3.12 -m unittest test_reliability_review test_dispatch_recovery test_delivery_review test_thumbnails test_desktop_update test_studio_update`
+on macOS or Linux. Run the dashboard isolation check below at both sizes.
+Exercise the Blender operator with `blender --background --factory-startup --disable-autoexec --python-exit-code 1 --python tests/fixtures/blender-asset-preflight.py`.
+
+On a disposable native installation, start with an older launcher, update
+the runtime, reload the dashboard and check component versions. Verify
+an incorrect release or digest leaves the launcher usable. Install the
+matching launcher, quit and reopen, recheck versions and run a paired job.
+On Windows, check that cancelling an idle claim or stopping during transfer
+leaves no worker renderer behind and that a pending staged upload survives.
+Confirm the tray update waits for exit and opens the upgraded installation.
+
 Run from the source directory. Use Python 3.12 for CI parity. The farm tests bind loopback ports and use disposable queue directories. Run them on a host that allows loopback listeners and child processes.
 
 With Playwright and its Chromium engine installed, run `python3 tests/check-dashboard-queue-isolation.py` to exercise queue switching with delayed replies at desktop and touch-emulated mobile widths. The browser test uses fictional responses. The workstation integration test covers actual request routing with disposable queues.

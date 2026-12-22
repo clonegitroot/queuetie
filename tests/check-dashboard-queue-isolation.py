@@ -23,6 +23,7 @@ def verify(browser, width, mobile):
     backup_schedule = {"enabled": 0, "folder": "", "interval_days": 7, "retain_count": 3,
                        "overdue": False, "running": False}
     errors = []
+    review_cancelled = False
     page.on("pageerror", lambda error: errors.append(str(error)))
 
     def station():
@@ -31,12 +32,19 @@ def verify(browser, width, mobile):
         ]}
 
     def handle(route):
-        nonlocal active
+        nonlocal active, review_cancelled
         url = urlsplit(route.request.url)
         path = url.path
         if path in ("/", "/design-system.css"):
             name = "dashboard.html" if path == "/" else "design-system.css"
             route.fulfill(path=ROOT / name, content_type="text/html" if path == "/" else "text/css")
+            return
+        if path == "/queue-action":
+            action = parse_qs(url.query)["action"][0]
+            if action == "cancel-review":
+                review_cancelled = True
+            route.fulfill(json={"operation": "fixture", "state": "cancelled" if review_cancelled else "checking",
+                                "total": 1300, "checked": 147})
             return
         if path == "/workstation":
             if route.request.method == "POST":
@@ -123,11 +131,17 @@ def verify(browser, width, mobile):
             return
         assert path != "/scratch" or route.request.method == "GET"
         data = {
+            "/desktop-components": {"manager": "0.6.1", "launcher": "0.3.2", "can_update": True,
+                                    "addons": [{"profile": "5.2", "version": "0.3.2"}]},
+            "/updates": {"installed": "0.6.1", "state": "current", "release": "https://example.test/"},
+            "/launcher-update": {"message": "Quit and reopen queuetie."},
             "/notifications": {"queue_id": active, "events": [
                 {"id": 7, "message": f"Notice {active.upper()}", "kind": "finished",
                  "occurred": 1, "category": "render", "unread": False}
             ]},
-            "/jobs": [{"id": active, "name": f"Render {active.upper()}", "state": "Queued",
+            "/jobs": [{"id": "review-" + active, "name": "Large delivery", "state": "Complete",
+                       "total": 1300, "frames": [], "priority": 0},
+                      {"id": active, "name": f"Render {active.upper()}", "state": "Queued",
                        "total": 1, "frames": [], "priority": 0},
                       {"id": f"local-{active}", "name": f"Local render {active.upper()}", "state": "Finished",
                        "total": 1, "frames": ["frame_0001.png"], "archive_status": "queue_only"},
@@ -153,6 +167,12 @@ def verify(browser, width, mobile):
     page.route("https://queue.test/**", handle)
     page.goto("https://queue.test/")
     expect(page.get_by_text("Render A", exact=True)).to_be_visible()
+    page.get_by_role("button", name="Accept render", exact=True).first.click()
+    expect(page.get_by_text("Checking 147 of 1300 frames…")).to_be_visible()
+    page.evaluate("() => refreshJobs(true)")
+    page.get_by_role("button", name="Cancel check").click()
+    page.wait_for_timeout(650)
+    assert review_cancelled
     expect(page.locator('[data-job="local-a"] .archive-badge')).to_have_text("Queue only")
     if mobile:
         page.get_by_role("button", name="Queue controls · All jobs").click()
@@ -167,6 +187,12 @@ def verify(browser, width, mobile):
     if mobile:
         page.get_by_role("button", name="Close Queue controls").click()
     page.get_by_role("button", name="Settings", exact=True).click()
+    page.locator("#check-update").click()
+    expect(page.locator("#component-list")).to_contain_text("Blender 5.2 · Add-on 0.3.2 · Update available")
+    expect(page.locator("#component-list a")).to_have_attribute("href", "/blender-extension.zip")
+    page.get_by_role("button", name="Update launcher to 0.6.1").click()
+    expect(page.locator("#component-feedback")).to_have_text("Quit and reopen queuetie.")
+    page.locator("#updates").get_by_role("button", name="Close", exact=True).click()
     page.locator("#scratch-settings summary").click()
     page.get_by_role("button", name="Scan storage").click()
     expect(page.get_by_text("Project files · 1 KB", exact=True)).to_be_visible()

@@ -267,9 +267,23 @@ current render finish, quit queuetie from the notification area, and back
 up the stopped queue. Download **Windows Setup** from the update dialog
 or [GitHub Releases](https://github.com/clonegitroot/queuetie/releases),
 install it over the existing installation, and reopen the same queue.
-Use the platform installer for changes to native launcher or worker-only
-packages, Blender, and already-installed Blender extensions. Use the
-Container Station image for changes to a studio's supervisor or gateway.
+After the first update from an older dashboard, reload the page and open
+**Settings → Check for updates** again. Under **On this computer**, compare
+the manager, launcher and locally detected Blender add-ons. Check each
+workstation from its own dashboard.
+
+- If the launcher is older, choose **Update launcher** after updating the
+  manager. On macOS, quit and reopen queuetie once the update finishes.
+  On standard Windows installations, quit from the tray within an hour.
+  Setup waits for exit, installs the verified package and reopens queuetie.
+- For an older Blender add-on, choose **Download Blender add-on**. In the
+  affected Blender version, open **Preferences → Add-ons → menu → Install
+  from Disk**, choose the ZIP and confirm. Use **Check again** in the
+  dashboard. The scan reads installed manifests in standard local profiles.
+  A custom profile or another computer can show an unknown version.
+  Updated add-ons also offer **Check add-on** in Output Properties.
+- Standalone worker-only packages and Linux packages use their platform
+  installers. The studio supervisor and gateway ship in the container image.
 
 ## Keep the desktop manager running
 

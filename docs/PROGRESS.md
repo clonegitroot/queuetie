@@ -1,5 +1,22 @@
 # Progress
 
+## 2026-12-22 · Reliability and desktop updates · open
+
+The [reliability audit](audits/2026-12-22/README.md) led to changes in the manager, worker, dashboard, launcher and Blender extension. Frame grants, local receipts and publication now retry busy writer acquisition before touching output. Publication rechecks ownership, shutdown and job state. Interrupted claims reconnect. Workstation shutdown interrupts tracked sockets and the Windows tray retries stop requests.
+
+Dashboard acceptance now starts a cancellable background verification. Repeated clicks share an active check. The manager rechecks the full delivery and the job before accepting. Existing synchronous callers retain their response contract. Visible thumbnails share in-flight conversions, with at most two conversions running. Full PNG requests stream from the recorded destination or the queue-only original.
+
+Local desktop admins can compare installed launcher and Blender profile versions with the manager, update the Mac or standard Windows launcher and get the matching Blender ZIP. The add-on can check the manager from Output Properties. See the [desktop update decision](decisions/005-studio-container-updates.md#desktop-launcher-delivery-amendment).
+
+**Evidence.** macOS 27.3 arm64, Python 3.12, disposable queues. The isolated suite passed 47 checks with the SMB-only trial skipped. Separate tests passed interrupted claims, cancellation of a blocked network request, HTTPS trust, deferred upload recovery, publication interruption, changed delivery rejection, concurrent preview requests and a 6.3-second writer hold. All 13 Node dashboard checks passed. Chromium exercised review cancellation across refresh and version mismatch actions at 1440 and 390 pixels. Blender 5.2.3 passed the factory-default fixture including an add-on mismatch.
+
+For 1,300 APFS clones of one 80,010,173-byte synthetic PNG, the local background action returned in 1.4 ms. A second job completed by 0.81 s. All frames passed by 41.3 s including polling. The clones shared storage. This measures a warm workload and excludes browser latency.
+
+**Migration.** No database migration or worker protocol change. An isolated 0.6.1 runtime upgraded under a copy of the 0.3.2 supervisor using a simulated newer version. Failed startup rolled back. Successful startup and restart retained the queue name and original frame bytes and timestamp. The launcher endpoint upgraded a disposable 0.3.2 app using a local copy of the released Mac ZIP and simulated GitHub transport. The previous bundle was retained. Existing users reload the dashboard after the runtime update to access the new controls. No release or live installation change.
+
+**Open checks.** Exercise the Windows installer and native tray exit across idle, rendering, upload and offline states. Verify the published update channel, mixed-version machines, distinct production-sized frames, and interrupted network storage. The original outage's precise trigger remains unknown.
+
+
 ## Queue storage roadmap milestone 6 — Idle scheduled backups and rotation
 
 **Settings → Queue storage → Backups** offers an opt-in schedule with a seven-day interval and three retained scheduled copies by default. It shows the next due time, last success, overdue status and any backup or rotation problem. The manager waits for rendering, uploads and delivery recovery to settle and records one successful copy for a missed interval. Rotation follows successful verification and preserves manual backups and copies whose identity, contents or lock cannot be verified.

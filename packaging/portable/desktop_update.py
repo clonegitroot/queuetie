@@ -51,7 +51,7 @@ def stop_process(process):
 
 def supervise(root, base, port, command, on_ready=None):
     root.mkdir(mode=0o700, parents=True, exist_ok=True)
-    env = {**os.environ, "QUEUETIE_DESKTOP_UPDATES": str(root)}
+    env = {**os.environ, "QUEUETIE_DESKTOP_UPDATES": str(root), "QUEUETIE_LAUNCHER_BASE": str(base)}
     process = None
 
     def start(runtime, held=False):
