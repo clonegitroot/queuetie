@@ -1,5 +1,59 @@
 # Progress
 
+## 2026-12-26 · M7 follow-up: resilient queue connections · acceptance open
+
+Implemented the approved [connection plan](https://chatgpt.com/space/page_963b89f58bd48191bfe2d21b1caa856c)
+using the existing queue UUID, worker IDs, TLS pins and credential stores.
+`lan.py` shares one resolver across workstation rendering, standalone launchers
+and CLI workers. Recovery discovery locates candidates without granting pairing;
+pinned HTTPS verifies the host before sending credentials. A versioned descriptor
+provides identity and the secure team port. The workstation independently checks
+its team session, then atomically updates both saved routes with the same local
+connection ID. Fresh team invites can match an existing saved queue by verified ID.
+
+Host interface refresh reuses the broker and live grants, restores eligible
+paired listeners after startup, retries an initially unavailable network and
+keeps explicit bind/hostname settings. Nearby pairing stays separately opt-in.
+Legacy HTTP team clients remain supported; migrated paired desktop clients use
+the additional HTTPS team listener. Workers shows reconnect status, Retry
+connection, and a disclosure with the saved address and recovery reason.
+
+**Evidence.** macOS 27.3 arm64, Python 3.12.14, disposable queues and synthetic
+renderer data. All 15 new recovery checks passed, including an already-stale
+HTTP team record with a saved HTTPS worker pin, unchanged membership and worker
+identity, a completed frame preserved byte-for-byte with its timestamp after
+restart, running-client recovery after a host port change, revocation, wrong-pin
+rejection before credential binding, clone ambiguity, dual-interface identity,
+failed persistence, throttling, explicit binds, offline-start retry and stable-ID
+deduplication. The required reliability/update suite ran 33 tests successfully
+with one SMB-dependent skip. The complete 75-test farm suite also passed with
+one optional real-Blender skip (the combined farm/initial recovery run executed
+87 tests in 398 seconds). Later focused compatibility and status checks passed.
+All 13 Node dashboard checks and Python compilation passed. Chromium passed
+queue isolation and reconnect/retry details at 1440 and 390 CSS pixels in light
+and dark color schemes with reduced motion. Screenshots were inspected; a
+details transition overlap was corrected and an overlap assertion was added.
+
+**Migration and rollback.** Additive `team_recovery_settings` retains the secure
+team port without changing the job schema or assignment protocol. Workstation
+records add version/queue-ID fields and retain legacy aliases. Standalone
+`pairing.txt` and `worker-id` stay authoritative; `connection.json` holds UUID/pin
+metadata. Preserve the existing certificate files. Unpinned HTTP records require
+one-time verified pairing for relocation. Custom HTTPS keeps normal hostname
+validation. Restore stopped pre-upgrade workstation settings with a compatible
+host backup when rolling back a migrated secure team route. See
+[decision 013](decisions/013-resilient-connections.md) and
+[Testing](TESTING.md#resilient-queue-connections).
+
+**Remaining acceptance.** Actual macOS ↔ Windows and Linux network moves without
+restart, native firewall/permission prompts, Wi-Fi/Ethernet and multi-interface
+switching, physical network loss during upload, the 30-second physical-LAN target,
+portable launcher persistence on native platforms, and real mixed-version
+installer upgrade orders remain open. Loopback recovery and mocked interface
+tests do not establish those outcomes. IPv6-only discovery, browser-only remote
+bookmark/cookie migration and router traversal are outside this milestone.
+No version bump, package publication, live queue changes or installed-app update.
+
 ## 2026-12-22 · Reliability and desktop updates · open
 
 The [reliability audit](audits/2026-12-22/README.md) led to changes in the manager, worker, dashboard, launcher and Blender extension. Frame grants, local receipts and publication now retry busy writer acquisition before touching output. Publication rechecks ownership, shutdown and job state. Interrupted claims reconnect. Workstation shutdown interrupts tracked sockets and the Windows tray retries stop requests.

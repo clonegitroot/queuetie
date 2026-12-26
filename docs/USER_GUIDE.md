@@ -115,7 +115,28 @@ On a farm with [strict pairing enabled](../deploy/studio/README.md), create a se
 4. If discovery is blocked, the computers use different subnets or the host uses custom HTTPS, choose **Pair worker** and use **Add a render queue by link** on the other computer.
 5. For standalone nearby pairing, type `?` in the standalone worker launcher and choose the manager. Ask the host for the code from **Workers → Nearby workers → Copy host trust code** and paste it at the prompt. Read the six-character request label to the host. The host matches that request and sets a one-time passcode, which you enter within three minutes.
 
-You can turn off discovery and keep secure links. Windows uses built-in Windows PowerShell and .NET. No OpenSSL install or manual certificate import is needed. Other hosts use OpenSSL. A studio with its own HTTPS can use **Advanced network settings** to choose a hostname and existing HTTPS files. Its workers use their system’s existing trust configuration. Settings supplied at launch show as locked. If the manager’s network address changes, update the worker hostname and send fresh links. Keep links and the host trust code within your team.
+You can turn off nearby pairing and keep secure links. Windows uses built-in Windows PowerShell and .NET. No OpenSSL install or manual certificate import is needed. Other hosts use OpenSSL. A studio with its own HTTPS can use **Advanced network settings** to choose a hostname and existing HTTPS files. Its workers use their system’s existing trust configuration. Settings supplied at launch show as locked. Keep links and the host trust code within your team.
+
+### Reconnect after changing networks
+
+Updated computers with a saved automatic HTTPS pairing find their original queue
+again when its address changes on a reachable private IPv4 LAN. Keep both host
+and worker updated and allow queuetie's private network access. The existing
+pairing and team membership stay in place, including a team connection saved
+before the move. Recovery for already-paired computers stays available when new
+nearby pairing is off.
+
+While searching, **Workers → This computer** shows Reconnecting and offers
+**Retry connection**. **Queue connection details** shows the saved address and
+the recovery reason. No new invitation is needed for an ordinary IP change.
+An administrator's revocation, a replaced host certificate, unpinned legacy HTTP
+pairing, or an unreachable network needs the indicated setup or network action.
+Custom HTTPS hosts retain their DNS/hostname configuration.
+
+This does not move browser-only bookmarks or their cookies from an old remote
+IP. Open the dashboard through the joined local queuetie app. For managed
+deployments, `QUEUETIE_RECOVERY=0` disables automatic relocation and recovery
+advertising while preserving saved pairings and direct secure connections.
 
 ## Terminal and server mode
 

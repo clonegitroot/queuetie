@@ -13,6 +13,14 @@
 
 ### Wire and data contracts
 
+- Paired HTTPS clients use a shared connection resolver in `lan.py`. A queue UUID
+  identifies the queue while saved URLs are replaceable locations. Recovery UDP
+  replies are hints; the saved TLS pin verifies the host before credentials are
+  sent. An authenticated versioned descriptor supplies the queue identity and
+  secure team port. Workstation validates its existing team session separately
+  before atomically updating both routes. Interface refresh shares the original
+  broker and leases across replacement listeners. See [decision 013](decisions/013-resilient-connections.md).
+
 - Management uses HTTP and JSON under unversioned paths such as `/jobs`, `/workers`, and `/queue-action`. Job uploads are streamed. The loopback listener grants local administrator access, or accepts trusted gateway identity headers when configured. The optional LAN team listener keeps unredeemed invites in memory and stores its port and hashed member credentials in SQLite. Members can reuse their existing dashboard endpoint after a host restart. Local administrators can revoke individual team memberships.
 - A team invite without a worker link is redeemed in the browser. The team
   endpoint returns 409 without redeeming it if a workstation requests a worker

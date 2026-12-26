@@ -2,9 +2,11 @@
 from getpass import getpass
 import json
 import os
+import re
 from pathlib import Path
 import socket
 import sys
+import tempfile
 from uuid import uuid4
 from urllib.error import HTTPError
 from urllib.request import Request
@@ -14,7 +16,7 @@ import bpy
 # The worker can run from a signed macOS app bundle.
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from lan import (DEVICES, default_device, discover_pairing_hosts, valid_certificate_pin,
+from lan import (ConnectionResolver, DEVICES, default_device, discover_pairing_hosts, valid_certificate_pin,
                  worker_endpoint, worker_loop, worker_pairing_details)
 from runtime_paths import data_directory
 
@@ -105,10 +107,36 @@ def main():
     if device not in DEVICES:
         raise ValueError(f"Unknown Cycles device: {device}")
     settings.write_text(link, encoding="utf-8")
+    descriptor_file = directory / "connection.json"
+    try:
+        saved = json.loads(descriptor_file.read_text(encoding="utf-8"))
+        queue_id = (saved["queue_id"] if isinstance(saved, dict) and saved.get("pin") == pin
+                    and re.fullmatch(r"[a-f0-9]{32}", str(saved.get("queue_id", ""))) else "")
+    except (OSError, ValueError, TypeError):
+        queue_id = ""
+
+    def atomic_save(path, value):
+        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=directory, delete=False) as file:
+            temporary = Path(file.name)
+            try:
+                file.write(value)
+                file.flush()
+                os.fsync(file.fileno())
+                file.close()
+                temporary.replace(path)
+            finally:
+                temporary.unlink(missing_ok=True)
+
+    def relocated(data):
+        # Metadata is a hint on restart; pairing.txt remains the credential source.
+        atomic_save(descriptor_file, json.dumps({"version": 1, "queue_id": data["queue_id"], "pin": pin}))
+        atomic_save(settings, data["worker"] + "/#" + link.split("#", 1)[1])
+
+    resolver = ConnectionResolver(address, secret, identity, pin, queue_id=queue_id, on_resolved=relocated)
     print(f"Waiting for frames from {address}. Press Control-C to stop.", flush=True)
     try:
         worker_loop(address, secret, bpy.app.binary_path, device, ".".join(map(str, bpy.app.version)),
-                    identity=identity, certificate_pin=pin)
+                    identity=identity, certificate_pin=pin, resolver=resolver)
     except KeyboardInterrupt:
         pass
     except SystemExit as exc:

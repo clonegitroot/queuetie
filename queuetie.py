@@ -37,7 +37,8 @@ from urllib.parse import parse_qs, quote, urlsplit
 from uuid import uuid4
 from zipfile import BadZipFile, ZIP_DEFLATED, ZipFile
 
-from lan import (DISCOVERY_PORT, Broker, RenderHTTPServer, WorkerShutdown, answer_discovery, discover_pairing_hosts, pairing_payload,
+from lan import (DISCOVERY_PORT, Broker, ConnectionResolver, RenderHTTPServer, WorkerShutdown, answer_discovery, discover_pairing_hosts, pairing_payload,
+                 private_interface_addresses,
                  serve_workers, supports_execution, wake_worker, worker_endpoint, worker_loop, worker_pairing_details)
 import verified_assets
 from asset_paths import match as match_asset_path
@@ -2709,6 +2710,7 @@ class Workstation:
         self.redeeming_invite = False
         self.last_contact = 0
         self.error = ""
+        self.resolver = None
         self.nearby = NearbyQueues()
         self.settings = {"identity": uuid4().hex, "link": "", "paused": False, "queue": None,
                          "connections": {}, "active": "", "next": None}
@@ -2736,13 +2738,46 @@ class Workstation:
     def connection(link, queue, name=""):
         address, _, _ = worker_pairing_details(link)
         host = urlsplit(queue["base"] if queue else address).hostname
-        return {"name": name or host or "Saved queue", "link": link, "queue": queue}
+        entry = {"name": name or host or "Saved queue", "link": link, "queue": queue}
+        if queue and queue.get("queue_id"):
+            entry.update(queue_id=queue["queue_id"], connection_version=1)
+        return entry
 
     def start(self):
         address, secret, pin = worker_pairing_details(self.settings["link"])
         shutdown = self.shutdown = WorkerShutdown()
         finish_requested = self.finish_requested = threading.Event()
         self.last_contact, self.error = 0, ""
+        connection_id = self.settings["active"]
+        selected = self.settings["connections"].get(connection_id, {})
+
+        def relocated(data):
+            # Validate team authorization independently, on the pinned TLS route.
+            with self.lock:
+                if shutdown.is_set() or self.settings["active"] != connection_id:
+                    raise ValueError("The active queue changed during reconnect")
+                queue = self.settings["queue"]
+            if queue:
+                if not data["team"]:
+                    raise ValueError("Team access is not available on the recovered host")
+                request = Request(data["team"] + "/team/connection", headers={"Cookie": "queuetie_team=" + queue["session"]})
+                with worker_endpoint(pin, shutdown)(request, timeout=2) as response:
+                    descriptor = json.load(response)
+                if descriptor.get("queue_id") != data["queue_id"]:
+                    raise ValueError("The team queue identity does not match")
+                queue = queue | {"base": data["team"], "pin": pin}
+            with self.lock:
+                if shutdown.is_set() or self.settings["active"] != connection_id:
+                    raise ValueError("The active queue changed during reconnect")
+                current = self.settings["connections"][connection_id]
+                link = data["worker"] + "/#" + self.settings["link"].split("#", 1)[1]
+                entry = current | {"link": link, "queue": queue, "queue_id": data["queue_id"], "connection_version": 1}
+                if entry != current:
+                    self.save(self.settings | {"connections": self.settings["connections"] | {connection_id: entry},
+                                               "link": link, "queue": queue})
+
+        resolver = self.resolver = ConnectionResolver(address, secret, self.settings["identity"], pin,
+            queue_id=selected.get("queue_id", ""), on_resolved=relocated, shutdown=shutdown)
 
         def contact():
             self.last_contact = monotonic()
@@ -2753,7 +2788,7 @@ class Workstation:
                             identity=self.settings["identity"], shutdown=shutdown, on_contact=contact,
                             can_claim=lambda: self.studio_rendering() and not self.settings["paused"], certificate_pin=pin,
                             finish_requested=finish_requested, spool_folder=self.spool_folder,
-                            uploads_paused=self.uploads_paused)
+                            uploads_paused=self.uploads_paused, resolver=resolver)
             except (SystemExit, OSError, ValueError) as exc:
                 self.error = str(exc)
 
@@ -2804,8 +2839,13 @@ class Workstation:
                     "uploads_paused": self.settings.get("uploads_paused", False),
                     "shared_queue": bool(self.settings["queue"]),
                     "online": helping and bool(self.thread and self.thread.is_alive())
-                    and self.last_contact > 0 and monotonic() - self.last_contact < 20,
+                    and self.last_contact > 0 and monotonic() - self.last_contact < 20
+                    and not (self.settings["queue"] and self.resolver and self.resolver.error),
                     "error": self.error, "active": self.settings["active"], "next": self.settings["next"],
+                    "connection_error": self.error or (self.resolver.error if self.resolver else ""),
+                    "connection_address": ((self.settings["queue"] or {}).get("base") or
+                                           self.resolver.endpoint if self.resolver else ""),
+                    "recoverable": bool(self.resolver and self.resolver.enabled),
                     "connections": [{"id": key, "name": entry["name"],
                                      "mode": "team" if entry["queue"] else "worker"}
                                     for key, entry in connections.items()]}
@@ -2817,6 +2857,11 @@ class Workstation:
     def queue_route(self):
         with self.lock:
             return self.settings["active"], self.settings["queue"]
+
+    def reconnect(self):
+        resolver = self.resolver
+        if resolver and resolver.enabled and monotonic() >= resolver.next_probe and not resolver.lock.locked():
+            threading.Thread(target=resolver.recover, daemon=True).start()
 
     def save(self, settings):
         with tempfile.NamedTemporaryFile(mode="w", dir=self.path.parent, delete=False, encoding="utf-8") as file:
@@ -2890,8 +2935,9 @@ class Workstation:
                 new = self.connection(link, queue, name)
                 address = queue["base"] if queue else worker_pairing_details(link)[0]
                 identifier = next((key for key, entry in connections.items()
-                                   if (entry["queue"]["base"] if entry["queue"] else
-                                       worker_pairing_details(entry["link"])[0]) == address
+                                   if ((new.get("queue_id") and new.get("queue_id") == entry.get("queue_id")) or
+                                       (entry["queue"]["base"] if entry["queue"] else
+                                        worker_pairing_details(entry["link"])[0]) == address)
                                    and bool(entry["queue"]) == bool(queue)), uuid4().hex)
                 if identifier not in connections and len(connections) >= 32:
                     raise ValueError("Remove a saved queue before adding another.")
@@ -3775,6 +3821,8 @@ class NetworkSettings:
             return dict(settings=settings, managed=list(self.overrides),
                         restart=bool(settings != self.active or (self.saved_since_start and pairing.setup_error)),
                         discovery_active=pairing.discovery_active,
+                        recovery_active=bool(pairing.recovery_enabled and pairing.discovery_thread and
+                                             pairing.discovery_thread.is_alive()),
                         automatic_https=self.generated(settings),
                         trust_code=pairing.certificate_pin if pairing.discovery_active else "",
                         error=pairing.setup_error or pairing.discovery_error)
@@ -3847,6 +3895,12 @@ class NetworkSettings:
 class Pairing:
     def __init__(self, address, port, secret, network=None):
         self.address, self.port, self.secret = address, port, secret
+        self.explicit_bind = address
+        self.listeners = {}
+        self.instance_id = uuid4().hex
+        self.manager = None
+        self.recovery_stop = threading.Event()
+        self.recovery_thread = None
         self.setup_error = network.error if network else ""
         settings = network.active if network else NETWORK_DEFAULTS
         self.advertised_host = settings["worker_host"]
@@ -3890,10 +3944,63 @@ class Pairing:
         self.discovery_error = ""
         self.nearby_enabled = bool(self.strict and self.tls and settings["discovery"] and not self.setup_error)
         self.nearby = {}
+        self.automatic_host = bool(network and network.generated(settings) and "worker_host" not in network.overrides
+                                   and re.fullmatch(r"[0-9.]+", settings["worker_host"]))
+        self.recovery_enabled = bool(self.certificate_pin and os.environ.get("QUEUETIE_RECOVERY", "1") != "0")
 
     @property
     def discovery_active(self):
-        return bool(self.discovery_thread and self.discovery_thread.is_alive())
+        return bool(self.nearby_enabled and self.discovery_thread and self.discovery_thread.is_alive())
+
+    def descriptor(self):
+        with database() as db:
+            identifier = db.execute("SELECT value FROM notification_identity WHERE name='queue'").fetchone()[0]
+        team = self.manager.team if self.manager else None
+        return {"version": 1, "queue_id": identifier, "instance_id": self.instance_id,
+                "team_port": team.secure_port if team else None}
+
+    def interfaces(self):
+        return [self.explicit_bind] if self.explicit_bind else private_interface_addresses()
+
+    def refresh_interfaces(self):
+        addresses = self.interfaces()
+        if not addresses:
+            return  # Keep live sockets during a transient loss of the route.
+        with self.lock:
+            if not self.listener:
+                return
+            port = self.listener.server_port
+            for address in addresses:
+                if address not in self.listeners:
+                    try:
+                        listener = serve_workers(address, port, self.secret, self.broker,
+                            self.authorize_worker if self.strict else None, self.tls,
+                            self.nearby_request if self.nearby_enabled else None)
+                    except OSError:
+                        continue
+                    listener.connection_descriptor = self.descriptor
+                    self.listeners[address] = listener
+            current = [address for address in addresses if address in self.listeners]
+            if not current:
+                return
+            self.listener = self.listeners[current[0]]
+            self.address = self.listener.server_address[0]
+            retired = [self.listeners.pop(address) for address in list(self.listeners) if address not in addresses]
+        for listener in retired:
+            listener.shutdown()
+            listener.server_close()
+        if self.manager:
+            self.manager.team.refresh(self.manager, private_interface_addresses() if self.explicit_bind == "0.0.0.0" else addresses)
+
+    def maintain_interfaces(self):
+        while not self.recovery_stop.wait(3):
+            try:
+                if self.listener:
+                    self.refresh_interfaces()
+                else:
+                    self.enable()
+            except (OSError, ValueError, sqlite3.Error):
+                self.discovery_error = "Network recovery is waiting for an available private interface."
 
     def nearby_workers(self):
         self.nearby = {key: entry for key, entry in self.nearby.items() if entry["expires"] > monotonic()}
@@ -4001,8 +4108,10 @@ class Pairing:
                 authorize = self.authorize_worker if self.strict else None
                 self.listener = serve_workers(address, self.port, secret, self.broker, authorize, self.tls,
                                               self.nearby_request if self.nearby_enabled else None)
+                self.listener.connection_descriptor = self.descriptor
+                self.listeners[address] = self.listener
                 self.address, self.secret = address, secret
-            if self.advertised_host:
+            if self.advertised_host and not self.automatic_host:
                 address = self.advertised_host
             elif self.address in ("0.0.0.0", "127.0.0.1"):
                 address = lan_address() if self.address == "0.0.0.0" else self.address
@@ -4010,7 +4119,7 @@ class Pairing:
                 address = self.address
             prefix = "https" if self.tls else "http"
             endpoint = f"{prefix}://{address}:{self.listener.server_port}/"
-            if self.nearby_enabled and not self.discovery_active:
+            if (self.nearby_enabled or self.recovery_enabled) and not self.discovery_thread:
                 probe = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
                 try:
                     probe.bind(("127.0.0.1" if self.address == "127.0.0.1" else "0.0.0.0", DISCOVERY_PORT))
@@ -4020,9 +4129,17 @@ class Pairing:
                     print(f"Worker discovery unavailable: {exc}", flush=True)
                 else:
                     self.discovery_error = ""
+                    def current_endpoint():
+                        host = self.advertised_host if self.advertised_host and not self.automatic_host else self.address
+                        return f"{prefix}://{host}:{self.listener.server_port}/"
                     self.discovery_thread = threading.Thread(target=answer_discovery,
-                        args=(probe, endpoint, self.discovery_stop), daemon=True)
+                        args=(probe, current_endpoint, self.discovery_stop),
+                        kwargs={"recovery": (lambda peer: self.listener.server_port) if self.recovery_enabled else None,
+                                "pairing_enabled": lambda: self.nearby_enabled}, daemon=True)
                     self.discovery_thread.start()
+            if self.recovery_enabled and not self.recovery_thread:
+                self.recovery_thread = threading.Thread(target=self.maintain_interfaces, daemon=True)
+                self.recovery_thread.start()
             return endpoint
 
     def link(self):
@@ -4286,6 +4403,23 @@ class TeamAccess:
         self.invites = {}
         self.advertised_host = advertised_host
         self.require_tls = require_tls
+        self.listeners = {}
+        self.secure_listener = None
+        self.secure_port = None
+
+    def create_listener(self, manager, address, port, secure):
+        listener = RenderHTTPServer((address, port), Handler)
+        if secure:
+            listener.socket = manager.pairing.tls.wrap_socket(listener.socket, server_side=True)
+        listener.team = self
+        listener.is_team_listener = True
+        listener.secure_team_listener = secure
+        listener.gateway_key = ""
+        for attr in ("pairing", "output_root", "blender_version", "renderer_executable", "studio_update_lock", "studio", "studio_project_outputs", "workstation"):
+            setattr(listener, attr, getattr(manager, attr))
+        threading.Thread(target=listener.serve_forever, daemon=True).start()
+        self.listeners[address, secure] = listener
+        return listener
 
     def enable(self, manager, db):
         if self.listener is not None:
@@ -4294,22 +4428,48 @@ class TeamAccess:
         if self.require_tls and not pairing.tls:
             raise ValueError("Enable HTTPS in Network & pairing and restart the studio before inviting teammates.")
         saved = db.execute("SELECT port FROM team_settings WHERE id = 1").fetchone()
-        listener = RenderHTTPServer((lan_address(), saved["port"] if saved else 0), Handler)
+        address = pairing.explicit_bind if pairing.explicit_bind and pairing.explicit_bind != "0.0.0.0" else lan_address()
+        listener = self.create_listener(manager, address, saved["port"] if saved else 0, self.require_tls)
         try:
             if not saved:
                 db.execute("INSERT INTO team_settings VALUES (1, ?)", (listener.server_port,))
         except sqlite3.Error:
             listener.server_close()
             raise
-        if self.require_tls:
-            listener.socket = pairing.tls.wrap_socket(listener.socket, server_side=True)
-        listener.team = self
-        listener.is_team_listener = True
-        listener.gateway_key = ""
-        for attr in ("pairing", "output_root", "blender_version", "renderer_executable", "studio_update_lock", "studio", "studio_project_outputs", "workstation"):
-            setattr(listener, attr, getattr(manager, attr))
         self.listener = listener
-        threading.Thread(target=listener.serve_forever, daemon=True).start()
+        if self.require_tls:
+            self.secure_listener, self.secure_port = listener, listener.server_port
+        elif pairing.certificate_pin:
+            db.execute("CREATE TABLE IF NOT EXISTS team_recovery_settings (id INTEGER PRIMARY KEY, port INTEGER NOT NULL)")
+            row = db.execute("SELECT port FROM team_recovery_settings WHERE id=1").fetchone()
+            secure = self.create_listener(manager, address, row[0] if row else 0, True)
+            self.secure_listener, self.secure_port = secure, secure.server_port
+            if not row:
+                db.execute("INSERT INTO team_recovery_settings VALUES(1,?)", (self.secure_port,))
+
+    def refresh(self, manager, addresses):
+        with self.lock:
+            if self.listener is None:
+                return
+            port = self.listener.server_port
+            for address in addresses:
+                for secure, value in ((self.require_tls, port), (True, self.secure_port)):
+                    if value and (address, secure) not in self.listeners:
+                        try:
+                            self.create_listener(manager, address, value, secure)
+                        except OSError:
+                            continue
+            available = [address for address in addresses if (address, self.require_tls) in self.listeners]
+            if not available:
+                return
+            self.listener = self.listeners[available[0], self.require_tls]
+            if self.secure_port:
+                self.secure_listener = next((self.listeners[address, True] for address in addresses
+                                             if (address, True) in self.listeners), self.secure_listener)
+            retired = [self.listeners.pop(key) for key in list(self.listeners) if key[0] not in addresses]
+        for listener in retired:
+            listener.shutdown()
+            listener.server_close()
 
     def restore(self, manager):
         with self.lock, database() as db:
@@ -4368,9 +4528,10 @@ class TeamAccess:
             if revoke:
                 with database() as db:
                     db.execute("DELETE FROM team_members")
-            listener, self.listener = self.listener, None
+            listeners, self.listeners = list(self.listeners.values()), {}
+            self.listener, self.secure_listener, self.secure_port = None, None, None
             self.invites.clear()
-            if listener:
+            for listener in listeners:
                 listener.shutdown()
                 listener.server_close()
 
@@ -4430,7 +4591,8 @@ class Handler(BaseHTTPRequestHandler):
         return dict(capable=capable, busy=busy, available=available, ready=available and not busy)
 
     def team_session_cookie(self, token):
-        return TEAM_COOKIE.format(token) + ("; Secure" if self.server.team.require_tls else "")
+        return TEAM_COOKIE.format(token) + ("; Secure" if self.server.team.require_tls or
+            getattr(self.server, "secure_team_listener", False) else "")
 
     def respond(self, status, data, kind="application/json", *, attachment=None):
         if kind == "application/json":
@@ -4540,6 +4702,11 @@ class Handler(BaseHTTPRequestHandler):
             return True
         if not queue:
             return False
+        resolver = self.server.workstation.resolver
+        if resolver and resolver.enabled and not queue.get("pin") and not resolver.legacy_host:
+            self.server.workstation.reconnect()
+            self.respond(503, {"error": "Reconnecting to the paired team queue. Wait for its verified address."})
+            return True
         headers = {"Cookie": "queuetie_team=" + queue["session"]}
         for key in ("Content-Type", "Content-Length", "X-Queuetie-Action"):
             if key in self.headers:
@@ -4568,6 +4735,7 @@ class Handler(BaseHTTPRequestHandler):
             except HTTPError as exc:
                 upstream = exc
         except (OSError, ValueError):
+            self.server.workstation.reconnect()
             message = ("Team upload interrupted. Check the queue before retrying. Verify the manager connection and storage."
                        if url.path in ("/jobs", "/asset-jobs") else
                        "The team host is unavailable. Try again when it is back online.")
@@ -4607,6 +4775,12 @@ class Handler(BaseHTTPRequestHandler):
         if self.forward_team_queue(url):
             return
         path = url.path
+        if path == "/team/connection":
+            if not self.team_client():
+                self.respond(404, {"error": "Use the team endpoint."})
+            else:
+                self.respond(200, {"queue_id": self.server.pairing.descriptor()["queue_id"]})
+            return
         if path == "/managed-backups":
             if not self.can_manage_backups():
                 self.respond(403, {"error": "Manage backups from the queue host dashboard."})
@@ -5210,7 +5384,7 @@ class Handler(BaseHTTPRequestHandler):
                         result = workstation.status()
                     self.respond(200, result)
                     return
-                if action not in ("join", "join-team", "switch", "forget", "leave", "pause", "resume", "spool", "pause-uploads", "resume-uploads"):
+                if action not in ("join", "join-team", "switch", "forget", "leave", "pause", "resume", "spool", "pause-uploads", "resume-uploads", "retry"):
                     raise ValueError("Unknown workstation action.")
                 link = ""
                 if action in ("join", "join-team"):
@@ -5221,7 +5395,16 @@ class Handler(BaseHTTPRequestHandler):
                         raise ValueError("Paste a valid worker pairing link.")
                     self.connection.settimeout(4)
                     link = self.rfile.read(length).decode().strip()
-                if action == "spool":
+                if action == "retry":
+                    with workstation.lock:
+                        if workstation.stopping or workstation.settings["next"] is not None:
+                            raise ValueError("Wait for the queue switch to finish.")
+                        if workstation.settings["link"] and not (workstation.thread and workstation.thread.is_alive()):
+                            workstation.start()
+                        if workstation.resolver:
+                            workstation.resolver.next_probe = 0
+                    workstation.reconnect()
+                elif action == "spool":
                     size = int(self.headers.get("Content-Length", "0"))
                     if not 0 <= size <= 4096:
                         raise ValueError("Enter a folder path of up to 4096 bytes.")
@@ -5254,6 +5437,16 @@ class Handler(BaseHTTPRequestHandler):
                         if not link:
                             raise ValueError("Ask the host for an invite with workstation rendering enabled.")
                         queue = {"base": base, "session": joined["session"], "pin": team_pin}
+                        worker_base, worker_secret, worker_pin = worker_pairing_details(link)
+                        if worker_pin:
+                            # A new invite may describe another address of an
+                            # existing queue. Learn its ID only through pinned TLS.
+                            try:
+                                description = ConnectionResolver(worker_base, worker_secret,
+                                    workstation.settings["identity"], worker_pin).describe(worker_base)
+                                queue["queue_id"] = description["queue_id"]
+                            except (OSError, ValueError):
+                                pass  # Older hosts retain the existing join contract.
                         workstation.change("join", link, queue, name=name, reserved=True)
                 else:
                     # Serialize connecting with the scheduler's transition to Rendering.
@@ -6861,6 +7054,7 @@ def serve_manager(options, blender, cycles_device, on_ready):
     server.studio_update_lock = threading.Lock()
     server.team = TeamAccess(server.network.active["team_host"],
                              require_tls=bool(studio_host and os.environ.get("QUEUETIE_STUDIO_SECURE_TEAMS") == "1"))
+    pairing.manager = server
     server.output_root = os.environ.get("QUEUETIE_OUTPUT_ROOT", "")
     project_outputs = os.environ.get("QUEUETIE_STUDIO_PROJECT_OUTPUTS")
     server.studio_project_outputs = (project_outputs == "1" or
@@ -6914,11 +7108,16 @@ def serve_manager(options, blender, cycles_device, on_ready):
     for preview in (ROOT / "preview-cache").glob("preview-*"):
         if preview.is_dir() and not preview.is_symlink():
             shutil.rmtree(preview, ignore_errors=True)
-    if options.worker_bind or pairing.key_file.is_file() or pairing.nearby_enabled:
+    with database() as db:
+        paired_workers = db.execute("SELECT 1 FROM worker_tokens WHERE worker_id != '' AND revoked=0 LIMIT 1").fetchone()
+    if options.worker_bind or pairing.key_file.is_file() or pairing.nearby_enabled or paired_workers:
         try:
             pairing.enable()
         except (OSError, ValueError) as exc:
             print(f"LAN worker setup: {exc}", flush=True)
+        if pairing.recovery_enabled and not pairing.recovery_thread:
+            pairing.recovery_thread = threading.Thread(target=pairing.maintain_interfaces, daemon=True)
+            pairing.recovery_thread.start()
     shutdown = threading.Event()
     server.workstation = Workstation(ROOT / "workstation.json", blender, cycles_device,
                                     server.blender_version, studio_default=studio_default)
@@ -6947,6 +7146,9 @@ def serve_manager(options, blender, cycles_device, on_ready):
         pass
     finally:
         shutdown.set()
+        pairing.recovery_stop.set()
+        if pairing.recovery_thread:
+            pairing.recovery_thread.join(timeout=5)
         server.workstation.stop()
         render_thread.join(timeout=3)
         backup_thread.join(timeout=1)
@@ -6955,9 +7157,9 @@ def serve_manager(options, blender, cycles_device, on_ready):
         pairing.discovery_stop.set()
         if pairing.discovery_thread:
             pairing.discovery_thread.join(timeout=1)
-        if pairing.listener:
-            pairing.listener.shutdown()
-            pairing.listener.server_close()
+        for listener in list(pairing.listeners.values()):
+            listener.shutdown()
+            listener.server_close()
         if previous_signal is not None:
             signal.signal(signal.SIGTERM, previous_signal)
     if server.restart_requested:

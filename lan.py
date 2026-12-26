@@ -1,6 +1,7 @@
 """Private LAN worker transport and worker command."""
 import argparse
 from contextlib import contextmanager
+from concurrent.futures import ThreadPoolExecutor
 import subprocess
 from dataclasses import dataclass, field
 import hashlib
@@ -12,6 +13,8 @@ import json
 import os
 from pathlib import Path
 import re
+import random
+import select
 import shutil
 import socket
 import ssl
@@ -44,28 +47,41 @@ VERSION_PATTERN = re.compile(r"[0-9]+(?:\.[0-9]+){1,2}(?:[-+][A-Za-z0-9.-]+)?")
 DISCOVERY_PORT = 8767
 DESKTOP_QUERY = b"queuetie-discover-v2 "
 DISCOVERY_PREFIX = b"queuetie-discover-v1 "
+RECOVERY_QUERY = b"queuetie-recover-v1 "
 DISCOVERY_NETWORKS = tuple(ipaddress.IPv4Network(network) for network in
                            ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "127.0.0.0/8"))
 
 
 def private_discovery_peer(address):
-    return any(ipaddress.IPv4Address(address) in network for network in DISCOVERY_NETWORKS)
+    try:
+        return any(ipaddress.IPv4Address(address) in network for network in DISCOVERY_NETWORKS)
+    except ipaddress.AddressValueError:
+        return False
 
 
-def answer_discovery(listener, endpoint, shutdown):
+def answer_discovery(listener, endpoint, shutdown, *, recovery=None, pairing_enabled=lambda: True):
     """Advertise a public HTTPS endpoint. Discovery never issues a pairing link."""
     with listener:
         listener.settimeout(.25)
         while not shutdown.is_set():
             try:
                 message, peer = listener.recvfrom(65535)
+                if (recovery and private_discovery_peer(peer[0]) and
+                        re.fullmatch(RECOVERY_QUERY + b"[a-f0-9]{32}", message)):
+                    port = recovery(peer[0])
+                    if port:
+                        listener.sendto(message + b" " + str(port).encode("ascii"), peer)
+                    continue
+                if not pairing_enabled():
+                    continue
+                current = endpoint() if callable(endpoint) else endpoint
                 if (private_discovery_peer(peer[0]) and
                         re.fullmatch(DISCOVERY_PREFIX + b"[a-f0-9]{32}", message)):
-                    listener.sendto(message + b" " + endpoint.encode("ascii"), peer)
+                    listener.sendto(message + b" " + current.encode("ascii"), peer)
                 elif (private_discovery_peer(peer[0]) and
                       re.fullmatch(DESKTOP_QUERY + b"[a-f0-9]{32}", message)):
                     name = re.sub(r"[^a-zA-Z0-9 ._-]", "", socket.gethostname())[:63] or "Queue"
-                    listener.sendto(message + b" " + endpoint.encode("ascii") + b" " + name.encode("ascii"), peer)
+                    listener.sendto(message + b" " + current.encode("ascii") + b" " + name.encode("ascii"), peer)
             except socket.timeout:
                 continue
             except OSError:
@@ -102,6 +118,173 @@ def discover_pairing_hosts(address="255.255.255.255", port=DISCOVERY_PORT, *, de
                     else:
                         results.add(endpoint)
     return sorted(results)
+
+
+def private_interface_addresses():
+    """Current private IPv4 interfaces; no DNS names become trust identities."""
+    addresses = set()
+    try:
+        addresses.update(row[4][0] for row in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET))
+    except OSError:
+        pass
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as route:
+            route.connect(("192.0.2.1", 9))
+            addresses.add(route.getsockname()[0])
+    except OSError:
+        pass
+    if sys.platform != "win32":
+        command = shutil.which("ifconfig") or ("/sbin/ifconfig" if Path("/sbin/ifconfig").exists() else None)
+        try:
+            if command:
+                output = subprocess.run([command], capture_output=True, text=True, timeout=2, check=True).stdout
+                addresses.update(re.findall(r"\binet\s+(\d+\.\d+\.\d+\.\d+)", output))
+            elif shutil.which("ip"):
+                output = subprocess.run(["ip", "-j", "-4", "addr"], capture_output=True, text=True, timeout=2, check=True).stdout
+                addresses.update(info["local"] for row in json.loads(output) for info in row.get("addr_info", []))
+        except (OSError, ValueError, KeyError, subprocess.SubprocessError):
+            pass
+    return sorted(address for address in addresses if private_discovery_peer(address) and
+                  not ipaddress.IPv4Address(address).is_loopback)
+
+
+def discover_recovery_hosts(address="255.255.255.255", port=None):
+    """Unauthenticated location hints only; callers must verify existing TLS trust."""
+    query = RECOVERY_QUERY + uuid4().hex.encode("ascii")
+    results = set()
+    probes = []
+    try:
+        interfaces = [None] if address != "255.255.255.255" else [None, *private_interface_addresses()[:8]]
+        for interface in interfaces:
+            probe = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            try:
+                probe.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
+                if interface:
+                    probe.bind((interface, 0))
+                probe.sendto(query, (address, DISCOVERY_PORT if port is None else port))
+            except OSError:
+                probe.close()
+                continue
+            probes.append(probe)
+        deadline = time.monotonic() + 1
+        while probes and len(results) < 12 and (remaining := deadline - time.monotonic()) > 0:
+            ready, _, _ = select.select(probes, [], [], remaining)
+            if not ready:
+                break
+            for probe in ready:
+                reply, peer = probe.recvfrom(256)
+                if private_discovery_peer(peer[0]) and reply.startswith(query + b" "):
+                    value = reply[len(query) + 1:]
+                    if re.fullmatch(rb"[0-9]{1,5}", value) and 1 <= int(value) <= 65535:
+                        results.add(f"https://{peer[0]}:{int(value)}")
+    finally:
+        for probe in probes:
+            probe.close()
+    return sorted(results)
+
+
+class ConnectionResolver:
+    """Relocate a paired host without changing trust, authorization or attempts."""
+    def __init__(self, endpoint, secret, identity, pin, *, queue_id="", on_resolved=None, shutdown=None):
+        self.endpoint, self.secret, self.identity, self.pin = endpoint.rstrip("/"), secret, identity, pin
+        self.queue_id, self.on_resolved = queue_id, on_resolved
+        self.shutdown = shutdown
+        self.lock = threading.Lock()
+        self.next_probe = 0
+        self.delay = 2
+        self.error = ""
+        self.legacy_host = False
+        self.enabled = bool(pin and os.environ.get("QUEUETIE_RECOVERY", "1") != "0")
+
+    def describe(self, endpoint):
+        request = Request(endpoint + "/connection", headers={
+            "Authorization": "Bearer " + self.secret, "X-Queuetie-Worker": self.identity})
+        with worker_endpoint(self.pin, self.shutdown)(request, timeout=2) as response:
+            if int(response.headers.get("Content-Length", "0")) > 4096:
+                raise ValueError("Invalid connection descriptor")
+            data = json.loads(response.read(4097))
+        if (not isinstance(data, dict) or data.get("version") != 1 or
+                not re.fullmatch(r"[a-f0-9]{32}", str(data.get("queue_id", ""))) or
+                not re.fullmatch(r"[a-f0-9]{32}", str(data.get("instance_id", ""))) or
+                (self.queue_id and data["queue_id"] != self.queue_id)):
+            raise ValueError("The discovered queue identity does not match")
+        team_port = data.get("team_port")
+        if team_port is not None and (type(team_port) is not int or not 1 <= team_port <= 65535):
+            raise ValueError("Invalid team endpoint")
+        return {"version": 1, "queue_id": data["queue_id"], "instance_id": data["instance_id"], "worker": endpoint,
+                "team": f"https://{urlsplit(endpoint).hostname}:{team_port}" if team_port else None}
+
+    def recover(self, *, force=False):
+        if not self.enabled or (self.shutdown and self.shutdown.is_set()):
+            return False
+        if (not force and time.monotonic() < self.next_probe) or not self.lock.acquire(blocking=False):
+            return False
+        try:
+            # Throttle even failed discovery/persistence; polling must not start a storm.
+            self.next_probe = time.monotonic() + self.delay * random.uniform(.9, 1.1)
+            candidates = []
+            try:
+                candidates.append(self.describe(self.endpoint))
+            except HTTPError as exc:
+                # The TLS pin was checked before this HTTP response. A legacy
+                # host may keep its original routes until its own upgrade.
+                self.legacy_host = exc.code == 404
+                exc.close()
+                if self.legacy_host:
+                    self.error = ""
+                    return False
+            except (OSError, HTTPException, ValueError, TypeError):
+                self.legacy_host = False
+            if not candidates:
+                try:
+                    locations = discover_recovery_hosts()
+                except OSError:
+                    locations = []
+                def verify(location):
+                    try:
+                        return self.describe(location)
+                    except HTTPError as exc:
+                        exc.close()
+                        return None
+                    except (OSError, HTTPException, ValueError, TypeError):
+                        return None
+                with ThreadPoolExecutor(max_workers=4) as pool:
+                    candidates = [data for data in pool.map(verify, locations[:12]) if data]
+            if not candidates:
+                self.error = "Searching for the paired queue. Check its network and worker access."
+                self.delay = min(15, self.delay * 2)
+                return False
+            # Distinct queue IDs under one certificate are not interchangeable.
+            if len({(data["queue_id"], data["instance_id"]) for data in candidates}) != 1:
+                self.error = "More than one host matches the saved identity. Check for a running queue copy."
+                return False
+            data = candidates[0]
+            if self.shutdown and self.shutdown.is_set():
+                return False
+            if self.on_resolved:
+                self.on_resolved(data)
+            self.endpoint, self.queue_id = data["worker"], data["queue_id"]
+            self.legacy_host = False
+            self.error, self.delay = "", 2
+            return True
+        except (OSError, HTTPException, ValueError, TypeError):
+            self.error = "Could not verify or save the recovered connection. Retry from connection diagnostics."
+            return False
+        finally:
+            self.next_probe = time.monotonic() + self.delay * random.uniform(.9, 1.1)
+            self.lock.release()
+
+    def open(self, request, *, timeout):
+        path = urlsplit(request.full_url)
+        target = self.endpoint + path.path + ("?" + path.query if path.query else "")
+        rebased = Request(target, data=request.data, headers=dict(request.header_items()), method=request.get_method())
+        try:
+            return worker_endpoint(self.pin, self.shutdown)(rebased, timeout=timeout)
+        except HTTPError:
+            raise  # Revocation/authorization failure is not an address failure.
+        except (OSError, HTTPException):
+            self.recover()
+            raise  # Never replay a mutation with an unknown result here.
 
 
 class IncompatibleWorker(ValueError):
@@ -421,6 +604,13 @@ class WorkerHandler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         if not self.authorized():
+            return
+        if self.path == "/connection":
+            descriptor = getattr(self.server, "connection_descriptor", None)
+            if descriptor:
+                self.reply(200, descriptor())
+            else:
+                self.reply(404)
             return
         kind, _, token = self.path.lstrip("/").partition("/")
         digest = ""
@@ -893,24 +1083,30 @@ class StagedFrames:
 
 
 def worker_loop(url, secret, blender, device, version="", identity=None, shutdown=None, on_contact=None,
-                can_claim=None, certificate_pin="", finish_requested=None, spool_folder=None, uploads_paused=None):
+                can_claim=None, certificate_pin="", finish_requested=None, spool_folder=None, uploads_paused=None,
+                resolver=None):
     identity = identity or uuid4().hex
     shutdown = shutdown or threading.Event()
+    resolver = resolver or ConnectionResolver(url, secret, identity, certificate_pin, shutdown=shutdown)
+    if resolver.shutdown is None:
+        resolver.shutdown = shutdown
+    resolver.recover()
     while not shutdown.is_set() and not (finish_requested and finish_requested.is_set()):
         if not worker_session(url, secret, blender, device, version, identity, shutdown, on_contact,
-                              can_claim, certificate_pin, finish_requested, spool_folder, uploads_paused):
+                              can_claim, certificate_pin, finish_requested, spool_folder, uploads_paused, resolver):
             return
         print("Restarting the queuetie worker session.", flush=True)
 
 
 def worker_session(url, secret, blender, device, version="", identity=None, shutdown=None, on_contact=None,
-                can_claim=None, certificate_pin="", finish_requested=None, spool_folder=None, uploads_paused=None):
+                can_claim=None, certificate_pin="", finish_requested=None, spool_folder=None, uploads_paused=None,
+                resolver=None):
     identity = identity or uuid4().hex
     shutdown = shutdown or threading.Event()
     device = resolve_device(blender, device)
     if shutdown.is_set():
         return
-    contact_manager = worker_endpoint(certificate_pin, shutdown)
+    contact_manager = resolver.open if resolver and resolver.enabled else worker_endpoint(certificate_pin, shutdown)
     metadata = {
         "name": os.environ.get("COMPUTERNAME") or socket.gethostname(),
         "device": device, "version": version, "formats": list(FORMATS), "batch": INDEPENDENT_FRAMES,
@@ -922,6 +1118,8 @@ def worker_session(url, secret, blender, device, version="", identity=None, shut
         "ignore_missing_assets": getattr(renderer, "SUPPORTS_IGNORING_MISSING_ASSETS", False),
     }
     def connect(path, data=None, length=None, seconds=None, timeout=15, offset=0, staged_count=None):
+        if resolver and path in ("/claim", "/presence") and (not resolver.queue_id or resolver.error or resolver.legacy_host):
+            resolver.recover()
         headers = {"Authorization": f"Bearer {secret}", "X-Queuetie-Worker": identity,
                    "X-Queuetie-Metadata": json.dumps(metadata)}
         if length is not None:

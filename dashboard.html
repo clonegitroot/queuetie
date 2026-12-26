@@ -128,6 +128,8 @@ article, .empty { margin-bottom: 7px; }
 #worker-diagnostics-report { display: block; width: 100%; min-height: 9em; margin-top: 8px; resize: vertical; font: inherit; }
 #pair-link, #team-link { display: block; width: 100%; margin-top: 8px; }
 #pair-status, #nearby-status, #workstation-error, #team-status, #asset-status { font-size: .9rem; }
+#connection-recovery-status { overflow-wrap:anywhere; }
+#connection-recovery::details-content { transition:none; }
 #workstation-connect input:not([type=radio]), #workstation-connect > label { width: 100%; }
 #workstation-connect fieldset { display: grid; gap: 7px; width: 100%; min-width: 0; padding: 0; border: 0; margin: 0; }
 #workstation-connect legend { font-weight: 650; margin-bottom: 5px; }
@@ -859,6 +861,8 @@ button.danger { color:var(--danger); border-color:var(--danger); background:var(
       <section class="connection-card" id="workstation-settings" aria-labelledby="workstation-title" hidden>
         <h2 id="workstation-title">This computer</h2>
         <p id="workstation-state" role="status"></p>
+        <div class="actions"><button type="button" id="retry-connection" hidden>Retry connection</button></div>
+        <details id="connection-recovery" hidden><summary>Queue connection details</summary><p id="connection-recovery-status"></p></details>
         <div class="actions"><button type="button" id="workstation-pause">Pause local rendering</button></div>
         <div class="actions"><button type="button" id="open-vpn-settings">Deferred delivery settings</button></div>
         <details id="lend-nearby">
@@ -1827,10 +1831,21 @@ function showWorkstation(state) {
   document.querySelector('#workstation-state').textContent = state.paused
     ? 'Rendering paused. Current work can finish.'
     : !state.helping ? 'Available for this computer’s queue.'
-    : !state.online ? 'Waiting for ' + selected.name + ' to connect.'
+    : !state.online ? (state.recoverable ? 'Reconnecting to ' + selected.name + '…' : 'Waiting for ' + selected.name + ' to connect.')
     : state.shared_queue ? 'Working in ' + selected.name + '. New jobs go to this team queue.'
     : 'Rendering for ' + selected.name + '. New jobs stay on this computer.';
+  const retryConnection = document.querySelector('#retry-connection');
+  retryConnection.hidden = !state.helping || !!state.online;
+  retryConnection.disabled = switching || workstationActionInFlight;
+  document.querySelector('#connection-recovery').hidden = !state.helping;
+  document.querySelector('#connection-recovery-status').textContent = [
+    state.connection_address && 'Saved address: ' + state.connection_address,
+    state.connection_error,
+    !state.recoverable && 'Automatic relocation needs a verified HTTPS pairing. Use a fresh pairing link if the host address changes.'
+  ].filter(Boolean).join(' ');
 }
+
+document.querySelector('#retry-connection').onclick = () => changeWorkstation('retry');
 
 async function changeWorkstation(action, body, values = {}, fromHeader = false, feedback = workstationError) {
   if (workstationActionInFlight) return false;

@@ -15,4 +15,6 @@
 | [011 Managed backups and guided restore](011-managed-backups.md) | Implemented, platform checks open | Verify a manual backup and restore it into a separate queue folder. |
 | [012 Idle backup scheduling and rotation](012-scheduled-backups.md) | Implemented, platform checks open | Defer due backups until idle and rotate only verified scheduled copies. |
 
+| [013 Resilient queue connections](013-resilient-connections.md) | Implemented candidate, physical network checks open | Reuse queue identity and existing TLS trust to rediscover paired hosts after address changes. |
+
 Revisit proposed decisions using the corresponding milestone evidence. Record any superseding decision and its compatibility impact.

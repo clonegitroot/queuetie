@@ -1,5 +1,37 @@
 # Testing queuetie
 
+## Resilient queue connections
+
+Run `PYTHONPATH=tests:. python3.12 -m unittest test_connections -v` on a host
+that permits loopback listeners and subprocesses. Fixtures create their own
+queues, TLS files and credentials. They exercise an already-unreachable legacy
+HTTP team URL with a pinned HTTPS worker link, automatic migration with the same
+worker/connection/member IDs, rendering and preserved frame bytes/timestamps,
+revocation, a running client's recovery after a worker port change, wrong-pin
+rejection before credential binding, bounded recovery discovery with new pairing
+disabled, clone ambiguity, dual-interface identity, failed persistence, unknown
+mutation results, explicit binds and offline-start retry.
+
+Run the Routine reliability suite below and the existing farm pairing,
+workstation switching, deferred upload and stale-publication tests. Run
+`node --test tests/dashboard-workers.test.cjs` and
+`python3.12 tests/check-dashboard-queue-isolation.py` with Playwright/Chromium.
+The latter checks reconnect status, Retry connection routing and address details
+at 1440 and 390 CSS pixels in both color schemes with reduced motion. Optional
+`QUEUETIE_TEST_ARTIFACTS=/temporary/path` saves fictional UI screenshots.
+
+Before closing this milestone, use disposable native macOS/Windows/Linux queues
+and two actual private IPv4 networks. Pair once, upgrade in both orders, and
+move the host, client and both without restarting. Repeat after sleep/wake,
+offline startup and network flaps. Check Wi-Fi/Ethernet alternates, multiple
+interfaces, blocked UDP, private-network firewall/permission prompts, explicit
+bind/DNS restrictions, revoked credentials and a changed certificate. Observe
+the 30-second reconnect target only after both apps and the network are ready.
+Repeat while rendering and uploading: verify canonical bytes and timestamps,
+retained staged frames, correct final job state and stale grant rejection.
+Also rehearse the portable launcher's persisted pairing and its rollback from a
+private stopped backup. CI/loopback mocks do not establish physical LAN behavior.
+
 ## Routine checks
 
 For the [reliability review](audits/2026-12-22/README.md), run

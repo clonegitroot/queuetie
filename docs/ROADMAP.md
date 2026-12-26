@@ -95,6 +95,14 @@ The consolidation audit is milestone M0. M1 onward is the recommended order and 
 
 ## Worker and desktop follow-ups
 
+- **Resilient connections (approved, acceptance open)** — Separate queue identity
+  from current endpoints and reuse existing certificate trust for automatic LAN
+  recovery. Include already-stale saved connections, interface changes without
+  restart, team and standalone clients, migration and revoked/stale ownership
+  checks. See [decision 013](decisions/013-resilient-connections.md),
+  [Testing](TESTING.md#resilient-queue-connections) and Progress. Keep this M7
+  follow-up open until physical macOS/Windows/Linux network and upgrade checks pass.
+
 - **Worker controls** — Implemented in the home-visit preview. Group Wake-on-LAN, restart worker, restart queuetie,
   and keep-awake controls under each worker. Wake uses a configured sending
   host on the worker's LAN. Restart drains the current assignment and uses

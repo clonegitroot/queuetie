@@ -1,5 +1,6 @@
 """Run with Playwright and its Chromium engine installed."""
 from pathlib import Path
+import os
 from urllib.parse import parse_qs, urlsplit
 
 from playwright.sync_api import expect, sync_playwright
@@ -24,10 +25,14 @@ def verify(browser, width, mobile):
                        "overdue": False, "running": False}
     errors = []
     review_cancelled = False
+    offline = False
+    connection_retries = []
     page.on("pageerror", lambda error: errors.append(str(error)))
 
     def station():
-        return {"active": active, "connections": [
+        return {"active": active, "helping": offline, "online": not offline, "recoverable": True,
+                "connection_address": "https://192.0.2.4:8766",
+                "connection_error": "Searching for the paired queue." if offline else "", "connections": [
             {"id": key, "name": f"Queue {key.upper()}", "mode": "team"} for key in ("a", "b")
         ]}
 
@@ -48,6 +53,8 @@ def verify(browser, width, mobile):
             return
         if path == "/workstation":
             if route.request.method == "POST":
+                if parse_qs(url.query).get("action") == ["retry"]:
+                    connection_retries.append(active)
                 active = "b"
             route.fulfill(json=station())
             return
@@ -284,6 +291,28 @@ def verify(browser, width, mobile):
     assert cleanup_writes[0][:2] == ("a", "a")
     assert all(record[:2] == ("b", "b") for record in cleanup_writes[1:])
     assert "token=" not in cleanup_writes[1][2] and "token=" + "b" * 64 in cleanup_writes[2][2]
+    assert not errors, errors
+    offline = True
+    page.evaluate("() => poll()")
+    page.get_by_role("button", name="Workers", exact=True).click()
+    expect(page.locator("#workstation-state")).to_have_text("Reconnecting to Queue B…")
+    page.get_by_role("button", name="Retry connection", exact=True).click()
+    assert connection_retries == ["b"]
+    page.locator("#connection-recovery summary").click()
+    expect(page.locator("#connection-recovery-status")).to_contain_text("Searching for the paired queue.")
+    expect(page.locator("#connection-recovery-status")).to_contain_text("192.0.2.4:8766")
+    expect(page.locator("#connection-recovery-status")).to_be_visible()
+    details_box = page.locator("#connection-recovery-status").bounding_box()
+    pause_box = page.locator("#workstation-pause").bounding_box()
+    assert pause_box["y"] >= details_box["y"] + details_box["height"], "Connection details overlap controls"
+    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth"), "Recovery UI overflows"
+    for theme in ("light", "dark"):
+        page.emulate_media(color_scheme=theme, reduced_motion="reduce")
+        expect(page.get_by_role("button", name="Retry connection", exact=True)).to_be_visible()
+        output = os.environ.get("QUEUETIE_TEST_ARTIFACTS")
+        if output:
+            Path(output).mkdir(parents=True, exist_ok=True)
+            page.screenshot(path=str(Path(output) / f"connections-{width}-{theme}.png"), full_page=True)
     assert not errors, errors
     page.close()
     print(f"Passed {'mobile' if mobile else 'desktop'} queue switch at {width}px")
