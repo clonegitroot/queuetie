@@ -37,7 +37,7 @@ The Queue dashboard groups job status, progress, and customizable shortcuts. Ope
 
 **New in 0.6.3.** Paired computers recover their team queue after an IP change using the saved host identity. Update the host and joined workstations, then allow private-network access. Existing saved pairings and memberships are preserved. Physical network acceptance remains open.
 
-**0.6.1 hotfix.** Queue and Settings refreshes stay responsive while delivery badges update in the background. Archive and cleanup still verify delivery before changing files.
+**0.6.1 hotfix.** Queue and Settings refreshes stay responsive while delivery badges update in the background. Archive and cleanup still check file ownership before changing inputs.
 
 **New in 0.6.0.** See what uses queue storage, preview cleanup, and archive finished jobs to release saved projects. Analytics keeps render history after jobs are removed. Managed backups can run on a schedule when the queue is idle.
 
