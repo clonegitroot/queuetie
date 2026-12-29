@@ -486,3 +486,14 @@ supervisor check must start from native source independently of the update ZIP;
 check rollback, installation, restart and preserved frame bytes/timestamps.
 Repeat the exact final archive under the previous native supervisor before release.
 Native Windows update clicks remain an explicit platform acceptance item.
+
+
+## Worker dashboard under a locked writer
+
+Run `PYTHONPATH=tests:. python3.12 -m unittest test_notifications test_reliability_review.ReliabilityTest.test_worker_dashboard_reads_survive_locked_notification_writer -v`.
+The disposable manager fixture holds a SQLite writer while repeatedly reading
+workers and notifications, then checks health and background presence recovery.
+The unmodified 0.6.6 manager times out in the worker-list request. Unchanged
+presence must not open a write transaction. Repeat on the affected Windows host
+with normal paired-worker polling; this fixture does not establish the source
+of every long-running writer on production storage.

@@ -28,6 +28,7 @@ jobs:
       - run: python tests/test_thumbnails.py -v
       - run: python tests/test_queue_storage.py -v
       - run: python tests/test_notifications.py -v
+      - run: PYTHONPATH=tests:. python -m unittest test_reliability_review.ReliabilityTest.test_worker_dashboard_reads_survive_locked_notification_writer -v
       - run: python -m unittest discover -s tests -p test_upload_policy.py -v
       - run: python tests/test_desktop_update.py -v
       - run: python -m unittest discover -s tests -p test_studio_update.py -v

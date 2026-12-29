@@ -3310,8 +3310,14 @@ def render_loop(blender, cycles_device, pairing, version, shutdown, workstation)
             next_presence = monotonic() + 2
             try:
                 from notifications import observe_workers
+                workers = pairing.listed_workers()
                 with database() as db:
-                    observe_workers(db, pairing.listed_workers())
+                    # Presence is sampled here only; dashboard reads never write it.
+                    # Acquire the writer before reading previous presence so the
+                    # sample cannot race another writer's read-to-write upgrade.
+                    db.execute("PRAGMA busy_timeout=250")
+                    db.execute("BEGIN IMMEDIATE")
+                    observe_workers(db, workers)
             except (OSError, sqlite3.Error) as exc:
                 print(f"Worker notification sampling: {exc}", flush=True)
         if monotonic() >= next_cleanup:
@@ -4996,9 +5002,6 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/workers":
             pairing = self.server.pairing
             workers = pairing.listed_workers()
-            from notifications import observe_workers
-            with database() as db:
-                observe_workers(db, workers)
             with database() as db:
                 names = {row["id"]: row["name"] for row in db.execute(
                     "SELECT id, name FROM jobs WHERE id IN (SELECT value FROM json_each(?))",

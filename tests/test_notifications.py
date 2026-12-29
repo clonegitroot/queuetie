@@ -55,6 +55,15 @@ class NotificationTest(unittest.TestCase):
         self.assertEqual([row["unread"] for row in notifications.inbox(self.db, "team:one")], [False, True])
         self.assertTrue(all(row["unread"] for row in notifications.inbox(self.db, "team:two")))
 
+    def test_unchanged_presence_does_not_write(self):
+        worker = {"id": "worker", "name": "Render station", "online": True}
+        notifications.observe_workers(self.db, [worker])
+        self.db.commit()
+        changes = self.db.total_changes
+        notifications.observe_workers(self.db, [worker])
+        self.assertEqual(self.db.total_changes, changes)
+        self.assertFalse(self.db.in_transaction)
+
     def test_retention_and_worker_reconnect_deduplication(self):
         worker = {"id":"worker", "name":"Render station", "online":True}
         notifications.observe_workers(self.db, [worker])

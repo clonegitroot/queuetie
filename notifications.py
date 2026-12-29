@@ -79,6 +79,8 @@ def observe_workers(db, workers):
     for worker in workers:
         identity, online = worker["id"], bool(worker["online"])
         old = db.execute("SELECT online FROM notification_workers WHERE id=?", (identity,)).fetchone()
-        if old is not None and bool(old[0]) != online:
+        if old is not None and bool(old[0]) == online:
+            continue
+        if old is not None:
             record(db, "workers", worker.get("name", "Worker") + (" joined" if online else " went offline"))
         db.execute("INSERT OR REPLACE INTO notification_workers VALUES(?,?)", (identity, int(online)))

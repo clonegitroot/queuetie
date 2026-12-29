@@ -17,7 +17,35 @@ from render_modules import desktop_components
 import test_dispatch_recovery
 
 
+def presence_recorded(queue):
+    with closing(sqlite3.connect(queue / "queue.sqlite")) as db:
+        return db.execute("SELECT COUNT(*) FROM notification_workers").fetchone()[0] > 0
+
+
 class ReliabilityTest(unittest.TestCase):
+    def test_worker_dashboard_reads_survive_locked_notification_writer(self):
+        farm = test_farm.FarmTest()
+        self.addCleanup(farm.doCleanups)
+        farm.setUp()
+        farm.start_bars_batch()
+        farm.worker_request("/claim", batch=True)
+        farm.until(lambda: bool(farm.request("/workers")["workers"]))
+        queue = Path(farm.environment["QUEUETIE_DATA"])
+        with closing(sqlite3.connect(queue / "queue.sqlite")) as db:
+            db.execute("BEGIN IMMEDIATE")
+            # Keep a write transaction open while concurrent host/client polls
+            # load the actual HTTP handler. Previously each poll tried to write
+            # notifications, waited five seconds, then dropped the connection.
+            started = time.monotonic()
+            for _ in range(3):
+                workers = farm.request("/workers")["workers"]
+                self.assertTrue(workers)
+                self.assertIsInstance(farm.request("/notifications")["events"], list)
+            self.assertLess(time.monotonic() - started, 2)
+            db.rollback()
+        farm.until(lambda: farm.request("/health")["ready"])
+        farm.until(lambda: presence_recorded(queue))
+
     def test_writer_stall_preserves_receipt_and_progress(self):
         fixture = test_dispatch_recovery.DispatchRecovery()
         self.addCleanup(fixture.doCleanups)

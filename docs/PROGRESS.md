@@ -1733,3 +1733,18 @@ CI caught a Windows-only duplicate ZIP entry caused by mixing backslash renderer
 paths with slash-separated required paths; archive member paths now normalize to
 POSIX before deduplication. The native-baseline test also now uses its standalone
 frozen fixture without requiring PYTHONPATH when invoked directly, matching CI.
+
+
+## 2026-12-29 — Worker-list availability under notification contention
+
+User-provided native Windows 0.6.6 logs show healthy `/health` and team identity
+responses, followed by repeated `database is locked` failures in `/workers`
+notification writes. A restart did not resolve that request-path bug. Removed
+presence mutations from GET `/workers`; the existing manager sampling loop is
+now its sole production caller, acquires the writer before observing state, and
+uses a bounded 250 ms wait. Unchanged presence does not issue any writes.
+No data migration, queue reset, filesystem deletion, or protocol change.
+Regression checks use disposable queues and hold a SQLite writer while polling
+the actual workers and inbox endpoints; notification state resumes afterward.
+Native Windows verification and the source of any longer external writer stall
+remain open; the log alone does not establish which operation held the writer.

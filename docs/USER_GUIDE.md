@@ -535,3 +535,13 @@ schema-4 release cannot be installed by a schema-3 updater requiring an identica
 manifest schema. The updater continues to reject unsupported schema changes and
 failed integrity checks. After a successful manual upgrade, reopen the same queue
 and confirm the running manager version in Settings.
+
+
+### Dashboard database contention (0.6.7)
+
+If 0.6.6 starts but the dashboard loses its manager connection and the log reports
+`database is locked` in `notifications.observe_workers`, update the queue host
+to 0.6.7. Worker-list requests are now read-only; notification sampling runs
+only in the manager background loop and retries on a later pass when storage
+is busy. Keep the existing queue folder and database companion files intact.
+This patch does not change the queue schema or require pairing again.
