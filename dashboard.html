@@ -760,8 +760,8 @@ button.danger { color:var(--danger); border-color:var(--danger); background:var(
   <ul id="archive-job-list" class="worker-list"></ul>
   <div class="actions">
     <button type="button" id="archive-close" autofocus>Close</button>
-    <button type="button" id="archive-preview">Check delivery</button>
-    <button type="button" id="archive-apply" class="danger" hidden>Archive verified jobs</button>
+    <button type="button" id="archive-preview">Preview archive</button>
+    <button type="button" id="archive-apply" class="danger" hidden>Archive selected jobs</button>
   </div>
 </dialog>
 <dialog id="worker-edit" aria-labelledby="worker-edit-title">
@@ -2585,7 +2585,7 @@ scratch.ontoggle = async () => {
       finally { preview.disabled = false; }
     };
     const retention = element('form', '', 'range');
-    const retentionLabel = element('label', 'Automatically archive accepted jobs after (days)');
+    const retentionLabel = element('label', 'Automatically archive finished jobs after (days)');
     const days = element('input');
     days.type = 'number';
     days.min = 0;
@@ -2613,7 +2613,7 @@ scratch.ontoggle = async () => {
     const archiveControls = [];
     if ('archive_days' in settings) {
       archiveControls.push(element('h3', 'Job archiving'),
-        element('p', 'Only jobs with verified delivery outside the queue can be archived.', 'muted'),
+        element('p', 'Finished jobs can be archived even when delivery is unverified. Automatic archiving follows the saved schedule.', 'muted'),
         retention, result, manageArchive);
     }
     const location = settings.queue_folder ? element('p', 'Current queue folder · ' + settings.queue_folder) : element('p');
@@ -3256,15 +3256,16 @@ async function acceptDelivery(job, status) {
   const review = {panel, revision:workstationStateRevision};
   activeReviews.set(job.id, review);
   try {
-    await followReview(job, panel);
+    await followReview(job, panel, review);
   } catch (error) {
+    if (review.finished) return;
     panel.textContent = error.message;
     throw error;
   } finally {
     if (activeReviews.get(job.id) === review) activeReviews.delete(job.id);
   }
 }
-async function followReview(job, status) {
+async function followReview(job, status, review) {
   const revision = workstationStateRevision;
   const progress = element('span', 'Checking delivery…');
   const cancel = element('button', 'Cancel check');
@@ -3275,6 +3276,7 @@ async function followReview(job, status) {
     id: job.id, action, background: '1', operation: operation || ''
   });
   let result = await send('accept');
+  if (review.finished) return;
   if (result.ok) { status.textContent = ''; return; }
   cancel.disabled = false;
   cancel.onclick = async () => {
@@ -3286,8 +3288,9 @@ async function followReview(job, status) {
   while (result.state === 'checking') {
     progress.textContent = result.total ? 'Checking ' + result.checked + ' of ' + result.total + ' frames… ' : 'Checking delivery… ';
     await new Promise(resolve => setTimeout(resolve, 500));
-    if (revision !== workstationStateRevision) return;
+    if (revision !== workstationStateRevision || review.finished) return;
     result = await send('review-status', result.operation);
+    if (review.finished) return;
   }
   if (result.error) throw Error(result.error);
   status.textContent = result.state === 'cancelled' ? 'Check cancelled.' : '';
@@ -4166,7 +4169,7 @@ function showArchiveResults(results, preview) {
   archiveList.replaceChildren(...results.map(row => {
     const item = element('li', row.name);
     const description = row.status === 'ready'
-      ? 'Verified external delivery · ' + storageBytes(row.bytes) + ' estimated immediately reclaimable'
+      ? 'Project files checked · ' + storageBytes(row.bytes) + ' estimated immediately reclaimable'
       : row.status === 'archived' ? row.reason || 'Archived'
         : (row.status === 'queue_only' ? 'Queue only · ' : 'Skipped · ') + row.reason;
     item.append(element('small', description, 'muted'));
@@ -4192,7 +4195,7 @@ archivePreview.onclick = async () => {
   const session = archiveSession;
   archivePreview.disabled = true;
   archiveList.querySelectorAll('input').forEach(field => { field.disabled = true; });
-  archiveFeedback.textContent = 'Verifying delivered frames…';
+  archiveFeedback.textContent = 'Checking project files and active work…';
   try {
     const results = await requestArchive({ids: identifiers.join(',')}, session);
     if (results) showArchiveResults(results, true);
@@ -4207,7 +4210,7 @@ archiveApply.onclick = async () => {
   const session = archiveSession;
   const ready = archiveApproved;
   archiveApply.disabled = true;
-  archiveFeedback.textContent = 'Rechecking and archiving verified jobs…';
+  archiveFeedback.textContent = 'Rechecking and archiving selected jobs…';
   try {
     const results = await requestArchive({ids: ready.map(row => row.id).join(','),
       tokens: ready.map(row => row.token).join(',')}, session);
@@ -4386,8 +4389,8 @@ function archiveBadge(job) {
   const key = job.archived_at ? 'archived' : job.archive_status;
   const labels = {
     archived: ['Archived', 'Project files were released. Delivered frames and Analytics remain available.'],
-    queue_only: ['Queue only', 'Rendered frames are stored inside the queue and are protected from archiving.'],
-    unverified: ['Delivery unverified', 'Check the delivered frames and their destination before archiving.']
+    queue_only: ['Queue only', 'Rendered frames are stored inside the queue. Archiving keeps these frames; finished jobs can still be archived.'],
+    unverified: ['Delivery unverified', 'Delivery has not been verified. Finished jobs can still be archived.']
   };
   if (!labels[key]) return null;
   const badge = element('small', labels[key][0], 'archive-badge');
@@ -4761,15 +4764,18 @@ function jobCard(job) {
   if (job.state === 'Failed') {
     (missingAsset ? advanced : actions).append(actionButton('Retry remaining frames', status, () => change('resume'), missingAsset ? '' : 'primary'));
   }
-  if (activeStates.includes(job.state) || job.state === 'Failed') {
+  if (activeStates.includes(job.state) || ['Failed', 'Complete'].includes(job.state)) {
     const finish = actionButton('Mark finished', status, async () => {
-      const failed = job.state === 'Failed';
+      const stopped = ['Failed', 'Complete'].includes(job.state);
       const frames = job.frames.length + ' of ' + job.total + ' frames delivered.';
-      const message = failed
-        ? frames + ' Move this job to Done for reference? Automatic cleanup will skip it.'
-        : 'Stop this job? ' + frames + ' Automatic cleanup will skip it.';
-      if (!await confirmAction(failed ? 'Mark finished' : 'Stop and mark finished', message)) return;
+      const cleanup = ' Delivery will remain unverified. This job will be eligible for cleanup under the saved settings.';
+      const message = stopped
+        ? frames + ' Move this job to Done?' + cleanup
+        : 'Stop this job? ' + frames + cleanup;
+      if (!await confirmAction(stopped ? 'Mark finished' : 'Stop and mark finished', message)) return;
       await request('/stop', 'stop', {id:job.id, state:'Finished'});
+      const review = activeReviews.get(job.id);
+      if (review) { review.finished = true; activeReviews.delete(job.id); }
       if (jobInspection?.id === job.id) jobDialog.close();
     });
     advanced.append(finish);

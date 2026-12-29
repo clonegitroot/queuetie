@@ -990,13 +990,13 @@ def archive_ready(db, job, pairing, automated):
         raise ArchiveBlocked("skipped", "This job still has work or delivery in progress.")
     if any((ROOT / job["id"]).glob("*.publishing")):
         raise ArchiveBlocked("unverified", "Publication recovery is still pending.")
-    if job["allow_file_outputs"]:
+    if job["state"] != "Finished" and job["allow_file_outputs"]:
         raise ArchiveBlocked("unverified", "Extra Blender output passes cannot be verified for archiving.")
     if automated:
         days, since = archive_settings(db)
         cutoff = time() - days * 86400 if days else 0
-        if (job["state"] != "Finished" or not job["accepted_at"] or not since
-                or since >= cutoff or job["accepted_at"] >= cutoff):
+        if (job["state"] != "Finished" or not job["cleanup_finished_at"] or not since
+                or since >= cutoff or job["cleanup_finished_at"] >= cutoff):
             raise ArchiveBlocked("skipped", "The job is still within its automatic archive period.")
 
 
@@ -1071,7 +1071,7 @@ def archive_job(identifier, pairing, approved=None, *, automated=False):
             archive_ready(db, job, pairing, automated)
         if not cleanup_directory(folder):
             raise ArchiveBlocked("unverified", "The original job folder could not be verified.")
-        delivery = archive_delivery(job, verify=True)
+        delivery = ("Finished",) if job["state"] == "Finished" else archive_delivery(job, verify=True)
         entries, files = archive_inputs(folder)
         token = archive_token(identifier, delivery, entries, files)
         result = dict(id=identifier, name=name, status="ready", bytes=archive_savings(files), token=token)
@@ -1090,7 +1090,8 @@ def archive_job(identifier, pairing, approved=None, *, automated=False):
                 current = db.execute("SELECT * FROM jobs WHERE id=?", (identifier,)).fetchone()
                 archive_ready(db, current, pairing, automated)
                 current_entries, current_files = archive_inputs(folder)
-                check = archive_token(identifier, archive_delivery(current), current_entries, current_files)
+                current_delivery = ("Finished",) if current["state"] == "Finished" else archive_delivery(current)
+                check = archive_token(identifier, current_delivery, current_entries, current_files)
                 if not hmac.compare_digest(token, check):
                     raise ArchiveBlocked("unverified", "Delivery or project files changed during verification.")
                 if UPLOAD_RESERVATIONS:
@@ -1159,8 +1160,8 @@ def archive_finished_jobs(pairing):
             if not since or since >= cutoff:
                 return
             candidates = [row[0] for row in db.execute("""
-                SELECT id FROM jobs WHERE state = 'Finished' AND archived_at IS NULL AND accepted_at < ?
-                ORDER BY accepted_at
+                SELECT id FROM jobs WHERE state = 'Finished' AND archived_at IS NULL AND cleanup_finished_at < ?
+                ORDER BY cleanup_finished_at
             """, (cutoff,))]
         for identifier in candidates:
             archive_job(identifier, pairing, automated=True)
@@ -5880,6 +5881,10 @@ class Handler(BaseHTTPRequestHandler):
                     db.execute("INSERT INTO activity VALUES (?, ?, ?, ?)",
                                (user[0], "Marked finished", identifier, time()))
             if updated:
+                if state == "Finished":
+                    review = self.server.pairing.reviews.get(identifier)
+                    if review:
+                        review.cancel.set()
                 self.respond(200, {"state": state})
             else:
                 self.respond(409, {"error": "This job’s current state no longer allows that action."})

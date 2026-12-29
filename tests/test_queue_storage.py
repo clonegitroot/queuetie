@@ -137,6 +137,31 @@ class QueueStorageTest(unittest.TestCase):
             self.assertEqual(recent["totals"]["worker_seconds"], None)
             self.assertEqual(recent["lifetime"]["completed_jobs"], 3)
 
+    def test_cleanup_age_migrates_once_without_claiming_verified_delivery(self):
+        with database(self.path) as db:
+            migrate(db, "blender")
+            db.execute("ALTER TABLE jobs DROP COLUMN cleanup_finished_at")
+            db.executemany("INSERT INTO jobs (id,name,state,accepted_at) VALUES (?,?,?,?)", [
+                ("accepted", "Accepted", "Finished", 100),
+                ("manual", "Manual", "Finished", None),
+                ("legacy", "Legacy", "Finished", None),
+                ("review", "Review", "Complete", None)])
+            db.execute("INSERT INTO activity VALUES ('tester','Marked finished','manual',200)")
+            db.commit()
+            with patch("queue_storage.time", return_value=300):
+                migrate(db, "blender")
+            ages = dict(db.execute("SELECT id,cleanup_finished_at FROM jobs"))
+            self.assertEqual(ages, {"accepted":100, "manual":200, "legacy":300, "review":None})
+            db.commit()
+            with patch("queue_storage.time", return_value=400):
+                migrate(db, "blender")
+            self.assertEqual(dict(db.execute("SELECT id,cleanup_finished_at FROM jobs")), ages)
+            self.assertIsNone(db.execute("SELECT accepted_at FROM jobs WHERE id='legacy'").fetchone()[0])
+            with patch("queue_state.time", return_value=500):
+                self.assertEqual(queue_state.transition(db, "finish", "review"), 1)
+            self.assertEqual(tuple(db.execute("SELECT state,accepted_at,cleanup_finished_at FROM jobs WHERE id='review'").fetchone()),
+                             ("Finished", None, 500))
+
     def test_fresh_queue_enables_cleanup_and_existing_queue_keeps_its_policy(self):
         with database(self.path) as db:
             migrate(db, "blender")

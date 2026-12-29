@@ -21,8 +21,8 @@ TRANSITIONS = {
     "resume": Transition(("Paused", "Failed"), """
         state = 'Queued', error = '', next_worker = NULL, retry_count = 0, retry_at = 0
     """),
-    "accept": Transition(("Complete",), "state = 'Finished', error = '', next_worker = NULL"),
-    "finish": Transition((*ACTIVE, "Failed"), "state = 'Finished'"),
+    "accept": Transition(("Complete",), "state = 'Finished', error = '', next_worker = NULL, cleanup_finished_at = :now"),
+    "finish": Transition((*ACTIVE, "Failed", "Complete"), "state = 'Finished', cleanup_finished_at = :now"),
     "abort": Transition(ACTIVE, "state = 'Aborted'"),
     "cancel": Transition(ACTIVE, "state = 'Canceled'"),
     "assign": Transition((*ACTIVE, "Failed"), """
@@ -52,7 +52,7 @@ def transition(db, action, job_id=None, *, value=None, super_smart=None):
     params = {f"source{index}": state for index, state in enumerate(rule.sources)}
     sources = ", ".join(f":{name}" for name in params)
     params.update(id=job_id, value=value, super_smart=super_smart)
-    if action in ("start", "complete"):
+    if action in ("start", "complete", "finish", "accept"):
         params["now"] = time()
     where = f"state IN ({sources})"
     if job_id is not None:

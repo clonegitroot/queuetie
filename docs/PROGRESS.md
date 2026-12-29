@@ -1,5 +1,18 @@
 # Progress
 
+## 2026-12-29 · Finished jobs: manual completion and cleanup · acceptance open
+
+Implemented the approved [manual completion plan](https://chatgpt.com/space/page_05edb85dd8a48191ac25541cadd205c0). Ready to review jobs now offer Mark finished alongside Accept render. Manual completion skips verification, records activity and cleanup age, revokes unpublished grants, and cancels an ongoing delivery review. Verified acceptance remains truthful and unchanged.
+
+Every Finished job can use manual archive and its configured automatic schedule, including existing manual finishes, queue-only frames, direct Blender passes and missing, changed, offline or checksum-less deliveries. Preview, commit and automatic selection use the same policy. Input identities, active work, publication recovery, upload reservations, shared references and archive recovery remain protected. Cleanup keeps external outputs, queue frames, previews, logs and history. Dashboard confirmation, settings, archive preview and badge explanations match this behavior.
+
+**Migration.** The additive schema-4 cleanup_finished_at field separates retention age from accepted_at. Existing known finish dates are preserved; unknown legacy dates receive the first migration timestamp once. Disabled/unset schedules stay disabled. Existing configured intervals and policy activation dates still apply. See [decision 015](decisions/015-finished-job-cleanup.md) for rollback and compatibility. No live queue or installation was changed.
+
+**Evidence.** macOS arm64, Python 3.12.14, synthetic renderers and disposable queues. All 19 focused storage/manual finish/archive checks passed, including idempotent legacy migration, unverified output, queue frames, input changes, shared asset pins and archive restart recovery. The added background-review/manual-finish/restart check passed. The 24-test routine reliability suite passed with one configured-SMB test skipped. After adding explicit output-reference and publication-recovery assertions, the changed archive case passed again. All 13 dashboard unit tests passed. Chromium passed at 1440 px and touch-emulated 390 px, including manual completion during review, the confirmation and bulk archiving of Finished queue-only jobs. Python compilation and dashboard JavaScript syntax checks passed.
+
+**Remaining acceptance.** Native Windows/Linux, real SMB/NAS storage and native desktop-shell checks were not exercised. The source workspace has no Git metadata. The publication candidate was reconciled in /private/tmp/queuetie-finished-release against the verified v0.6.4 tag f259b83, retaining the released five custom button slots, frame gallery behavior and polling optimizations. Candidate version is 0.6.5/build 65. The release dashboard passes its 13 Node checks and Chromium desktop/mobile fixtures. Exact-commit hosted validation, packaging and updater rehearsal are pending publication checks. Keep this follow-up open until the remaining platform and release-baseline checks pass.
+
+
 ## 2026-12-26 · M7 follow-up: resilient queue connections · acceptance open
 
 Implemented the approved [connection plan](https://chatgpt.com/space/page_963b89f58bd48191bfe2d21b1caa856c)

@@ -4,7 +4,7 @@
 
 Use a new versioned output path for each revision. Existing filenames block delivery. Preserve the earlier files and submit a copy with a new output path. The published 0.4.0 build requires hard links and checks all compositor groups. The pending compatibility fix supports Windows drives reporting unsupported links and checks the active compositor, including nested groups. If an active File Output node is identified, mute it in a separate saved copy only if you do not need those passes. Keep the original project intact.
 
-Accept render starts the retention period. Mark finished closes partial work without authorizing automatic removal. Previously finished jobs remain until manually reviewed and removed. Back up the entire stopped queue and external output folders before upgrading. Disable automatic cleanup before reverting to older software.
+Accept render verifies delivery. Mark finished closes a job without delivery verification, including Ready to review jobs whose output is unavailable. All Finished jobs are eligible for manual archiving and the configured automatic archive interval. Older jobs with no known completion date start that interval at upgrade. Back up the entire stopped queue and external output folders before upgrading. Disable automatic cleanup before reverting to older software.
 
 
 queuetie is a local-first render manager for creatives. Run it on a workstation or share render work across your private network. This guide walks through the Blender workflow. For After Effects and other integrations, see the [After Effects pilot](AFTER_EFFECTS.md) and [renderer adapter guide](../render_modules/README.md).
@@ -57,7 +57,7 @@ Start with a simple saved scene so you can verify the workflow before submitting
 2. Open the [dashboard](http://127.0.0.1:8765) to inspect the first, middle, and last distinct frames at half the configured render scale.
 3. Click **Queue full render** on the test job, confirm the frame range, and submit to render from the same scene snapshot. Production jobs support PNG and single-layer OpenEXR, respect Blender’s frame range and step, and write to the saved output path. Test images stay in the dashboard.
 
-**Pause** halts unfinished work and preserves published frames. **Resume** and **Retry remaining frames** pick up from those frames. **Mark finished** accepts the frames you have, and **Abort** ends the job. Queued jobs of equal priority start in submission order by default. In the **Queued** board column or **List**, drag the handle above or below a queued job of the same priority. You can also focus the handle and press **↑** or **↓**. Moving a job preserves its priority and affects what starts next.
+**Pause** halts unfinished work and preserves published frames. **Resume** and **Retry remaining frames** pick up from those frames. **Mark finished** closes the job without checking delivery, and **Abort** ends the job. Queued jobs of equal priority start in submission order by default. In the **Queued** board column or **List**, drag the handle above or below a queued job of the same priority. You can also focus the handle and press **↑** or **↓**. Moving a job preserves its priority and affects what starts next.
 
 Full renders longer than ten requested frames start with four production frames distributed across the range. Open **Job details** to see the estimate once those frames have rendered. queuetie updates it as the job continues and available renderers change.
 
@@ -468,8 +468,10 @@ LAN. For remote access and centralized identity, use the HTTPS studio gateway.
 
 Open **Settings → Queue storage** to inspect space, preview cleanup, and manage
 archiving. Set a category's interval to **0** to turn its schedule off.
-Archiving releases saved projects after verified external delivery and keeps
-job history. Jobs marked **Queue only** stay intact.
+Archiving releases saved projects and managed snapshot inputs while keeping
+job history, queue frames and external outputs. All Finished jobs can be archived
+even when delivery is unverified, missing or stored only in the queue. Automatic
+archiving follows the configured interval; 0 keeps it disabled.
 
 On the queue host dashboard, open **Backups** while the queue is idle. Enter
 the full path to a new folder outside the active queue and select **Create

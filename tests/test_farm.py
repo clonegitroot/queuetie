@@ -830,7 +830,7 @@ runpy.run_path("queuetie.py", run_name="__main__")
         self.assertIn("already exists", self.job(job)["error"])
         self.assertEqual((target.read_bytes(), target.stat().st_mtime_ns), (b"previous delivery", stamp))
 
-    def test_finished_dates_keep_manual_finishes_out_of_retention(self):
+    def test_finished_dates_preserve_manual_completion_and_partial_frames(self):
         self.request("/workstation?action=pause", "workstation")
         marked = self.submit("Manually finished")
         legacy = self.submit("Legacy finish")
@@ -888,7 +888,7 @@ runpy.run_path("queuetie.py", run_name="__main__")
 
         return self.until(finished)["jobs"]
 
-    def test_archive_automatically_keeps_queue_only_jobs_and_verifies_delivery(self):
+    def test_archive_automatically_includes_finished_queue_only_jobs(self):
         self.start_bars_batch()
         output = self.root / "delivery" / "render-####.png"
         external = self.submit_bars(1, str(output))
@@ -896,8 +896,9 @@ runpy.run_path("queuetie.py", run_name="__main__")
         review = self.submit_bars(1, str(self.root / "review" / "frame-####.png"))
         for job in (external, internal, review):
             self.until(lambda job=job: self.job(job)["state"] == "Complete")
-        for job in (external, internal):
-            self.request("/queue-action", "queue", id=job, action="accept")
+        self.request("/stop", "stop", id=external, state="Finished")
+        self.request("/queue-action", "queue", id=internal, action="accept")
+        self.assertIsNone(self.job(external)["accepted_at"])
         queue = Path(self.environment["QUEUETIE_DATA"])
         delivered = next(output.parent.glob("*.png"))
         queue_frame = queue / internal / "frame_0001.png"
@@ -917,7 +918,7 @@ runpy.run_path("queuetie.py", run_name="__main__")
         (queue / "job-retention.json").write_text(json.dumps([1, old]))
         with closing(sqlite3.connect(queue / "queue.sqlite")) as db, db:
             db.execute("UPDATE render_settings SET archive_after_days=NULL, archive_policy_since=NULL")
-            db.executemany("UPDATE jobs SET accepted_at=? WHERE id=?", [(old, external), (old, internal)])
+            db.executemany("UPDATE jobs SET cleanup_finished_at=? WHERE id=?", [(old, external), (old, internal)])
         self.manager = self.start_manager()
         settings = self.request("/render-settings")
         self.assertIsNone(settings["archive_days"])
@@ -930,14 +931,55 @@ runpy.run_path("queuetie.py", run_name="__main__")
             db.execute("UPDATE render_settings SET archive_policy_since=?", (old,))
         self.manager = self.start_manager()
         self.until(lambda: self.job(external)["archived_at"])
-        self.assertIsNone(self.job(internal)["archived_at"])
+        self.until(lambda: self.job(internal)["archived_at"])
         self.assertIsNone(self.job(review)["archived_at"])
-        self.assertEqual(self.job(internal)["archive_status"], "queue_only")
-        self.assertTrue((queue / internal / "scene.json").exists())
+        self.assertFalse((queue / internal / "scene.json").exists())
         self.assertFalse((queue / external / "scene.json").exists())
         self.assertEqual((delivered.read_bytes(), queue_frame.read_bytes()), (original, only_copy))
         record = self.request("/render-analytics", period="all")
         self.assertIn(external, [item["job_id"] for item in record["jobs"]])
+
+    def test_manual_finish_archives_unverified_deliveries_and_rechecks_inputs(self):
+        self.start_bars_batch()
+        jobs = [self.submit_bars(1, str(self.root / label / "frame-####.png"))
+                for label in ("deleted", "changed", "offline", "checksum")]
+        internal = self.submit_bars(1)
+        for job in (*jobs, internal):
+            self.until(lambda job=job: self.job(job)["state"] == "Complete")
+        queue = Path(self.environment["QUEUETIE_DATA"])
+        next((self.root / "deleted").glob("*.png")).unlink()
+        next((self.root / "changed").glob("*.png")).write_bytes(b"external edit")
+        (self.root / "offline").rename(self.root / "unmounted")
+        (queue / jobs[3] / "frame_0001.sha256").unlink()
+        survivors = [next((self.root / label).glob("*.png")) for label in ("changed", "unmounted", "checksum")]
+        survivors.append(queue / internal / "frame_0001.png")
+        snapshots = [(p.read_bytes(), p.stat().st_mtime_ns) for p in survivors]
+        with closing(sqlite3.connect(queue / "queue.sqlite")) as db, db:
+            db.execute("UPDATE jobs SET allow_file_outputs=1 WHERE id=?", (internal,))
+        for job in (*jobs, internal):
+            self.request("/stop", "stop", id=job, state="Finished")
+            self.assertIsNone(self.job(job)["accepted_at"])
+        # Delivery-independent eligibility still protects recovery and other jobs' output references.
+        recovery = queue / jobs[0] / "frame_0001.publishing"
+        recovery.write_text("{}")
+        self.assertEqual(self.archive_operation([jobs[0]])[0]["status"], "unverified")
+        recovery.unlink()
+        shared_reference = queue / internal / "frame_0002.output"
+        shared_reference.write_text(str(queue / jobs[0] / "scene.json"))
+        self.assertEqual(self.archive_operation([jobs[0]])[0]["status"], "unverified")
+        shared_reference.unlink()
+        preview = self.archive_operation([*jobs, internal])
+        self.assertTrue(all(row["status"] == "ready" for row in preview), preview)
+        # Project changes invalidate a preview even though output availability does not.
+        project = queue / jobs[0] / "scene.json"
+        project.write_bytes(project.read_bytes() + b" ")
+        result = self.archive_operation([row["id"] for row in preview], [row["token"] for row in preview])
+        self.assertEqual([row["status"] for row in result], ["unverified"] + ["archived"] * 4, result)
+        preview = self.archive_operation([jobs[0]])[0]
+        self.assertEqual(self.archive_operation([jobs[0]], [preview["token"]])[0]["status"], "archived")
+        self.assertEqual([(p.read_bytes(), p.stat().st_mtime_ns) for p in survivors], snapshots)
+        self.assertTrue(all(self.job(job)["state"] == "Finished" for job in (*jobs, internal)))
+        self.assertTrue(all(not (queue / job / "scene.json").exists() for job in (*jobs, internal)))
 
     def test_archive_bulk_skips_queue_only_and_changed_deliveries(self):
         self.start_bars_batch()

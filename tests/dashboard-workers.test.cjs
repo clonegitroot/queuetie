@@ -191,6 +191,7 @@ test('job cards group output controls and separate primary actions from secondar
     ['', '', 'frames', 'copyPath', '']);
   vm.runInContext('jobShortcuts = defaultJobShortcuts', context);
   context.collapsedJobs.delete(model.id);
+  assert.ok(find(context.jobCard({...model, state:'Complete'}), node => node.textContent === 'Mark finished'));
   const failed = context.jobCard({...model, state:'Failed', error:'Missing linked asset · concrete_basecolor.exr'});
   assert.equal(find(failed, node => node.className === 'job-note').textContent, 'Missing linked asset · concrete_basecolor.exr');
   assert.ok(find(find(failed, node => node.className === 'job-controls'), node => node.textContent === 'See what’s missing'));

@@ -175,6 +175,15 @@ def migrate(db, renderer_id, *, allow_untagged_jobs=True):
         ("archive_policy_since", "REAL"),
     ))
     add_columns(db, "jobs", (("archived_at", "REAL"),))
+    # Separate cleanup age from verified acceptance. Backfill once, including
+    # legacy finishes without a timestamp, without inventing delivery evidence.
+    if "cleanup_finished_at" not in {row["name"] for row in db.execute("PRAGMA table_info(jobs)")}:
+        add_columns(db, "jobs", (("cleanup_finished_at", "REAL"),))
+        db.execute("""UPDATE jobs SET cleanup_finished_at = COALESCE(
+            accepted_at, (SELECT MAX(occurred) FROM activity
+                          WHERE job_id=jobs.id AND route='Marked finished'), archived_at, ?)
+            WHERE state='Finished'""", (time(),))
+
     if fresh:
         db.execute("""UPDATE render_settings SET scratch_days = 7, asset_cleanup_days = 7,
                       archive_after_days = 30, archive_policy_since = ? WHERE id = 1""", (time(),))

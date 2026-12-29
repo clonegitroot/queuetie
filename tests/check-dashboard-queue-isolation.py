@@ -25,6 +25,7 @@ def verify(browser, width, mobile):
                        "overdue": False, "running": False}
     errors = []
     review_cancelled = False
+    manually_finished = set()
     offline = False
     connection_retries = []
     page.on("pageerror", lambda error: errors.append(str(error)))
@@ -44,8 +45,18 @@ def verify(browser, width, mobile):
             name = "dashboard.html" if path == "/" else "design-system.css"
             route.fulfill(path=ROOT / name, content_type="text/html" if path == "/" else "text/css")
             return
+        if path == "/stop":
+            params = parse_qs(url.query)
+            assert params["state"] == ["Finished"]
+            assert route.request.headers.get("x-queuetie-queue") == active
+            manually_finished.add(params["id"][0])
+            review_cancelled = True
+            route.fulfill(json={"state":"Finished"})
+            return
         if path == "/queue-action":
             action = parse_qs(url.query)["action"][0]
+            if action == "accept":
+                review_cancelled = False
             if action == "cancel-review":
                 review_cancelled = True
             route.fulfill(json={"operation": "fixture", "state": "cancelled" if review_cancelled else "checking",
@@ -95,15 +106,15 @@ def verify(browser, width, mobile):
                 operation = str(len(archive_operations) + 1)
                 identifiers = params["ids"][0].split(",")
                 if "tokens" in params:
-                    assert identifiers == [f"delivered-{active}"]
+                    assert set(identifiers) == {f"delivered-{active}", f"local-{active}"}
                     archived.add(active)
-                    result = [{"id": identifiers[0], "name": f"Delivered {active.upper()}", "status": "archived"}]
+                    result = [{"id": identifier, "name": identifier, "status": "archived"} for identifier in identifiers]
                 else:
                     assert set(identifiers) == {f"delivered-{active}", f"local-{active}"}
                     result = [{"id": f"delivered-{active}", "name": f"Delivered {active.upper()}",
                                "status": "ready", "bytes": 4096, "token": "a" * 64},
                               {"id": f"local-{active}", "name": f"Local render {active.upper()}",
-                               "status": "queue_only", "reason": "Deliver frames outside the queue first."}]
+                               "status": "ready", "bytes": 1024, "token": "b" * 64}]
                 archive_operations[operation] = {"id": operation, "running": False, "jobs": result}
                 route.fulfill(json={"id": operation, "running": True, "jobs": []})
             else:
@@ -146,7 +157,7 @@ def verify(browser, width, mobile):
                 {"id": 7, "message": f"Notice {active.upper()}", "kind": "finished",
                  "occurred": 1, "category": "render", "unread": False}
             ]},
-            "/jobs": [{"id": "review-" + active, "name": "Large delivery", "state": "Complete",
+            "/jobs": [{"id": "review-" + active, "name": "Large delivery", "state": "Finished" if "review-" + active in manually_finished else "Complete",
                        "total": 1300, "frames": [], "priority": 0},
                       {"id": active, "name": f"Render {active.upper()}", "state": "Queued",
                        "total": 1, "frames": [], "priority": 0},
@@ -180,6 +191,18 @@ def verify(browser, width, mobile):
     page.get_by_role("button", name="Cancel check").click()
     page.wait_for_timeout(650)
     assert review_cancelled
+    # Finish a Ready to review job while a second delivery check is in progress.
+    page.get_by_role("button", name="Accept render", exact=True).first.click()
+    expect(page.get_by_text("Checking 147 of 1300 frames…")).to_be_visible()
+    page.locator('[data-job="review-a"]').get_by_role("button", name="Job details", exact=True).click()
+    page.get_by_role("tab", name="Job actions", exact=True).click()
+    page.get_by_role("button", name="Mark finished", exact=True).click()
+    expect(page.get_by_text("Delivery will remain unverified.", exact=False)).to_be_visible()
+    page.locator("#confirm-submit").click()
+    expect(page.locator("#job-dialog")).not_to_be_visible()
+    expect(page.locator('[data-job="review-a"] .state')).to_have_text("Done")
+    page.wait_for_timeout(650)
+    assert "review-a" in manually_finished
     expect(page.locator('[data-job="local-a"] .archive-badge')).to_have_text("Queue only")
     if mobile:
         page.get_by_role("button", name="Queue controls · All jobs").click()
@@ -259,10 +282,10 @@ def verify(browser, width, mobile):
     dialog = page.get_by_role("dialog", name="Archive jobs")
     dialog.get_by_role("checkbox", name="Local render B", exact=False).check()
     dialog.get_by_role("checkbox", name="Delivered B", exact=False).check()
-    page.get_by_role("button", name="Check delivery").click()
-    expect(page.get_by_text("1 eligible · 1 skipped", exact=True)).to_be_visible()
-    page.get_by_role("button", name="Archive verified jobs").click()
-    expect(page.get_by_text("1 archived · 0 skipped", exact=True)).to_be_visible()
+    page.get_by_role("button", name="Preview archive").click()
+    expect(page.get_by_text("2 eligible · 0 skipped", exact=True)).to_be_visible()
+    page.get_by_role("button", name="Archive selected jobs").click()
+    expect(page.get_by_text("2 archived · 0 skipped", exact=True)).to_be_visible()
     page.locator("#archive-close").click()
     page.get_by_text("Backups", exact=True).click()
     expect(page.get_by_text("Schedule off · No successful scheduled backup yet", exact=True)).to_be_visible()

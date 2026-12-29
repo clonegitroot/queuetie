@@ -1,5 +1,8 @@
 # 007 · Protect existing deliveries in 0.4 development
 
+Finished-job cleanup eligibility is superseded by [015](015-finished-job-cleanup.md). Verified acceptance and publication protection remain separate.
+
+
 The audit reproduced D01, D05 and D07. Serial jobs can still overwrite files, Blender can write undeclared passes and closing partial work can trigger expiry.
 
 Use a same-directory hard link from the synced journaled stage for atomic create-only publication. On collision keep the existing file. If links are unavailable, fail delivery safely. No automatic replacement or copy-over fallback. Retain the identity-based crash recovery path. Versioned paths are the replacement workflow for this build.

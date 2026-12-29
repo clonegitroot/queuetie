@@ -11,7 +11,7 @@
 | [007 Delivery protection](007-delivery-protection.md) | 0.4 development | Create-only publication, explicit acceptance and Blender output check. |
 | [008 Queue cleanup](008-queue-cleanup.md) | Implemented, platform checks open | Use the same manager checks for automatic and manual cleanup. Keep legacy retention settings. |
 | [009 Persistent render history](009-render-history.md) | Implemented, platform checks open | Save compact per-job summaries that survive queue deletion. |
-| [010 Job archiving and delivery protection](010-job-archiving.md) | Implemented, platform checks open | Archive only after verified external delivery. Keep queue-only jobs intact. |
+| [010 Job archiving and delivery protection](010-job-archiving.md) | Implemented, platform checks open | Original delivery policy; Finished-job gates superseded by record 015. |
 | [011 Managed backups and guided restore](011-managed-backups.md) | Implemented, platform checks open | Verify a manual backup and restore it into a separate queue folder. |
 | [012 Idle backup scheduling and rotation](012-scheduled-backups.md) | Implemented, platform checks open | Defer due backups until idle and rotate only verified scheduled copies. |
 
@@ -21,3 +21,5 @@ Revisit proposed decisions using the corresponding milestone evidence. Record an
 
 [014 Preview render jobs and queue presets](014-preview-render-jobs.md) defines
 preview quality, isolated output, shared preset storage and worker compatibility.
+
+[015 Manual completion and finished-job cleanup](015-finished-job-cleanup.md) allows cleanup of all Finished jobs independently of delivery verification.

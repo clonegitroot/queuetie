@@ -59,7 +59,7 @@ Run `python3 tests/test_farm.py FarmTest.test_storage_cleanup_preview_protects_o
 
 For Settings → Analytics, run `python3 tests/test_queue_storage.py -v` and `python3 tests/test_farm.py FarmTest.test_render_history_keeps_deleted_jobs_and_does_not_count_reused_frames_as_new FarmTest.test_roles_and_revocable_worker_pairing FarmTest.test_a_workstation_runs_the_dashboard_and_helps_another_queue -v`. The tests cover time across concurrent workers, UTC month boundaries, repeated migration, reused frames, historical names after deletion and role enforcement. The browser queue isolation check exercises the month chart, date filters, search and selected queue on desktop and mobile.
 
-For archive protection, run `python3 tests/test_farm.py FarmTest.test_archive_automatically_keeps_queue_only_jobs_and_verifies_delivery FarmTest.test_archive_bulk_skips_queue_only_and_changed_deliveries FarmTest.test_archive_manager_restart_restores_uncommitted_inputs_and_retires_committed_inputs -v`. These fixtures cover the archive schedule, mixed selections, changed and unavailable deliveries, shared assets and restart on both sides of the archive commit. The dashboard queue isolation check exercises the Queue only badge and filter, then confirms that only verified selected jobs are submitted for archiving.
+For archive protection, run `python3 tests/test_farm.py FarmTest.test_archive_automatically_includes_finished_queue_only_jobs FarmTest.test_archive_bulk_skips_queue_only_and_changed_deliveries FarmTest.test_archive_manager_restart_restores_uncommitted_inputs_and_retires_committed_inputs -v`. These fixtures cover the archive schedule, mixed selections, changed and unavailable deliveries, shared assets and restart on both sides of the archive commit. The dashboard queue isolation check exercises the Queue only badge and filter, then confirms that finished queue-only and externally delivered jobs are both submitted for archiving.
 
 Run `PYTHONPATH=tests python3 -m unittest test_requeue_recovery` on a host that allows loopback listeners. This holds frame verification past the original worker lease, checks renewals and delivery, and interrupts the manager during preparation and after folder promotion. It also checks that a retained EXR reference resolves after promotion.
 
@@ -387,7 +387,7 @@ workload, transfer throughput, and remote worker scaling need separate runs.
 
 ## Queue storage checks
 
-Run `python3 tests/test_farm.py FarmTest.test_archive_automatically_keeps_queue_only_jobs_and_verifies_delivery -v`.
+Run `python3 tests/test_farm.py FarmTest.test_archive_automatically_includes_finished_queue_only_jobs -v`.
 Use an externally delivered accepted render, a queue-only accepted render, and a
 render awaiting review. Compare delivered file bytes before and after the manager
 restarts. Confirm only the verified and accepted external job archives. Exercise
@@ -469,3 +469,9 @@ The reproducible real-adapter smoke command is
 its own scenes and verifies actual in-memory sample limits, per-layer Cycles
 settings, output dimensions and unchanged source bytes for both engines and
 single/batch commands.
+
+## Manual completion and finished-job cleanup
+
+Run `PYTHONPATH=tests:. python3.12 -m unittest test_queue_storage test_delivery_review test_farm.FarmTest.test_finished_dates_preserve_manual_completion_and_partial_frames test_farm.FarmTest.test_manual_finish_archives_unverified_deliveries_and_rechecks_inputs test_farm.FarmTest.test_archive_automatically_includes_finished_queue_only_jobs test_farm.FarmTest.test_archive_bulk_skips_queue_only_and_changed_deliveries test_farm.FarmTest.test_archive_manager_restart_restores_uncommitted_inputs_and_retires_committed_inputs -v`.
+
+The fixtures exercise missing/changed/offline/checksum-less deliveries, direct passes and queue-only frames after manual completion, unchanged bytes and timestamps, background review cancellation, automatic policy age, disabled scheduling, idempotent legacy migration and changed project inputs after preview. Ready to review delivery protection remains covered separately. Run the routine reliability suite, dashboard unit tests and desktop/mobile isolation check. Before closing acceptance, repeat on native Windows/Linux and real network storage, including file identity and ownership protection during publication and cleanup.

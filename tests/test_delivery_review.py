@@ -138,6 +138,38 @@ q.main()
             self.assertEqual(Path((restored / ref).read_text()).read_bytes(), b"fixture")
             self.assertEqual((restored / external).read_text(), original)
 
+    def test_manual_finish_wins_against_a_background_delivery_check(self):
+        f = test_farm.FarmTest()
+        self.addCleanup(f.doCleanups)
+        f.setUp()
+        f.start_bars_batch(bootstrap="""
+import time
+import queuetie as q
+original = q.frame_acceptance_issue
+def slow(*args, **kwargs):
+    time.sleep(1)
+    return original(*args, **kwargs)
+q.frame_acceptance_issue = slow
+q.main()
+""")
+        job = f.submit_bars(2, f.root / "out" / "frame-####.png")
+        f.until(lambda: f.job(job)["state"] == "Complete")
+        paths = list((f.root / "out").glob("*.png"))
+        before = [(p.read_bytes(), p.stat().st_mtime_ns) for p in paths]
+        operation = f.request("/queue-action", "queue", id=job, action="accept", background=1)
+        self.assertEqual(operation["state"], "checking")
+        f.request("/stop", "stop", id=job, state="Finished")
+        def settled():
+            value = f.request("/queue-action", "queue", id=job, action="review-status", operation=operation["operation"])
+            return value if value["state"] != "checking" else None
+        self.assertEqual(f.until(settled)["state"], "cancelled")
+        self.assertIsNone(f.job(job)["accepted_at"])
+        f.stop_process(f.manager)
+        f.manager = f.start_manager()
+        self.assertEqual(f.job(job)["state"], "Finished")
+        self.assertIsNone(f.job(job)["accepted_at"])
+        self.assertEqual([(p.read_bytes(), p.stat().st_mtime_ns) for p in paths], before)
+
     def test_missing_frame_cannot_be_accepted(self):
         f = test_farm.FarmTest()
         self.addCleanup(f.doCleanups)
