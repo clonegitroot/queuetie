@@ -346,6 +346,7 @@ def parse_worker_metadata(raw, address):
         "platform": platform, "protocol": protocol, "shared_assets": shared,
         "verified_assets": verified and protocol == WORKER_PROTOCOL,
         "ignore_missing_assets": ignore_missing and protocol == WORKER_PROTOCOL,
+        "preview_renders": data.get("preview_renders") is True and protocol == WORKER_PROTOCOL,
         "packed_only": data.get("packed_only") is True and protocol == WORKER_PROTOCOL,
         "controls": data.get("controls") is True,
         "can_keep_awake": data.get("can_keep_awake") is True and platform in ("macos", "windows"),
@@ -353,8 +354,9 @@ def parse_worker_metadata(raw, address):
 
 
 def supports_execution(worker, version, output_format, batched, shared_assets=False, verified=False,
-                       ignore_missing=False, managed=False):
-    return ((not worker.get("packed_only", False) or (managed and worker.get("deferred_available", False)))
+                       ignore_missing=False, managed=False, preview=False):
+    return ((not preview or worker.get("preview_renders", False))
+            and (not worker.get("packed_only", False) or (managed and worker.get("deferred_available", False)))
             and output_format in worker["formats"] and (not batched or worker["batched"])
             and (not shared_assets or worker["shared_assets"])
             and (not verified or worker.get("verified_assets", False))
@@ -373,12 +375,19 @@ def validate_assignment(task):
             or not isinstance(token, str) or not re.fullmatch(r"[a-f0-9]{32}", token)
             or not isinstance(scene, str) or not scene or len(scene) > 128
             or type(frame) is not int or not 0 <= frame <= 999999
-            or task.get("mode") not in ("full", "test")
+            or task.get("mode") not in ("full", "test", "preview")
             or not isinstance(output_format, str) or output_format not in FORMATS):
         raise ValueError("Unsupported or malformed assignment")
     if "assets" in task and (not renderer.SUPPORTS_SHARED_ASSETS or not isinstance(task["assets"], dict)):
         raise ValueError("Unsupported assignment asset mapping")
     assets = task.get("assets", {})
+    if task.get("mode") == "preview":
+        from render_modules.preview import settings
+        if renderer.MODULE_ID != "blender" or protocol != WORKER_PROTOCOL:
+            raise ValueError("Unsupported preview assignment")
+        settings(assets.get("preview"))
+    elif "preview" in assets:
+        raise ValueError("Preview settings require a preview assignment")
     if "ignore_missing_assets" in assets and (
         assets["ignore_missing_assets"] is not True or "manifest" in assets or protocol != WORKER_PROTOCOL
         or not getattr(renderer, "SUPPORTS_IGNORING_MISSING_ASSETS", False)
@@ -450,6 +459,7 @@ class Broker:
         self.workers = {}
         self.worker_settings = {}
         self.worker_aliases = {}
+        self.preview_workers = set()
         self.batch_workers = set()
         self.paused_workers = set()
         self.worker_platforms = {}
@@ -513,6 +523,7 @@ class Broker:
                  "pool": self.worker_settings.get(identity, ("", False))[0],
                  "draining": self.worker_settings.get(identity, ("", False))[1],
                  "paused": identity in self.paused_workers,
+                 "preview_renders": identity in self.preview_workers,
                  "batched": identity in self.batch_workers, "platform": self.worker_platforms.get(identity),
                  "protocol": self.worker_contracts.get(identity, (1, renderer.SUPPORTS_SHARED_ASSETS, False))[0],
                  "shared_assets": self.worker_contracts.get(identity, (1, renderer.SUPPORTS_SHARED_ASSETS, False))[1],
@@ -632,6 +643,10 @@ class WorkerHandler(BaseHTTPRequestHandler):
                     return
                 broker.workers[identity] = (metadata["name"], metadata["device"], metadata["version"],
                                             metadata["formats"], now)
+                if metadata["preview_renders"]:
+                    broker.preview_workers.add(identity)
+                else:
+                    broker.preview_workers.discard(identity)
                 broker.worker_platforms[identity] = metadata["platform"]
                 broker.worker_contracts[identity] = (metadata["protocol"], metadata["shared_assets"],
                                                      metadata["verified_assets"], metadata["ignore_missing_assets"])
@@ -680,7 +695,8 @@ class WorkerHandler(BaseHTTPRequestHandler):
                                 or not supports_execution(metadata, required, task.output_format,
                                                           bool(task.batch), bool(task.assets),
                                                           "manifest" in assets, assets.get("ignore_missing_assets", False),
-                                                          assets.get("manifest", {}).get("mode") == "managed")):
+                                                          assets.get("manifest", {}).get("mode") == "managed",
+                                                          task.mode == "preview")):
                             continue
                         if not broker.record_lease(task, identity, "claim"):
                             continue
@@ -1113,6 +1129,7 @@ def worker_session(url, secret, blender, device, version="", identity=None, shut
         "renderer": renderer.MODULE_ID, "platform": platform_name(),
         "protocol": WORKER_PROTOCOL, "adapter_api": renderer.API_VERSION,
         "controls": True, "can_keep_awake": platform_name() in ("macos", "windows"),
+        "preview_renders": renderer.MODULE_ID == "blender",
         "shared_assets": renderer.SUPPORTS_SHARED_ASSETS,
         "verified_assets": getattr(renderer, "SUPPORTS_VERIFIED_ASSETS", False),
         "ignore_missing_assets": getattr(renderer, "SUPPORTS_IGNORING_MISSING_ASSETS", False),

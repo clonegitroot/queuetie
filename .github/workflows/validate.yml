@@ -20,6 +20,7 @@ jobs:
           python-version: '3.12'
       - run: python -m compileall -q queuetie.py queue_state.py queue_storage.py lan.py render_modules addon packaging
       - run: python tests/test_asset_paths.py -v
+      - run: python -m unittest discover -s tests -p test_preview.py -v
       - run: python tests/test_verified_assets.py -v
       - run: python tests/test_render_devices.py -v
       - run: python tests/test_render_contract.py -v

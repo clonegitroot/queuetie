@@ -18,3 +18,6 @@
 | [013 Resilient queue connections](013-resilient-connections.md) | Implemented candidate, physical network checks open | Reuse queue identity and existing TLS trust to rediscover paired hosts after address changes. |
 
 Revisit proposed decisions using the corresponding milestone evidence. Record any superseding decision and its compatibility impact.
+
+[014 Preview render jobs and queue presets](014-preview-render-jobs.md) defines
+preview quality, isolated output, shared preset storage and worker compatibility.

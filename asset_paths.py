@@ -310,7 +310,7 @@ def remap_blender(settings):
 
 
 def blender_args(settings, folder):
-    if not settings:
+    if not settings or set(settings) == {"preview"}:
         return []
     source = str(Path(__file__).resolve())
     config = folder / "asset-paths.json"

@@ -437,3 +437,35 @@ The benchmark's `workloads` list records each production allocation's pattern, c
 The optional macOS source workflow uses `smbprotocol` in the manager's Python environment. Set `QUEUETIE_SMB_PUBLICATION` to a JSON object with `mount`, `server`, `share` and `account`. Map the root of the mounted share to the same SMB share and use the exact account label from its SMB Internet Password entry in Keychain. The manager requests that entry and requires SMB signing. Keep the same mapping available until pending publications have recovered.
 
 With an isolated queue, set `QUEUETIE_TEST_DELIVERY_PARENT` to a writable test directory on that mount. Run `PYTHONPATH=tests python3 -m unittest test_delivery_review` with the optional client available in the active environment. The test publishes a frame, introduces a destination collision, then kills the manager after the server rename and before the queue commits. It checks the recovered frame bytes, modification time and acceptance.
+
+## Preview render jobs
+
+Run `PYTHONPATH=tests:. python3.12 -m unittest test_preview -v`, the routine Python
+suite, `node --test tests/dashboard-workers.test.cjs`, and the dashboard inline
+JavaScript syntax check. Fixtures use disposable queues and destinations. Check
+concurrent folder reservations, file prefixes, malformed quality, legacy worker
+exclusion, source-job preservation, saved presets, restart stability and separate
+production promotion.
+
+On Blender 4.5 and the current installed version, render scratch Cycles and Eevee
+scenes through local single, local batch, paired single and paired batch paths.
+Compare dimensions and samples for relative, fixed and mixed settings, a saved
+resolution percentage below 100, adaptive Cycles and per-view-layer overrides.
+Compare the source snapshot bytes before and after rendering. Include File Output
+nodes and confirm their original destinations remain untouched. Promote a preview
+and verify original quality and destination without reusing draft frames. Repeat
+restart, worker loss and stale-upload checks during previews, comparing existing
+frame bytes and timestamps.
+
+In the dashboard, open Job details → Job actions → Queue preview. Exercise preset
+selection, mixed settings, creation/update/deletion, range validation, queuing,
+and promotion. Check queue switching with an open draft and concurrent preset
+edits, keyboard/Escape/focus return, desktop/mobile, both themes, and 200% zoom.
+In Blender verify registration, preset loading, adjustment and shared save,
+submission, missing-output errors and old-manager guidance.
+
+The reproducible real-adapter smoke command is
+`python3.12 tests/fixtures/preview-blender-smoke.py /path/to/Blender`. It creates
+its own scenes and verifies actual in-memory sample limits, per-layer Cycles
+settings, output dimensions and unchanged source bytes for both engines and
+single/batch commands.

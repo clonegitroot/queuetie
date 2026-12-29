@@ -153,10 +153,67 @@ def render_startup_args(blender, scene, device):
     return [blender, "--background", "--disable-autoexec", *factory, str(scene)]
 
 
+
+PREVIEW_SCRIPT = """
+import bpy
+scene = bpy.context.scene
+r = scene.render
+quality = PREVIEW_SETTINGS
+res = quality["resolution"]
+if res["type"] == "relative":
+    # Apply the percentage to the effective saved output, including its percentage.
+    scale = r.resolution_percentage / 100 * res["value"] / 100
+    r.resolution_x = max(4, round(r.resolution_x * scale))
+    r.resolution_y = max(4, round(r.resolution_y * scale))
+else:
+    r.resolution_x, r.resolution_y = res["width"], res["height"]
+r.resolution_percentage = 100
+sample = quality["samples"]
+def draft_samples(original):
+    return max(1, round(original * sample["value"] / 100)) if sample["type"] == "relative" else sample["value"]
+if r.engine == "CYCLES":
+    original = scene.cycles.samples
+    scene.cycles.samples = draft_samples(original)
+    policy = getattr(scene.cycles, "use_layer_samples", "USE")
+    for layer in scene.view_layers:
+        if layer.samples and policy != "IGNORE":
+            effective = min(layer.samples, original) if policy == "BOUNDED" else layer.samples
+            layer.samples = draft_samples(effective)
+    if policy == "BOUNDED":
+        scene.cycles.use_layer_samples = "USE"
+elif r.engine in ("BLENDER_EEVEE", "BLENDER_EEVEE_NEXT") and hasattr(scene, "eevee") and hasattr(scene.eevee, "taa_render_samples"):
+    scene.eevee.taa_render_samples = draft_samples(scene.eevee.taa_render_samples)
+else:
+    raise RuntimeError("Preview quality is unavailable for this render engine or Blender version. Use Cycles or Eevee with supported sample settings.")
+# File Output nodes can bypass managed publication. Drafts only publish the main output.
+trees = [getattr(scene, "compositing_node_group", None) or getattr(scene, "node_tree", None)]
+visited = set()
+while trees:
+    tree = trees.pop()
+    if not tree or tree.as_pointer() in visited:
+        continue
+    visited.add(tree.as_pointer())
+    for node in tree.nodes:
+        if node.bl_idname == "CompositorNodeOutputFile":
+            node.mute = True
+        elif node.type == "GROUP":
+            trees.append(node.node_tree)
+print("QUEUETIE_PREVIEW:", r.resolution_x, r.resolution_y, quality["samples"], flush=True)
+"""
+
+
+def preview_args(assets):
+    if not assets or not assets.get("preview"):
+        return []
+    from .preview import settings
+    quality = settings(assets["preview"])
+    return ["--python-exit-code", "1", "--python-expr", f"PREVIEW_SETTINGS = {quality!r}\n{PREVIEW_SCRIPT}"]
+
+
 def render_args(blender, scene, output, frame, mode, device, before=(), output_format="PNG", assets=None):
     setup, override = device_options(device)
     arguments = [*render_startup_args(blender, scene, device),
-                 *blender_args(assets, output), *setup, *before]
+                 *blender_args(assets, output), *setup, *before, *preview_args(assets)]
     if mode == "test":
         arguments += ["--python-exit-code", "1", "--python-expr",
                       "import bpy; r = bpy.context.scene.render; r.resolution_percentage = max(1, r.resolution_percentage // 2)"]
@@ -225,7 +282,7 @@ def batch_args(blender, scene, folder, frames, output_format, device, destinatio
     expression = f"CONFIG = {str(config)!r}\n{LOCAL_BATCH_SCRIPT}"
     setup, override = device_options(device)
     return [*render_startup_args(blender, scene, device),
-            *blender_args(assets, folder), *setup, "--python-exit-code", "1", "--python-expr", expression, *override]
+            *blender_args(assets, folder), *setup, *preview_args(assets), "--python-exit-code", "1", "--python-expr", expression, *override]
 
 
 def validate_project(project):

@@ -134,3 +134,13 @@ the verified slices and remaining work.
 ## Super Smart task sizing
 
 Use the [Super Smart handoff](SUPER_SMART.md) for the approved manager-owned milestone. Keep the queue default off while checking output preservation, worker calibration, performance against regular Smart, and the dashboard and Blender workflows. Track evidence and remaining acceptance checks in [Progress](PROGRESS.md).
+
+## Preview render jobs (approved, acceptance open)
+
+Render the selected Blender animation range at draft quality from the add-on
+or dashboard. Include queue-wide editable/custom presets, independently relative
+or fixed resolution and samples, Cycles and Eevee, versioned sibling `_prev`
+folders, and separate full-quality promotion. Preserve source files, production
+outputs, existing workflows and recovery guarantees. See [decision 014](decisions/014-preview-render-jobs.md).
+Keep this milestone open until the preview checks in Testing pass on the
+supported platform and Blender matrix.

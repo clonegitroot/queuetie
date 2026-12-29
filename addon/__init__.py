@@ -140,10 +140,42 @@ class QUEUETIE_OT_check_version(bpy.types.Operator):
         return {"FINISHED"}
 
 
+
+PREVIEW_PRESETS = []
+PREVIEW_ITEMS = [("0", "Quarter", "25% resolution and samples")]
+
+
+def preview_items(self, context):
+    return PREVIEW_ITEMS
+
+
+def preview_selected(self, context):
+    if not PREVIEW_PRESETS:
+        return
+    value = PREVIEW_PRESETS[int(self.preview_preset)]
+    self.preview_name = value["name"]
+    self.preview_resolution_type = value["resolution"]["type"]
+    self.preview_samples_type = value["samples"]["type"]
+    self.preview_resolution = value["resolution"].get("value", 25)
+    self.preview_width = value["resolution"].get("width", 960)
+    self.preview_height = value["resolution"].get("height", 540)
+    self.preview_samples = value["samples"]["value"]
+
+
 class QUEUETIE_OT_submit(bpy.types.Operator):
     bl_idname = "queuetie.submit"
     bl_label = "Send to queuetie"
 
+    preview_render: bpy.props.BoolProperty(default=False, options={"SKIP_SAVE"})
+    preview_preset: bpy.props.EnumProperty(name="Preset", items=preview_items, update=preview_selected)
+    preview_resolution_type: bpy.props.EnumProperty(name="Resolution", items=[("relative", "Percentage of scene", "Scale width and height"), ("fixed", "Fixed dimensions", "Set width and height")])
+    preview_samples_type: bpy.props.EnumProperty(name="Samples / Cycles max samples", items=[("relative", "Percentage of scene", "Scale original samples"), ("fixed", "Fixed samples", "Set sample count")])
+    preview_resolution: bpy.props.IntProperty(name="Resolution %", default=25, min=1, max=100)
+    preview_width: bpy.props.IntProperty(name="Width", default=960, min=4, max=65536)
+    preview_height: bpy.props.IntProperty(name="Height", default=540, min=4, max=65536)
+    preview_samples: bpy.props.IntProperty(name="Samples", default=25, min=1, max=16777216)
+    preview_save: bpy.props.BoolProperty(name="Save preset across this queue", default=False, options={"SKIP_SAVE"})
+    preview_name: bpy.props.StringProperty(name="Preset name", maxlen=60)
     test_frames: bpy.props.BoolProperty(default=False, options={"SKIP_SAVE"})
     ignore_missing_assets: bpy.props.BoolProperty(
         name="Ignore missing linked assets",
@@ -166,9 +198,21 @@ class QUEUETIE_OT_submit(bpy.types.Operator):
         if not bpy.data.filepath or bpy.data.is_dirty:
             self.report({"ERROR"}, "Save the scene before submitting")
             return {"CANCELLED"}
+        if self.preview_render:
+            global PREVIEW_PRESETS, PREVIEW_ITEMS
+            try:
+                manager, headers = submission_manager(context)
+                with open_endpoint(Request(manager + "/preview-presets", headers=headers), timeout=5) as response:
+                    PREVIEW_PRESETS = json.load(response)["presets"]
+                PREVIEW_ITEMS = [(str(i), p["name"], "Shared queue preset") for i, p in enumerate(PREVIEW_PRESETS)]
+                self.preview_preset = "0"
+                preview_selected(self, context)
+            except (OSError, ValueError, KeyError) as exc:
+                self.report({"ERROR"}, "Could not load preview presets. Update the manager and check its connection.")
+                return {"CANCELLED"}
         bpy.ops.queuetie.check_assets()
         return context.window_manager.invoke_props_dialog(self, width=420,
-                                                          title="Queue test render" if self.test_frames else "Queue render",
+                                                          title="Queue preview" if self.preview_render else "Queue test render" if self.test_frames else "Queue render",
                                                           confirm_text="Add to Queue")
 
     def draw(self, context):
@@ -177,6 +221,22 @@ class QUEUETIE_OT_submit(bpy.types.Operator):
         layout.label(text=f"Scene range {scene.frame_start}–{scene.frame_end}  ·  Step {scene.frame_step}")
         if self.test_frames:
             layout.label(text="Queue a few sample frames from this range.")
+        if self.preview_render:
+            layout.prop(self, "preview_preset")
+            layout.prop(self, "preview_resolution_type")
+            if self.preview_resolution_type == "relative":
+                layout.prop(self, "preview_resolution")
+            else:
+                row = layout.row(align=True)
+                row.prop(self, "preview_width")
+                row.prop(self, "preview_height")
+            layout.prop(self, "preview_samples_type")
+            layout.prop(self, "preview_samples", text="Samples %" if self.preview_samples_type == "relative" else "Samples / Max samples")
+            layout.prop(self, "preview_save")
+            if self.preview_save:
+                layout.prop(self, "preview_name")
+            layout.label(text="Separate _prev folder; later drafts get numbered folders.")
+            layout.label(text="Compositor File Output nodes are muted for previews.")
         layout.prop(self, "priority")
         layout.prop(self, "queue_default", text="Use queue default for task size")
         row = layout.row()
@@ -221,10 +281,29 @@ class QUEUETIE_OT_submit(bpy.types.Operator):
         arguments = dict(
             name=path.stem, start=scene.frame_start, end=scene.frame_end,
             output=output,
-            mode="test" if self.test_frames else "full",
+            mode="preview" if self.preview_render else "test" if self.test_frames else "full",
             renderer="blender", renderer_version=version, blender_version=version, step=scene.frame_step,
             output_format=output_format, source_system=platform_name(),
         )
+        if self.preview_render:
+            if scene.render.engine not in ("CYCLES", "BLENDER_EEVEE", "BLENDER_EEVEE_NEXT"):
+                self.report({"ERROR"}, "Preview quality requires Cycles or Eevee")
+                return {"CANCELLED"}
+            if not output:
+                self.report({"ERROR"}, "Set an output folder before queuing a preview")
+                return {"CANCELLED"}
+            if self.preview_samples_type == "relative" and self.preview_samples > 100:
+                self.report({"ERROR"}, "Relative samples must be between 1 and 100%")
+                return {"CANCELLED"}
+            arguments["preview"] = json.dumps(dict(
+                resolution=(dict(type="relative", value=self.preview_resolution) if self.preview_resolution_type == "relative"
+                            else dict(type="fixed", width=self.preview_width, height=self.preview_height)),
+                samples=dict(type=self.preview_samples_type, value=self.preview_samples)))
+        save_preview = self.preview_render and self.preview_save
+        preview_name = self.preview_name.strip()
+        if save_preview and not preview_name:
+            self.report({"ERROR"}, "Give the preset a name")
+            return {"CANCELLED"}
         if self.priority != "0":
             arguments["priority"] = self.priority
         if not self.queue_default:
@@ -267,6 +346,23 @@ class QUEUETIE_OT_submit(bpy.types.Operator):
                 policy = json.load(response)
             if arguments.get("super_smart") and not policy.get("capabilities", {}).get("super_smart"):
                 raise ValueError("This manager needs an update to use Super Smart.")
+            if arguments.get("mode") == "preview" and not policy.get("capabilities", {}).get("preview_renders"):
+                raise ValueError("Update the manager to queue preview renders.")
+            if save_preview:
+                # Refresh to preserve presets added since the dialog opened.
+                with open_endpoint(Request(manager + "/preview-presets", headers=auth_headers), timeout=15) as response:
+                    values = json.load(response)["presets"]
+                expected_presets = json.dumps(values)
+                value = dict(name=preview_name, **json.loads(arguments["preview"]))
+                index = next((i for i, p in enumerate(values) if p["name"].casefold() == preview_name.casefold()), None)
+                if index is None:
+                    values.append(value)
+                else:
+                    values[index] = value
+                query = urlencode(dict(presets=json.dumps(values), expected=expected_presets))
+                request = Request(manager + "/preview-presets?" + query, data=b"", headers={**auth_headers, "X-Queuetie-Action": "presets"})
+                with open_endpoint(request, timeout=15):
+                    pass
             supported = "upload_policy" in policy
             if supported:
                 query = urlencode({"bytes": size, "snapshot": int(snapshot)})
@@ -448,6 +544,7 @@ class QUEUETIE_PT_queue(bpy.types.Panel):
         row.enabled = not self.uploading
         row.operator("queuetie.submit", text="Test Frames", icon="RENDER_STILL").test_frames = True
         row.operator("queuetie.submit", text="Full Render", icon="RENDER_ANIMATION").test_frames = False
+        layout.operator("queuetie.submit", text="Queue Preview", icon="RENDER_ANIMATION").preview_render = True
         layout.operator("wm.url_open", text="Open Queue", icon="URL").url = manager_url(context)
         row = layout.row()
         row.enabled = not self.checking_version

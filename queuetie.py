@@ -45,6 +45,7 @@ from asset_paths import match as match_asset_path
 from asset_paths import (PLATFORMS, absolute, dependency_key, manager_asset_status, mapped_path,
                          platform_name, validate_mappings)
 import queue_state
+from render_modules import preview as preview_render
 import queue_storage
 from thumbnails import image_bytes
 from updates import VERSION, check_update
@@ -1238,7 +1239,11 @@ def issue_frame_grants(folder, frames, remote, planned_frames=None, forecasts=()
 
 def asset_settings(folder):
     config = folder / "assets.json"
-    return json.loads(config.read_text(encoding="utf-8")) if config.is_file() else None
+    assets = json.loads(config.read_text(encoding="utf-8")) if config.is_file() else {}
+    preview = folder / "preview.json"
+    if preview.is_file():
+        assets["preview"] = preview_render.settings(json.loads(preview.read_text(encoding="utf-8"))["settings"])
+    return assets or None
 
 
 def local_asset_options(folder, assets):
@@ -2405,7 +2410,8 @@ def matching_workers(workers, version, output_format, target, batched, assets):
             and (not target or target in (worker["id"], f"pool:{worker['pool']}"))
             and supports_execution(worker, version, output_format, batched,
                                    bool(assets), requires_verified_assets(assets), ignore_missing,
-                                   (assets or {}).get("manifest", {}).get("mode") == "managed")]
+                                   (assets or {}).get("manifest", {}).get("mode") == "managed",
+                                   bool((assets or {}).get("preview")))]
 
 
 def projected_render_duration(groups, speeds, startup):
@@ -3064,6 +3070,8 @@ def render_loop(blender, cycles_device, pairing, version, shutdown, workstation)
         nonlocal local_device, local_device_resolved
         try:
             validate_frame_range(job["start"], job["end"], job["frame_step"])
+            if job["mode"] == "preview" and not (ROOT / job["id"] / "preview.json").is_file():
+                raise ValueError("Preview settings are missing. Submit a new preview from the original job.")
             if job["blender_version"] and version and job["blender_version"] != version:
                 raise ValueError(f"Scene requires {renderer.DISPLAY_NAME} {job['blender_version']}. The manager uses {version}.")
             job["blender_version"] = job["blender_version"] or version
@@ -3119,7 +3127,7 @@ def render_loop(blender, cycles_device, pairing, version, shutdown, workstation)
             else:
                 phase_frames = job_frames(job)
             check_outputs = getattr(renderer, "output_check_command", None)
-            if missing and check_outputs and not job["allow_file_outputs"] and (local or workers):
+            if missing and check_outputs and job["mode"] != "preview" and not job["allow_file_outputs"] and (local or workers):
                 scene = ROOT / job["id"] / renderer.PROJECT_FILENAME
                 with (scene.parent / "render.log").open("a+b") as log:
                     log.seek(0, os.SEEK_END)
@@ -3407,6 +3415,8 @@ def render_loop(blender, cycles_device, pairing, version, shutdown, workstation)
                                         (not target or target in (w["id"], f"pool:{w['pool']}"))
                                         for w in available_workers)):
                             reason = "This worker requires a packed project. Submit a Managed snapshot from Blender."
+                        elif (assets or {}).get("preview"):
+                            reason = "Waiting for an updated Blender worker that supports preview renders."
                         elif requires_verified_assets(assets):
                             reason = "Waiting for a compatible worker that supports verified assets."
                         elif (assets or {}).get("ignore_missing_assets"):
@@ -4689,9 +4699,9 @@ class Handler(BaseHTTPRequestHandler):
     def forward_team_queue(self, url):
         if self.team_client() or self.server.gateway_key:
             return False
-        reads = {"/notifications", "/jobs", "/queue-forecast", "/workers", "/asset-mappings", "/render-settings", "/storage-usage", "/render-analytics", "/job-archive", "/managed-backups", "/attempts", "/activity", "/profiles", "/job-progress"}
+        reads = {"/notifications", "/jobs", "/queue-forecast", "/workers", "/asset-mappings", "/render-settings", "/storage-usage", "/render-analytics", "/job-archive", "/managed-backups", "/attempts", "/activity", "/profiles", "/job-progress", "/preview-presets"}
         writes = {"/upload-check", "/upload-policy", "/notifications", "/delete-job", "/jobs", "/asset-jobs", "/asset-check", "/queue-action", "/requeue", "/stop", "/worker-settings", "/revoke-worker", "/worker-command",
-                  "/render-settings", "/scratch", "/storage-cleanup", "/asset-mappings", "/job-archive", "/job-retention", "/managed-backups"}
+                  "/render-settings", "/scratch", "/storage-cleanup", "/asset-mappings", "/job-archive", "/job-retention", "/managed-backups", "/preview-presets"}
         allowed = (url.path in reads or url.path.startswith(("/files/", "/thumbs/"))) if self.command == "GET" else url.path in writes
         if not allowed:
             return False
@@ -4892,12 +4902,15 @@ class Handler(BaseHTTPRequestHandler):
             else:
                 self.respond(200, bundle, "application/zip", attachment="Install in Blender.zip")
             return
+        if path == "/preview-presets":
+            self.respond(200, {"presets": preview_render.presets(ROOT)})
+            return
         if path == "/render-settings":
             with database() as db:
                 settings = dict(db.execute("""SELECT batch_size, scratch_days, asset_cleanup_days,
                                               super_smart FROM render_settings WHERE id = 1""").fetchone())
                 settings["super_smart"] = bool(settings["super_smart"])
-                settings["capabilities"] = {"super_smart": True}
+                settings["capabilities"] = {"super_smart": True, "preview_renders": renderer.MODULE_ID == "blender"}
                 settings["upload_policy"] = upload_policy(db)
                 settings["archive_days"] = archive_settings(db)[0]
                 settings["managed_backups"] = self.can_manage_backups()
@@ -5043,6 +5056,9 @@ class Handler(BaseHTTPRequestHandler):
                     owners.setdefault(worker["job_id"], []).append(worker["name"])
             for job in jobs:
                 folder = ROOT / job["id"]
+                preview = folder / "preview.json"
+                job["preview"] = json.loads(preview.read_text(encoding="utf-8")) if preview.is_file() else None
+                job["preview_supported"] = renderer.MODULE_ID == "blender"
                 job["super_smart"] = bool(job["super_smart"])
                 for key in ("sample_plan", "sample_budget", "calibration_frames"):
                     job.pop(key, None)
@@ -5492,6 +5508,20 @@ class Handler(BaseHTTPRequestHandler):
         if url.path in admin_routes and user[1] != "admin":
             self.respond(403, {"error": "This action requires an administrator"})
             return
+        if url.path == "/preview-presets" and self.headers.get("X-Queuetie-Action") == "presets":
+            try:
+                params = parse_qs(url.query)
+                values = preview_render.validate_presets(json.loads(params["presets"][0]))
+                with database() as db:
+                    begin_writer(db)
+                    if "expected" in params and json.loads(params["expected"][0]) != preview_render.presets(ROOT):
+                        self.respond(409, {"error": "Preview presets changed on another computer. Reopen the dialog before saving."})
+                        return
+                    write_publication_file(ROOT / "preview-presets.json", json.dumps(values))
+                self.respond(200, {"presets": values})
+            except (KeyError, ValueError, OSError) as exc:
+                self.respond(400, {"error": str(exc)})
+            return
         if url.path == "/upload-policy" and self.headers.get("X-Queuetie-Action") == "settings":
             try:
                 params = parse_qs(url.query)
@@ -5910,8 +5940,13 @@ class Handler(BaseHTTPRequestHandler):
                 raise ValueError("Invalid frame step")
             if version and (len(version.split(".")) != 3 or not all(part.isdecimal() and len(part) <= 3 for part in version.split("."))):
                 raise ValueError("Invalid renderer version")
-            if mode not in ("test", "full"):
+            if mode not in ("test", "full", "preview"):
                 raise ValueError("Unknown render mode")
+            preview_settings = None
+            if mode == "preview":
+                if module != "blender":
+                    raise ValueError("Preview quality is currently supported for Blender")
+                preview_settings = preview_render.settings(json.loads(params.get("preview", ["null"])[0]))
             output_root = self.server.output_root
             project_output_root = None
             if destination and getattr(renderer, "SUPPORTS_SHARED_ASSETS", False) and self.server.studio and self.server.studio_project_outputs:
@@ -5992,6 +6027,11 @@ class Handler(BaseHTTPRequestHandler):
             destination = studio_destination(output_root, identifier, destination)
             if project_output_root is not None:
                 (folder / "output-share.json").write_text(json.dumps(str(project_output_root)), encoding="utf-8")
+            if preview_settings:
+                original_destination = destination
+                destination = preview_render.reserve_output(destination, project_output_root)
+                (folder / "preview.json").write_text(json.dumps(dict(settings=preview_settings,
+                    original_output=original_destination)), encoding="utf-8")
             if destination:
                 (folder / "output.json").write_text(json.dumps(destination), encoding="utf-8")
             with database() as db:
@@ -6191,8 +6231,12 @@ class Handler(BaseHTTPRequestHandler):
         try:
             identifier = params["id"][0]
             mode = params.get("mode", [None])[0]
-            if mode not in (None, "full"):
+            if mode not in (None, "full", "preview"):
                 raise ValueError("Unknown requeue mode")
+            preview_settings = (preview_render.settings(json.loads(params.get("preview", ["null"])[0]))
+                                if mode == "preview" else None)
+            if mode == "preview" and renderer.MODULE_ID != "blender":
+                raise ValueError("Preview quality is currently supported for Blender")
             output_policy = params.get("output_policy", [""])[0]
             if output_policy not in ("", "keep", "overwrite"):
                 raise ValueError("Unknown requeue output policy")
@@ -6226,13 +6270,28 @@ class Handler(BaseHTTPRequestHandler):
                 return
 
             source = ROOT / identifier
-            inputs = (renderer.PROJECT_FILENAME, "assets.json", ".snapshot", "output.json", "output-share.json")
+            inputs = (renderer.PROJECT_FILENAME, "assets.json", ".snapshot", "output.json", "output-share.json", "preview.json")
             source_identity = [file_identity(source / name) for name in inputs]
             staging_root.mkdir(exist_ok=True)
             folder.mkdir()
             prepared = True
             (folder / ".requeue-pending").touch()
             self.prepare_requeue(original, folder, final, start, end, output_policy)
+            previous_preview = source / "preview.json"
+            previous = json.loads(previous_preview.read_text(encoding="utf-8")) if previous_preview.is_file() else None
+            if original["mode"] == "preview" and previous is None:
+                raise ValueError("Preview settings are missing. Submit a new job from the original project.")
+            if mode == "preview" or (mode is None and original["mode"] == "preview"):
+                original_output = (previous["original_output"] if previous else
+                    json.loads((folder / "output.json").read_text(encoding="utf-8")) if (folder / "output.json").is_file() else "")
+                selected = preview_settings or previous["settings"]
+                share = folder / "output-share.json"
+                allowed_root = json.loads(share.read_text(encoding="utf-8")) if share.is_file() else None
+                output = preview_render.reserve_output(original_output, allowed_root)
+                write_publication_file(folder / "output.json", json.dumps(output))
+                write_publication_file(folder / "preview.json", json.dumps(dict(settings=selected, original_output=original_output)))
+            elif mode == "full" and previous:
+                write_publication_file(folder / "output.json", json.dumps(previous["original_output"]))
             sync_folder(folder)
 
             with database() as db:
@@ -6245,7 +6304,8 @@ class Handler(BaseHTTPRequestHandler):
                 folder.rename(final)
                 promoted = True
                 sync_folder(ROOT)
-                queue_state.transition(db, "cancel", identifier)
+                if mode != "preview" and original["mode"] != "preview":
+                    queue_state.transition(db, "cancel", identifier)
                 queue_state.enqueue(
                     db, replacement, current["name"], start, end, mode=mode or current["mode"],
                     version=current["blender_version"], step=current["frame_step"],
@@ -6434,6 +6494,13 @@ def rebase_managed_outputs(staged, source, destination):
                 if not expected.is_file():
                     raise ValueError("A queue-owned delivery is missing from the copy.")
                 write_publication_file(reference, value)
+        preview = folder / "preview.json"
+        if preview.is_file():
+            value = json.loads(preview.read_text(encoding="utf-8"))
+            original = rebase(value["original_output"])
+            if original != value["original_output"]:
+                value["original_output"] = original
+                write_publication_file(preview, json.dumps(value))
         for name in ("output.json", "output-share.json"):
             config = folder / name
             if config.is_file():

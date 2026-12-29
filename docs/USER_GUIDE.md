@@ -99,6 +99,36 @@ the workstation forwards submissions to the studio. The
 [QNAP installation guide](../deploy/qnap/README.md) covers image import,
 certificate verification, and mounting existing project shares.
 
+### Draft animation previews
+
+Choose **Output Properties → queuetie → Queue Preview** in Blender, or **Job
+details → Job actions → Queue preview** in the dashboard. Preview renders use
+the selected frame range and step. Cycles and Eevee are supported.
+
+Start with Half, Quarter or Quick draft, then adjust resolution and samples.
+Each control independently supports a percentage of the scene or a fixed value.
+For example, 25% resolution turns 1920 × 1080 into 480 × 270; 25% samples turns
+128 samples into 32. The scene's saved resolution percentage is included.
+Cycles uses the chosen maximum samples with its existing adaptive sampling and
+denoising. Fixed resolution accepts width and height.
+
+Save a named preset to share it across the queue. In Blender enable **Save preset
+across this queue**. In the dashboard open **Manage shared presets**; saving an
+existing name updates it, while a new name creates a preset. Existing jobs keep
+the settings they were submitted with.
+
+Drafts go beside the configured output folder: `shot01/` becomes `shot01_prev/`,
+then `shot01_prev_02/`. Filename prefixes stay the same inside each separate
+folder. Previews mute compositor File Output nodes in memory, so they produce
+the main output without writing separate passes into production locations.
+The saved scene stays unchanged.
+
+After completion, **Queue full render** creates a separate job with the original
+quality settings and production output path. Update the manager, Blender add-on
+and participating workers to use previews. Older workers can still render
+ordinary jobs.
+
+
 ## Pair workers
 
 Click **Pair worker** in the manager dashboard, paste its link into the worker launcher on any supported OS, and keep the worker window open. On the next launch, press Enter to reconnect. Use the same Blender version across machines. The dashboard lists each helper’s version, device request, and current frame.

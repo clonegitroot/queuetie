@@ -1616,3 +1616,75 @@ verification, cleanup protection and publication crash recovery passed. Native
 Windows with hundreds of delivery-backed jobs, a shared output destination,
 browser painting and long-running refresh across several badge scans remain
 open. No version bump or deployment.
+
+## 2026-12-29 — Preview animation jobs (approved, acceptance open)
+
+Implemented the agreed preview workflow from Blender and dashboard jobs: selected
+range/step, adjustable shared presets, custom presets, independently relative or
+fixed resolution and samples, Cycles and Eevee, and versioned sibling `_prev`
+output folders. Relative resolution follows Blender's width/height convention
+and includes its saved percentage. Preview settings are immutable per job;
+Queue full render creates a separate production job with the original snapshot
+and output path. Source jobs remain unchanged. The manager owns presets, output
+reservation and scheduling; the Blender adapter owns quality semantics.
+
+Preview workers advertise an optional protocol-2 capability. Older workers stay
+eligible for ordinary jobs and cannot receive previews. Missing preview metadata
+fails the job instead of silently rendering production quality. Compositor File
+Output nodes are muted in memory for drafts. Shared preset edits detect concurrent
+changes, and mapped-share preview folders must remain inside the share. See
+[decision 014](decisions/014-preview-render-jobs.md) for the contract and rollback.
+
+Evidence so far on macOS arm64, Python 3.12 and Blender 5.2.3:
+
+- Six preview checks passed: relative/fixed/mixed quality, Cycles layer policies,
+  engine rejection, validation, concurrent directory reservation, worker
+  compatibility, shared preset persistence, restart stability, source-job
+  preservation and separate full promotion. Fixtures use disposable queues.
+- Real Cycles and Eevee single and batch adapter renders passed actual in-memory
+  sample/dimension assertions, saved-resolution-percentage scaling and unchanged
+  source bytes. Reproduce with `python3.12 tests/fixtures/preview-blender-smoke.py
+  /path/to/Blender`.
+- A separate disposable real-Blender manager and paired loopback worker delivered
+  two frames at 32 × 32 through all four execution paths: local single, local
+  batch, remote single and remote batch.
+- The updated Blender add-on registered/unregistered successfully in Blender
+  5.2.3. Thirteen dashboard Node checks, Python compilation and inline JavaScript
+  syntax passed. Browser inspection confirmed the dashboard action, draft
+  controls, a separately queued preview and the 390 px mobile dialog. Selected
+  the mixed Quick draft preset, saved a custom shared Studio draft preset and
+  verified focus returned to Queue preview after closing the dialog.
+- Preview-specific manager restart preserved a published frame's bytes and
+  timestamp, rejected the stale worker grant, and rendered only the missing
+  frame under a fresh grant with unchanged preview settings.
+- The full Python suite ran 221 tests: 217 passed, two skipped and two errors.
+  The asset-remapping edge case was corrected during the run and its failed
+  check passed separately; the final combined preview/asset-path run passed all
+  13 checks. The connection restart fixture repeatedly failed
+  because an existing process held UDP 8767 and its startup parser read the
+  warning as a URL. That check passed using an isolated ephemeral discovery
+  port; the existing process and production configuration were untouched.
+
+Migration: no SQLite schema change or existing-job rewrite. Queue copies include
+preset and preview sidecars; managed restore rebases queue-owned original output
+references. Update the manager, extension and preview workers together. Finish or
+remove preview jobs before rollback to an older manager, keeping external files
+and a stopped-queue backup. Failed submissions may leave an empty reserved preview
+folder, which is deliberately kept to avoid reusing another request's destination.
+
+Remaining acceptance: a clean unmodified full-suite run with its discovery port
+available; minimum supported Blender 4.5, native Windows/Linux, graphical Blender submission/shared preset
+editing, full desktop/mobile/theme/zoom/keyboard matrix, active preview worker-loss and
+remote-batch interruption scenarios, real compositor File Output
+fixtures and mapped-share publication. Keep the milestone open. No version bump,
+package publication or installed application replacement.
+
+### 0.6.4 release candidate
+
+Prepared from verified stable v0.6.3, retaining the released five-slot custom
+buttons, filter order and incremental dashboard rendering. Ported only the preview
+feature and its documentation. Synchronized runtime, extension and Mac bundle to
+0.6.4/build 64. The isolated candidate passed 21 targeted preview/asset/adapter
+checks, 13 Node checks and real Blender 5.2.3 Cycles/Eevee single/batch sample,
+dimension and source-preservation assertions. Hosted validation, exact package
+upgrade/rollback, downloaded asset hashes and updater detection are release gates.

@@ -725,6 +725,16 @@ button.danger { color:var(--danger); border-color:var(--danger); background:var(
 .notification-row { flex:none; }
 .notification-row[data-event] { order:calc(-1 * var(--event-order,0)); }
 
+.preview-job-dialog { width: min(36rem, calc(100vw - 32px)); max-height: calc(100dvh - 32px); overflow: auto; }
+.preview-job-dialog form { display: grid; gap: var(--space-3); min-width: 0; }
+.preview-job-dialog form > :is(h2,p) { margin: 0; }
+.preview-job-dialog [role="status"]:empty { display: none; }
+.preview-quality { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+.preview-quality fieldset { min-width: 0; display: grid; gap: var(--space-2); border: 1px solid var(--line); border-radius: var(--radius-control); padding: var(--space-3); }
+.preview-quality legend { font-size: var(--type-label); color: var(--muted); }
+.preview-quality input, .preview-quality select { width: 100%; min-width: 0; }
+.preview-output-path { overflow-wrap: anywhere; }
+@media (max-width: 600px) { .preview-quality { grid-template-columns: 1fr; } .preview-job-dialog button, .preview-job-dialog select { min-height: 44px; } }
 </style>
 <link rel="stylesheet" href="/design-system.css">
 <header><div class="dashboard-top"><div class="brand"><span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i></span>queuetie</div>
@@ -2789,7 +2799,7 @@ function showAnalytics(report) {
       job.ended_at == null ? 'Date unavailable' : analyticsDate.format(new Date(job.ended_at * 1000)),
       job.completed ? 'Completed' : 'Partial',
       job.deleted ? 'Deleted from queue' : null,
-      job.mode === 'test' ? 'Test render' : null
+      job.mode === 'test' ? 'Test render' : job.mode === 'preview' ? 'Preview render' : null
     ].filter(Boolean);
     const counts = [analyticsNumber.format(job.rendered_frames) + ' rendered'];
     if (job.reused_frames) counts.push(analyticsNumber.format(job.reused_frames) + ' reused');
@@ -3985,6 +3995,130 @@ const archiveApply = document.querySelector('#archive-apply');
 let archiveSession = 0;
 let archiveApproved = [];
 
+async function openPreviewDialog(job) {
+  const revision = workstationStateRevision;
+  const dialog = element('dialog', '', 'preview-job-dialog');
+  const form = element('form');
+  const title = element('h2', 'Queue preview');
+  title.id = 'preview-job-title';
+  dialog.setAttribute('aria-labelledby', title.id);
+  const status = element('p');
+  status.setAttribute('role', 'status');
+  const close = element('button', 'Cancel');
+  close.type = 'button';
+  close.onclick = () => dialog.close();
+  dialog.addEventListener('close', () => dialog.remove(), {once:true});
+  form.append(title, element('p', 'Render the selected range at draft quality. The original job stays unchanged.'), status);
+  dialog.append(form);
+  document.body.append(dialog);
+  dialog.showModal();
+  try {
+    let {presets} = await request('/preview-presets');
+    if (!dialog.open) return;
+    const preset = element('select');
+    const presetLabel = element('label', 'Preset');
+    presetLabel.append(preset);
+    const fields = {};
+    const quality = element('div', '', 'preview-quality');
+    for (const [key, label] of [['resolution', 'Resolution'], ['samples', 'Samples / Cycles max samples']]) {
+      const box = element('fieldset');
+      box.append(element('legend', label));
+      const type = element('select');
+      type.setAttribute('aria-label', label + ' type');
+      for (const [value, text] of [['relative', 'Percentage of scene'], ['fixed', key === 'resolution' ? 'Fixed dimensions' : 'Fixed sample count']]) {
+        const option = element('option', text); option.value = value; type.append(option);
+      }
+      box.append(type);
+      const inputs = {};
+      for (const [name, text] of [['value', 'Value'], ['width', 'Width'], ['height', 'Height']]) {
+        const wrapper = element('label', text);
+        const input = element('input'); input.type = 'number'; input.min = 1; input.required = true;
+        input.value = name === 'width' ? 960 : name === 'height' ? 540 : 25;
+        wrapper.append(input); box.append(wrapper); inputs[name] = {input, wrapper};
+      }
+      function update() {
+        const dimensions = key === 'resolution' && type.value === 'fixed';
+        for (const [name, {input, wrapper}] of Object.entries(inputs)) {
+          wrapper.hidden = input.disabled = dimensions ? name === 'value' : name !== 'value';
+          input.min = dimensions ? 4 : 1;
+          input.max = type.value === 'relative' ? 100 : key === 'resolution' ? 65536 : 16777216;
+        }
+        inputs.value.wrapper.firstChild.textContent = type.value === 'relative' ? 'Percent' : 'Samples';
+      }
+      type.onchange = update;
+      fields[key] = {type, inputs, update}; quality.append(box); update();
+    }
+    function readQuality() {
+      return Object.fromEntries(Object.entries(fields).map(([key, {type, inputs}]) => [key,
+        key === 'resolution' && type.value === 'fixed'
+          ? {type:type.value, width:Number(inputs.width.input.value), height:Number(inputs.height.input.value)}
+          : {type:type.value, value:Number(inputs.value.input.value)}]));
+    }
+    function apply(value) {
+      for (const [key, {type, inputs, update}] of Object.entries(fields)) {
+        type.value = value[key].type;
+        for (const name of ['value', 'width', 'height']) if (value[key][name] != null) inputs[name].input.value = value[key][name];
+        update();
+      }
+    }
+    const presetName = element('input'); presetName.maxLength = 60; presetName.placeholder = 'Preset name';
+    const nameLabel = element('label', 'Save across this queue'); nameLabel.append(presetName);
+    function fill(selected = 0) {
+      preset.replaceChildren();
+      presets.forEach((value, index) => {const option = element('option', value.name); option.value = index; preset.append(option);});
+      preset.value = selected; apply(presets[selected]); presetName.value = presets[selected].name;
+    }
+    preset.onchange = () => {apply(presets[Number(preset.value)]); presetName.value = presets[Number(preset.value)].name;};
+    fill();
+    const save = element('button', 'Save preset'); save.type = 'button';
+    const remove = element('button', 'Delete preset'); remove.type = 'button';
+    async function savePresets(values) {
+      if (revision !== workstationStateRevision) throw Error('The active queue changed. Reopen this dialog.');
+      const result = await request('/preview-presets', 'presets', {presets:JSON.stringify(values), expected:JSON.stringify(presets)});
+      presets = result.presets;
+    }
+    save.onclick = async () => {
+      try {
+        if (!form.reportValidity()) return;
+        const value = {name:presetName.value.trim(), ...readQuality()};
+        const index = presets.findIndex(p => p.name.toLowerCase() === value.name.toLowerCase());
+        const values = presets.slice();
+        if (index >= 0) values[index] = value; else values.push(value);
+        await savePresets(values); fill(index >= 0 ? index : values.length - 1); status.textContent = 'Preset saved across this queue.';
+      } catch (error) {status.textContent = error.message;}
+    };
+    remove.onclick = async () => {
+      try {
+        if (presets.length === 1) throw Error('Keep at least one preset.');
+        const selected = presets[Number(preset.value)];
+        if (!await confirmAction('Delete preset?', 'Remove “' + selected.name + '” from this queue? Existing jobs keep their settings.')) return;
+        await savePresets(presets.filter((_, index) => index !== Number(preset.value))); fill(); status.textContent = 'Preset deleted.';
+      } catch (error) {status.textContent = error.message;}
+    };
+    const manage = element('details'); manage.append(element('summary', 'Manage shared presets'), nameLabel, save, remove);
+    const range = element('div', '', 'range');
+    const bounds = ['First frame', 'Last frame'].map((label, index) => {
+      const wrapper = element('label', label); const input = element('input');
+      input.type = 'number'; input.min = 0; input.max = 999999; input.required = true; input.value = index ? job.end : job.start;
+      wrapper.append(input); range.append(wrapper); return input;
+    });
+    const output = job.preview?.original_output || job.output_path;
+    const path = element('p', output ? 'Output: a separate folder beside ' + output + ', suffixed _prev, _prev_02, …' : 'Set an output folder in Blender before submitting a preview.');
+    path.className = 'preview-output-path';
+    const submit = element('button', 'Queue preview', 'primary'); submit.type = 'submit'; submit.disabled = !output;
+    const actions = element('div', '', 'actions'); actions.append(submit, close);
+    form.append(presetLabel, quality, element('small', 'Percentages scale the scene settings. Resolution scales both dimensions. Compositor File Output nodes are muted for previews.'), manage, range, path, actions);
+    form.onsubmit = async event => {
+      event.preventDefault(); submit.disabled = true;
+      try {
+        if (revision !== workstationStateRevision) throw Error('The active queue changed. Reopen this dialog.');
+        await request('/requeue', 'requeue', {id:job.id, mode:'preview', start:bounds[0].value, end:bounds[1].value, preview:JSON.stringify(readQuality())});
+        dialog.close(); await refreshJobs(true);
+      } catch (error) {status.textContent = error.message; submit.disabled = false;}
+    };
+  } catch (error) {status.textContent = error.message; form.append(close);}
+}
+
 async function openArchiveDialog(job) {
   const session = ++archiveSession;
   archiveApproved = [];
@@ -4325,7 +4459,12 @@ function jobCard(job) {
     badges.append(state, archive);
     cardHeader.append(badges, cardTools);
   } else cardHeader.append(state, cardTools);
-  heading.append(element('h3', job.name + (job.mode === 'test' ? ' · Test frames' : '')));
+  heading.append(element('h3', job.name + (job.mode === 'test' ? ' · Test frames' : job.mode === 'preview' ? ' · Preview' : '')));
+  if (job.preview) {
+    const q = job.preview.settings;
+    const resolution = q.resolution.type === 'relative' ? q.resolution.value + '% resolution' : q.resolution.width + ' × ' + q.resolution.height;
+    heading.append(element('small', resolution + ' · ' + q.samples.value + (q.samples.type === 'relative' ? '% samples' : ' samples')));
+  }
   if (compact) {
     card.classList.add('job-card-compact');
     card.append(cardHeader, heading);
@@ -4662,7 +4801,13 @@ function jobCard(job) {
     advanced.append(remove);
     actionShortcut('delete', remove);
   }
-  const completedTest = job.mode === 'test' && !activeStates.includes(job.state);
+  const completedTest = ['test', 'preview'].includes(job.mode) && !activeStates.includes(job.state);
+  if (job.preview_supported && !job.archived_at) {
+    const preview = element('button', 'Queue preview');
+    preview.type = 'button';
+    preview.onclick = () => openPreviewDialog(job);
+    advanced.append(preview);
+  }
   const details = element('details');
   const requeue = element('form', '', 'range');
 

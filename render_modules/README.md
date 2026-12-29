@@ -105,3 +105,14 @@ application and a small project you can share.
 Run the adapter over loopback with a disposable queue before pairing other
 computers. Compare its published frame bytes with a known render and test an
 interrupted worker. Use [Testing](../docs/TESTING.md) to record the results.
+
+### Blender preview capability
+
+Protocol 2 Blender workers can advertise `preview_renders: true`. Preview
+assignments use `mode: "preview"` and `assets.preview` with validated independent
+`resolution` and `samples` objects. Each has `type: "relative"` with an integer
+`value` from 1–100, or `type: "fixed"` with `width`/`height` for resolution and
+`value` for samples. Metadata-only assets do not trigger path remapping. The
+manager excludes workers without the capability during scheduling and claim.
+The Blender adapter applies overrides in both single and batch commands and
+mutes File Output nodes in memory. Other renderer adapters are unchanged.
