@@ -61,7 +61,7 @@ class DesktopUpdateTest(unittest.TestCase):
                 files = {name: archive.read(name) for name in archive.namelist()}
             # Start from installed-app source, independently of the update ZIP.
             # Use the frozen 0.6.5 native validator to catch layout mismatches.
-            from studio_update import REQUIRED_FILES
+            REQUIRED_FILES = runpy.run_path(str(ROOT / "tests/fixtures/studio-update-native-065.py"))["REQUIRED_FILES"]
             for name in REQUIRED_FILES - {"release.json"}:
                 target = base / name
                 target.parent.mkdir(parents=True, exist_ok=True)

@@ -16,7 +16,7 @@ def package(output):
     # Match the native Mac/Windows/Linux updater contract. Do not remove files or
     # rewrite the updater's own required-file list while packaging.
     paths = (REQUIRED_FILES - {"release.json"}) | {
-        str(path.relative_to(ROOT)) for path in (ROOT / "render_modules").glob("*.py")
+        path.relative_to(ROOT).as_posix() for path in (ROOT / "render_modules").glob("*.py")
     }
     with ZipFile(output, "w", ZIP_DEFLATED) as archive:
         for path in sorted(paths):

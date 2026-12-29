@@ -1727,3 +1727,9 @@ rendered files are not the cause. The Windows host needs the manual-completion
 runtime (0.6.5 or newer). No live queue state was modified. The candidate now
 explains a rejected manual-completion request with host-update guidance instead
 of only the generic state error; no verification bypass or unsafe retry is added.
+
+
+CI caught a Windows-only duplicate ZIP entry caused by mixing backslash renderer
+paths with slash-separated required paths; archive member paths now normalize to
+POSIX before deduplication. The native-baseline test also now uses its standalone
+frozen fixture without requiring PYTHONPATH when invoked directly, matching CI.
