@@ -51,3 +51,16 @@ Docker Engine 24 daemon. Attach the classic archive, matching Compose file,
 and `SHA256SUMS-QNAP.txt` only after the [QNAP smoke test](TESTING.md#verify-the-qnap-image-and-studio-updater).
 Record the exact archive checksum, QTS model/version and Container Station
 version. A successful load on Docker alone does not establish QTS compatibility.
+
+## Native and downloaded runtime baselines
+
+Online packages must include the canonical native runtime files without source
+rewriting. Run the frozen native 0.6.5 validator against the exact final archive,
+in addition to the current validator and supervisor upgrade/rollback checks.
+`tests/test_studio_update.py` covers the old native reader and both complete
+layouts; `tests/test_desktop_update.py` starts from native source rather than
+extracting its starting installation from the candidate ZIP.
+
+Older embedded-only update readers require a one-time installer upgrade to the
+dual-layout validator. Schema changes remain a separate manual-upgrade boundary;
+never bypass a manifest/schema or digest failure to make a package install.

@@ -21,6 +21,13 @@ REQUIRED_FILES = frozenset({
     "thumbnails.py", "asset_paths.py", "verified_assets.py", "dashboard.html",
     "addon/__init__.py", "addon/blender_manifest.toml", "render_modules/__init__.py", "release.json",
 })
+# Older manager-only archives embedded these resources and relocated notifications.
+# Accept that complete layout as well as the native installer's canonical layout.
+EMBEDDED_RESOURCES = frozenset({
+    "notifications.py", "design-system.css", "notification-icon.png", "notification-worker.js",
+})
+EMBEDDED_REQUIRED_FILES = (REQUIRED_FILES - EMBEDDED_RESOURCES) | {"render_modules/notifications.py"}
+
 VERSION_PATTERN = re.compile(r"[0-9]{1,6}\.[0-9]{1,6}\.[0-9]{1,6}")
 
 
@@ -85,7 +92,9 @@ def unpack(payload, destination, version):
     with ZipFile(BytesIO(payload)) as archive:
         members = archive.infolist()
         names = {member.filename for member in members}
-        if (not REQUIRED_FILES <= names or len(names) != len(members)
+        canonical = REQUIRED_FILES <= names
+        embedded = EMBEDDED_REQUIRED_FILES <= names and not (EMBEDDED_RESOURCES & names)
+        if (not (canonical or embedded) or len(names) != len(members)
                 or len(members) > 80 or sum(member.file_size for member in members) > 16 * 1024**2):
             raise ValueError("This update package has an unexpected layout.")
         for member in members:

@@ -30,6 +30,7 @@ jobs:
       - run: python tests/test_notifications.py -v
       - run: python -m unittest discover -s tests -p test_upload_policy.py -v
       - run: python tests/test_desktop_update.py -v
+      - run: python -m unittest discover -s tests -p test_studio_update.py -v
       - run: python tests/test_farm.py -v
       - run: python -m unittest discover -s tests -p test_connections.py -v
       - run: python -m unittest discover -s tests -p test_requeue_recovery.py -v
@@ -48,6 +49,8 @@ jobs:
           python-version: '3.12'
       - name: Verify updater status and marker replacement on Windows
         run: python tests/test_desktop_update.py UpdateMetadataTest -v
+      - name: Verify native updater package compatibility
+        run: python -m unittest discover -s tests -p test_studio_update.py -v
       - name: Verify native HTTPS setup in a disposable queue
         run: python -c "import tempfile,pathlib,queuetie as q; t=tempfile.TemporaryDirectory(); n=q.NetworkSettings(pathlib.Path(t.name)/'network.json', None); n.setup_https('127.0.0.1'); assert q.worker_tls(n.saved)"
       - name: Smoke-test packaged launcher entry points

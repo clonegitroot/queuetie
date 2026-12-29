@@ -4773,7 +4773,14 @@ function jobCard(job) {
         ? frames + ' Move this job to Done?' + cleanup
         : 'Stop this job? ' + frames + cleanup;
       if (!await confirmAction(stopped ? 'Mark finished' : 'Stop and mark finished', message)) return;
-      await request('/stop', 'stop', {id:job.id, state:'Finished'});
+      try {
+        await request('/stop', 'stop', {id:job.id, state:'Finished'});
+      } catch (error) {
+        if (error.status === 409 && job.state === 'Complete') {
+          error.message = 'The queue host rejected manual completion. Refresh this job and check that the queue host is running queuetie 0.6.5 or newer. Mark finished does not require the rendered files.';
+        }
+        throw error;
+      }
       const review = activeReviews.get(job.id);
       if (review) { review.finished = true; activeReviews.delete(job.id); }
       if (jobInspection?.id === job.id) jobDialog.close();

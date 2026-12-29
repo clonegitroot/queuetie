@@ -23,3 +23,6 @@ Revisit proposed decisions using the corresponding milestone evidence. Record an
 preview quality, isolated output, shared preset storage and worker compatibility.
 
 [015 Manual completion and finished-job cleanup](015-finished-job-cleanup.md) allows cleanup of all Finished jobs independently of delivery verification.
+
+[016 Runtime update layouts](016-runtime-update-layout.md) aligns online archives
+with native installs and retains strict support for former embedded archives.

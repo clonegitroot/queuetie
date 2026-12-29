@@ -246,6 +246,14 @@ test('job cards group output controls and separate primary actions from secondar
   assert.deepEqual(iconList(context.jobCard({...model, state:'Rendering'})), ['folder', 'finish', 'pause', 'details']);
   context.canOpenFolder = false;
   assert.deepEqual(iconList(context.jobCard({...model, state:'Queued'})), ['finish', 'delete', 'pause', 'details']);
+  context.confirmAction = async () => true;
+  context.request = async () => { const error = Error('This job’s current state no longer allows that action.'); error.status = 409; throw error; };
+  const oldHost = context.jobCard({...model, state:'Complete', frames:[]});
+  const manualFinish = find(oldHost, node => node.textContent === 'Mark finished');
+  await manualFinish.onclick({currentTarget:manualFinish});
+  const feedback = find(oldHost, node => node.className === 'error');
+  assert.match(feedback.textContent, /queue host.*0\.6\.5/);
+  assert.match(feedback.textContent, /does not require the rendered files/);
   context.role = 'viewer';
   const viewerCard = context.jobCard({...model, state:'Rendering'});
   assert.equal(find(viewerCard, node => node.className === 'job-controls').children.length, 0);

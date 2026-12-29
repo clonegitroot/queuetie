@@ -59,7 +59,18 @@ class DesktopUpdateTest(unittest.TestCase):
             subprocess.run([sys.executable, ROOT / "packaging/package-studio-update.py", zip_path], check=True)
             with ZipFile(zip_path) as archive:
                 files = {name: archive.read(name) for name in archive.namelist()}
-                archive.extractall(base)
+            # Start from installed-app source, independently of the update ZIP.
+            # Use the frozen 0.6.5 native validator to catch layout mismatches.
+            from studio_update import REQUIRED_FILES
+            for name in REQUIRED_FILES - {"release.json"}:
+                target = base / name
+                target.parent.mkdir(parents=True, exist_ok=True)
+                if name != "render_modules/__init__.py":
+                    shutil.copyfile(ROOT / name, target)
+            shutil.copytree(ROOT / "render_modules", base / "render_modules", dirs_exist_ok=True,
+                            ignore=shutil.ignore_patterns("__pycache__"))
+            with (base / "studio_update.py").open("a", encoding="utf-8") as file:
+                file.write("\n" + (ROOT / "tests/fixtures/studio-update-native-065.py").read_text())
             manifest = json.loads(files["release.json"])
             original_version = manifest["version"]
             components = original_version.split(".")

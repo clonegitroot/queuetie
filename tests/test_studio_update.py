@@ -4,6 +4,9 @@ from io import BytesIO
 import json
 from pathlib import Path
 import tempfile
+import runpy
+import subprocess
+import sys
 import unittest
 from unittest.mock import patch
 from zipfile import ZipFile
@@ -18,10 +21,11 @@ def release():
                         "digest": "sha256:" + "a" * 64}]}
 
 
-def package(extra=None, schema=studio_update.SCHEMA_VERSION):
+def package(extra=None, schema=studio_update.SCHEMA_VERSION, *, embedded=False, omit=()):
     output = BytesIO()
     with ZipFile(output, "w") as archive:
-        for name in sorted(studio_update.REQUIRED_FILES - {"release.json"}):
+        required = studio_update.EMBEDDED_REQUIRED_FILES if embedded else studio_update.REQUIRED_FILES
+        for name in sorted(required - {"release.json"} - set(omit)):
             archive.writestr(name, "fixture")
         archive.writestr("release.json", json.dumps({
             "version": "1.2.3", "queue_schema": schema, "studio_api": 1,
@@ -62,3 +66,42 @@ class StudioUpdateTest(unittest.TestCase):
             self.assertEqual(list(destination.iterdir()), [])
             studio_update.unpack(package(), destination, "1.2.3")
             self.assertTrue((destination / "dashboard.html").is_file())
+
+
+    def test_reads_both_complete_layouts_but_rejects_partial_resources(self):
+        for embedded in (False, True):
+            with self.subTest(embedded=embedded), tempfile.TemporaryDirectory() as temporary:
+                studio_update.unpack(package(embedded=embedded), Path(temporary), "1.2.3")
+                self.assertTrue((Path(temporary) / "queuetie.py").is_file())
+        for missing in ("notifications.py", "design-system.css", "notification-icon.png", "notification-worker.js", "queuetie.py"):
+            with self.subTest(missing=missing), tempfile.TemporaryDirectory() as temporary:
+                with self.assertRaisesRegex(ValueError, "layout"):
+                    studio_update.unpack(package(omit=[missing]), Path(temporary), "1.2.3")
+                self.assertEqual(list(Path(temporary).iterdir()), [])
+
+    def test_real_package_is_readable_by_frozen_native_065_updater(self):
+        root = Path(__file__).resolve().parents[1]
+        native = runpy.run_path(str(root / "tests/fixtures/studio-update-native-065.py"))
+        with tempfile.TemporaryDirectory() as temporary:
+            folder = Path(temporary)
+            archive_path = folder / "runtime.zip"
+            subprocess.run([sys.executable, root / "packaging/package-studio-update.py", archive_path], check=True)
+            # This is the exact validator used by installed native apps. The
+            # previous self-to-self packaged-runtime test never exercised it.
+            destination = folder / "native"
+            destination.mkdir()
+            native["unpack"](archive_path.read_bytes(), destination, studio_update.VERSION)
+            for name in native["REQUIRED_FILES"] - {"release.json"}:
+                self.assertEqual((destination / name).read_bytes(), (root / name).read_bytes(), name)
+            with self.assertRaisesRegex(ValueError, "layout"):
+                native["unpack"](package(embedded=True), folder, "1.2.3")
+
+    def test_both_layouts_keep_path_and_schema_protection(self):
+        for embedded in (False, True):
+            with self.subTest(embedded=embedded), tempfile.TemporaryDirectory() as temporary:
+                destination = Path(temporary)
+                with self.assertRaisesRegex(ValueError, "outside"):
+                    studio_update.unpack(package("../unexpected", embedded=embedded), destination, "1.2.3")
+                with self.assertRaisesRegex(ValueError, "migration"):
+                    studio_update.unpack(package(schema=studio_update.SCHEMA_VERSION + 1, embedded=embedded), destination, "1.2.3")
+                self.assertEqual(list(destination.iterdir()), [])

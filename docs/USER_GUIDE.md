@@ -520,3 +520,18 @@ For a job blocked by the Blender File Output check, try **Retry remaining frames
 The bell collects queue events with personal read and clear state. Enable optional system alerts in Settings → This browser to receive selected events while the dashboard is open in the background. Mobile Queue controls opens filters, search and sort in a sheet. Job details uses Tasks, Output and Job actions tabs with Pause or Resume in the summary. Copy path uses configured platform mappings.
 
 On queues with many finished jobs, delivery badges can populate after the job list loads. Archive and cleanup still run their full verification when requested.
+
+
+### Unexpected update package layout
+
+The 0.6.6 hotfix corrects a mismatch between native installs and online runtime
+archives. If an older updater reports **This update package has an unexpected
+layout**, leave the existing queue intact and install the current platform
+package once after stopping and backing up the queue. Native 0.6.5 installs can
+accept the corrected canonical package without that layout mismatch.
+
+A different queue schema remains a separate manual-upgrade boundary. The 0.6.5
+schema-4 release cannot be installed by a schema-3 updater requiring an identical
+manifest schema. The updater continues to reject unsupported schema changes and
+failed integrity checks. After a successful manual upgrade, reopen the same queue
+and confirm the running manager version in Settings.

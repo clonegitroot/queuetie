@@ -1701,3 +1701,29 @@ feature and its documentation. Synchronized runtime, extension and Mac bundle to
 checks, 13 Node checks and real Blender 5.2.3 Cycles/Eevee single/batch sample,
 dimension and source-preservation assertions. Hosted validation, exact package
 upgrade/rollback, downloaded asset hashes and updater detection are release gates.
+
+## 2026-12-29 — Native online updater layout mismatch (hotfix candidate)
+
+Reproduced the reported Mac/Windows “unexpected layout” error using the installed
+Mac updater and published 0.6.5 runtime. Four files required by native installs
+were absent; the earlier rehearsal used a downloaded runtime whose own required
+list had been rewritten. The failure occurs before extraction and queue changes.
+
+The packager now produces a canonical archive without source rewriting. New
+validators accept complete canonical and former embedded layouts while preserving
+file, digest and schema checks. Added a frozen native 0.6.5 reader fixture and
+independent installed-app baseline to the supervisor test. CI runs layout tests
+on macOS/Linux and Windows. See decision 016 for older embedded-only readers and
+the separate schema-3/schema-4 manual-upgrade boundary. Existing releases and
+installed apps remain unchanged while the candidate is verified.
+
+
+### Mixed-version manual completion diagnosis
+
+The connected Mac manager reports 0.6.5; its selected Windows queue host reports
+0.6.4 over the saved pinned, authenticated connection. The older host rejects
+Complete → Finished even though the newer local UI offers Mark finished. Missing
+rendered files are not the cause. The Windows host needs the manual-completion
+runtime (0.6.5 or newer). No live queue state was modified. The candidate now
+explains a rejected manual-completion request with host-update guidance instead
+of only the generic state error; no verification bypass or unsafe retry is added.

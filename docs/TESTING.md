@@ -475,3 +475,14 @@ single/batch commands.
 Run `PYTHONPATH=tests:. python3.12 -m unittest test_queue_storage test_delivery_review test_farm.FarmTest.test_finished_dates_preserve_manual_completion_and_partial_frames test_farm.FarmTest.test_manual_finish_archives_unverified_deliveries_and_rechecks_inputs test_farm.FarmTest.test_archive_automatically_includes_finished_queue_only_jobs test_farm.FarmTest.test_archive_bulk_skips_queue_only_and_changed_deliveries test_farm.FarmTest.test_archive_manager_restart_restores_uncommitted_inputs_and_retires_committed_inputs -v`.
 
 The fixtures exercise missing/changed/offline/checksum-less deliveries, direct passes and queue-only frames after manual completion, unchanged bytes and timestamps, background review cancellation, automatic policy age, disabled scheduling, idempotent legacy migration and changed project inputs after preview. Ready to review delivery protection remains covered separately. Run the routine reliability suite, dashboard unit tests and desktop/mobile isolation check. Before closing acceptance, repeat on native Windows/Linux and real network storage, including file identity and ownership protection during publication and cleanup.
+
+## Runtime package layout regression
+
+Run `PYTHONPATH=tests:. python3.12 -m unittest test_studio_update test_desktop_update -v`
+with loopback access. Verify canonical packages with the frozen native 0.6.5
+reader, complete old embedded packages with the new reader, and rejection of
+partial layouts, unexpected paths, mismatched schemas and invalid digests. The
+supervisor check must start from native source independently of the update ZIP;
+check rollback, installation, restart and preserved frame bytes/timestamps.
+Repeat the exact final archive under the previous native supervisor before release.
+Native Windows update clicks remain an explicit platform acceptance item.
