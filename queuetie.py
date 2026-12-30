@@ -3340,7 +3340,7 @@ def render_loop(blender, cycles_device, pairing, version, shutdown, workstation)
                     observe_workers(db, workers)
             except (OSError, sqlite3.Error) as exc:
                 print(f"Worker notification sampling: {exc}", flush=True)
-        if monotonic() >= next_cleanup:
+        if monotonic() >= next_cleanup and not pairing.draining:
             next_cleanup = monotonic() + 3600
             try:
                 with database() as db:

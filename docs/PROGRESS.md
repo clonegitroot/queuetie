@@ -1800,3 +1800,9 @@ and lost-reply warnings with synthetic endpoints. A ~16 MB file stream traversed
 a paired pinned workstation to the host with exact scene bytes and prior frame
 bytes/timestamps preserved. Automatic inventory may still delay scheduler dispatch
 on slow filesystems; lifecycle-safe asynchronous maintenance remains open.
+
+Startup/update follow-up: automatic inventory is deferred while the supervisor
+holds the manager drained, so a slow scan cannot delay strict candidate readiness
+and cause an unnecessary rollback. It starts only after resume. The disposable
+regression holds inventory indefinitely, verifies health before resume, then
+observes inventory begin afterward. This leaves upgrade readiness strict.

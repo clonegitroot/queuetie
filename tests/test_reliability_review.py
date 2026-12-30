@@ -23,6 +23,33 @@ def presence_recorded(queue):
 
 
 class ReliabilityTest(unittest.TestCase):
+    def test_drained_startup_defers_inventory_until_resume(self):
+        farm = test_farm.FarmTest()
+        self.addCleanup(farm.doCleanups)
+        farm.setUp()
+        farm.request("/scratch", "scratch", days=1, asset_days=0)
+        farm.stop_process(farm.manager)
+        queue = Path(farm.environment["QUEUETIE_DATA"])
+        farm.manager = farm.start_manager(extra_env={"QUEUETIE_START_DRAINED": "1"}, bootstrap="""
+import queuetie as q, time
+plan = q.cleanup_plan
+def slow(*args, **kwargs):
+    (q.ROOT / 'inventory-started').touch()
+    deadline = time.monotonic() + 15
+    while not (q.ROOT / 'inventory-release').exists() and time.monotonic() < deadline:
+        time.sleep(.02)
+    return plan(*args, **kwargs)
+q.cleanup_plan = slow
+q.main()
+""")
+        try:
+            self.assertTrue(farm.request("/health")["ready"])
+            self.assertFalse((queue / "inventory-started").exists())
+            farm.request("/update-drain", "update-drain", action="resume")
+            farm.until((queue / "inventory-started").exists)
+        finally:
+            (queue / "inventory-release").touch()
+
     def test_submission_and_settings_do_not_wait_for_cleanup_inventory(self):
         farm = test_farm.FarmTest()
         self.addCleanup(farm.doCleanups)

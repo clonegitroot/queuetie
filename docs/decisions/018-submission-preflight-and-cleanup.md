@@ -45,3 +45,7 @@ check-the-queue guidance. Mutations are never automatically replayed.
 No destructive recovery or live queue writes were used in diagnosis. The only
 installed change is a backed-up one-line Mac add-on summary request. Restart
 Blender to load it; the final package also contains the host compatibility fix.
+
+Automatic cleanup is deferred while the manager is held drained for upgrade
+acceptance. This keeps strict readiness checks independent of slow maintenance;
+inventory starts after the supervisor resumes dispatch.
