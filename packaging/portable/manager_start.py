@@ -1,11 +1,8 @@
 """Start the manager using Blender's bundled Python."""
-import json
 import os
 from pathlib import Path
 import sys
 import threading
-from urllib.error import URLError
-from urllib.request import urlopen
 import webbrowser
 
 import bpy
@@ -14,14 +11,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from runtime_paths import data_directory, linux_queue_directory
 
 def manager_online(dashboard):
-    for path, key in (("/health", "ready"), ("/workers", "lan_enabled")):
-        try:
-            with urlopen(dashboard + path, timeout=1) as response:
-                if isinstance(json.load(response).get(key), bool):
-                    return True
-        except (OSError, URLError, ValueError, AttributeError):
-            pass
-    return False
+    from desktop_update import manager_present
+    return manager_present(dashboard.rsplit(":", 1)[-1])
 
 
 def main():
@@ -52,9 +43,13 @@ def main():
 
     if child_runtime:
         sys.path.insert(0, child_runtime)
-        from queuetie import main as start_manager
+        from queuetie import ManagerInUseError, main as start_manager
 
-        start_manager()
+        try:
+            start_manager()
+        except ManagerInUseError as exc:
+            print(str(exc), file=sys.stderr, flush=True)
+            return 2
         return 0
 
     from desktop_update import supervise
@@ -68,5 +63,6 @@ def main():
 
 
 if __name__ == "__main__":
-    if main():
-        raise RuntimeError("The queuetie manager exited with an error.")
+    result = main()
+    if result:
+        sys.exit(result)

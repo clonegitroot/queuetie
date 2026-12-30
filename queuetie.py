@@ -84,6 +84,10 @@ def blender_extension():
 def database():
     return queue_storage.database(ROOT / "queue.sqlite")
 
+class ManagerInUseError(RuntimeError):
+    """The OS lock is held by a live owner, rather than a stale lock file."""
+
+
 @contextmanager
 def manager_lock(directory, *, create=True):
     if create:
@@ -99,13 +103,13 @@ def manager_lock(directory, *, create=True):
             try:
                 msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
             except OSError as exc:
-                raise RuntimeError("The queue folder is already in use by another manager") from exc
+                raise ManagerInUseError("The queue folder is already in use by another manager") from exc
         else:
             import fcntl
             try:
                 fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except BlockingIOError as exc:
-                raise RuntimeError("The queue folder is already in use by another manager") from exc
+                raise ManagerInUseError("The queue folder is already in use by another manager") from exc
         yield
 
 def database_busy(exc):

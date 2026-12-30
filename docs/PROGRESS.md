@@ -1748,3 +1748,27 @@ Regression checks use disposable queues and hold a SQLite writer while polling
 the actual workers and inbox endpoints; notification state resumes afterward.
 Native Windows verification and the source of any longer external writer stall
 remain open; the log alone does not establish which operation held the writer.
+
+
+## 2026-12-29 — Robust desktop startup (M7 follow-up, acceptance open)
+
+Repeated Windows launches encounter the existing supervisor lock and emit a
+traceback. Busy `/health` responses were treated as absent managers, and the
+fallback worker-list request could fail on notification writes. The candidate
+uses one native Windows window per session/port with an event to reopen its tray
+window. Start is guarded while a child exists. Both startup probes accept valid
+HTTP-503 health responses as liveness, without relaxing the updater's strict
+readiness gate. Supervisor contenders wait up to twenty seconds, reuse a
+responding manager, or safely acquire ownership after the prior owner exits.
+Unresponsive owners receive an actionable message, without killing processes or
+removing lock files. See decision 017. Runtime-only online updates cannot replace
+installed native launchers; use the matching installer for these startup fixes.
+No schema migration, queue reset, frame rewrite or pairing change.
+
+Six disposable startup tests cover busy/unrelated health, live-owner reuse,
+delayed binding, released owner, bounded refusal and OS-lock reuse after killing
+an owner. Native Windows CI runs these tests and extends its installed Start/Stop
+rehearsal with repeated foreground/background launches and tray reopen checks.
+Keep acceptance open until that exact native candidate and the affected user's
+installation are verified. The earlier unshipped 0.6.7 contention candidate's
+release is superseded by this combined candidate; no 0.6.7 release was published.

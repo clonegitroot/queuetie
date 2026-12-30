@@ -6,6 +6,7 @@ using System.Linq;
 using System.Net;
 using System.Text;
 using System.Threading.Tasks;
+using System.Threading;
 using System.Windows.Forms;
 using Microsoft.Win32;
 
@@ -22,7 +23,8 @@ internal sealed class Workstation : Form
     readonly string stopKey = Guid.NewGuid().ToString("N") + Guid.NewGuid().ToString("N");
     readonly Label status = new Label(), blenderPath = new Label();
     readonly Button open, toggle, choose, log, chooseQueue, queueBackup;
-    readonly Timer timer = new Timer { Interval = 1200 };
+    readonly System.Windows.Forms.Timer timer = new System.Windows.Forms.Timer { Interval = 1200 };
+    readonly EventWaitHandle reopen;
     readonly object logLock = new object();
     const string StartupKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
     const string StartupName = "queuetie";
@@ -56,9 +58,37 @@ internal sealed class Workstation : Form
     [STAThread]
     static int Main(string[] args)
     {
+        if (args.Length == 0 || (args.Length == 1 && (args[0] == "--background" || args[0] == "--startup-check")))
+        {
+            var port = Environment.GetEnvironmentVariable("QUEUETIE_PORT") ?? "8765";
+            int parsed;
+            if (!Int32.TryParse(port, out parsed) || parsed < 1 || parsed > 65535) return 2;
+            var name = @"Local\queuetie.Workstation." + parsed;
+            bool first;
+            using (var mutex = new Mutex(true, name, out first))
+            using (var reopen = new EventWaitHandle(false, EventResetMode.AutoReset, name + ".reopen"))
+            {
+                bool acquired = first;
+                if (!acquired) {
+                    try { acquired = mutex.WaitOne(0); }
+                    catch (AbandonedMutexException) { acquired = true; }
+                }
+                if (!acquired) {
+                    if (args.Length == 0) reopen.Set();
+                    return 0;
+                }
+                try { return Run(args, reopen); }
+                finally { mutex.ReleaseMutex(); }
+            }
+        }
+        return Run(args, null);
+    }
+
+    static int Run(string[] args, EventWaitHandle reopen)
+    {
         Application.EnableVisualStyles();
         Application.SetCompatibleTextRenderingDefault(false);
-        using (var app = new Workstation(args.Length == 1 && args[0] == "--background"))
+        using (var app = new Workstation(args.Length == 1 && args[0] == "--background", reopen))
         {
             if (args.Length == 2 && args[0] == "--preview")
             {
@@ -97,8 +127,17 @@ internal sealed class Workstation : Form
                         if (app.manager != null && app.online && app.ownedReady) {
                             app.Close();
                             var keptRunning = !app.Visible && !app.manager.HasExited && app.tray.Visible;
-                            app.ShowLauncher();
-                            var reopened = app.Visible;
+                            var original = app.manager.Id;
+                            foreach (var duplicateArgs in new [] { "--background", "" }) {
+                                using (var duplicate = Process.Start(new ProcessStartInfo(Application.ExecutablePath, duplicateArgs) {
+                                    UseShellExecute = false
+                                })) {
+                                    var exited = await Task.Run(delegate { return duplicate.WaitForExit(5000); });
+                                    if (!exited || duplicate.ExitCode != 0) throw new IOException("Repeated launch failed.");
+                                }
+                            }
+                            await Task.Delay(1800);
+                            var reopened = app.Visible && app.manager != null && app.manager.Id == original;
                             if (await app.Stop() && keptRunning && reopened) result = 0;
                         } else if (app.manager != null) {
                             await app.Stop();
@@ -117,9 +156,10 @@ internal sealed class Workstation : Form
         }
     }
 
-    Workstation(bool startInBackground)
+    Workstation(bool startInBackground, EventWaitHandle reopenSignal)
     {
         background = startInBackground;
+        reopen = reopenSignal;
         Text = "queuetie";
         Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
         Font = new Font("Segoe UI", 10);
@@ -192,7 +232,10 @@ internal sealed class Workstation : Form
         root.Controls.Add(links);
         root.Controls.Add(new Label { Text = "Manage jobs, workers, and shared folders from the dashboard.", ForeColor = Muted, Dock = DockStyle.Fill });
         blender = FindBlender();
-        timer.Tick += async delegate { await RefreshStatus(); };
+        timer.Tick += async delegate {
+            if (reopen != null && reopen.WaitOne(0)) ShowLauncher();
+            await RefreshStatus();
+        };
         trayMenu = new ContextMenuStrip();
         trayMenu.Items.Add("Show Queuetie", null, delegate { ShowLauncher(); });
         trayDashboard = (ToolStripMenuItem)trayMenu.Items.Add("Open Dashboard", null, delegate { OpenTarget(dashboard); });
@@ -311,7 +354,7 @@ internal sealed class Workstation : Form
 
     void Start(bool allowPicker = true)
     {
-        if (copying) return;
+        if (copying || busy || online || manager != null) return;
         if (blender == null) {
             if (allowPicker) PickBlender();
             if (blender == null) {
@@ -461,16 +504,16 @@ internal sealed class Workstation : Form
         {
             var current = manager;
             var ready = await Task.Run(delegate {
-                try { return Send("/health", false).Contains("\"ready\": true"); }
-                catch (WebException) {
-                    try { return Send("/workers", false).Contains("\"lan_enabled\""); }
-                    catch (WebException) { return false; }
+                try {
+                    var health = Send("/health", false, true);
+                    return health.Contains("\"ready\": true") || health.Contains("\"ready\": false");
                 }
+                catch (WebException) { return false; }
             });
             if (manager == current && !busy)
             {
                 online = ready;
-                if (ready && manager != null) { ownedReady = true; issue = null; }
+                if (ready) { if (manager != null) ownedReady = true; issue = null; }
                 if (manager != null && !ready && !ownedReady && DateTime.UtcNow - starting > TimeSpan.FromSeconds(30))
                     issue = "Startup has not responded. Open the log or cancel and try again.";
             }
@@ -528,14 +571,24 @@ internal sealed class Workstation : Form
         return stopped;
     }
 
-    string Send(string endpoint, bool post)
+    string Send(string endpoint, bool post, bool allowBusy = false)
     {
         var request = (HttpWebRequest)WebRequest.Create(dashboard + endpoint);
         request.Proxy = null;
         request.Timeout = 1400;
         request.ReadWriteTimeout = 1400;
         if (post) { request.Method = "POST"; request.ContentLength = 0; request.Headers["X-Queuetie-Desktop-Key"] = stopKey; }
-        using (var response = request.GetResponse())
+        WebResponse response;
+        try { response = request.GetResponse(); }
+        catch (WebException ex) {
+            var http = ex.Response as HttpWebResponse;
+            if (!allowBusy || http == null || http.StatusCode != HttpStatusCode.ServiceUnavailable) {
+                if (ex.Response != null) ex.Response.Close();
+                throw;
+            }
+            response = http;
+        }
+        using (response)
         using (var reader = new StreamReader(response.GetResponseStream())) return reader.ReadToEnd();
     }
 

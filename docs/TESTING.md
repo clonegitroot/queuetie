@@ -497,3 +497,18 @@ The unmodified 0.6.6 manager times out in the worker-list request. Unchanged
 presence must not open a write transaction. Repeat on the affected Windows host
 with normal paired-worker polling; this fixture does not establish the source
 of every long-running writer on production storage.
+
+
+## Desktop startup ownership
+
+Run `python3.12 tests/test_manager_startup.py -v` on macOS, Windows and Linux.
+Fixtures bind only loopback and use disposable lock directories. They verify
+HTTP-503 liveness, rejection of unrelated responses, two contenders, delayed
+binding, owner exit, bounded refusal and lock reuse after forced owner death.
+Run `tests/test_desktop_update.py` to retain strict candidate-readiness and
+rollback gates. Windows installer CI's `--startup-check` also opens foreground
+and background duplicate native apps while the original is hidden in the tray,
+checks that its process is unchanged and the window reopens, then stops it.
+On the affected native host, repeat rapid launches while idle, rendering, after
+sleep, and during an update. Verify one owner, preserved output bytes/timestamps,
+unchanged pairing and no orphan renderer. A locked queue is never reset.

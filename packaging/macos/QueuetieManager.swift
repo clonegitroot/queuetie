@@ -259,12 +259,13 @@ final class ManagerDelegate: NSObject, NSApplicationDelegate, ObservableObject {
     }
 
     private func detectManager() async -> Bool {
-        var request = URLRequest(url: dashboard.appendingPathComponent("workers"))
+        var request = URLRequest(url: dashboard.appendingPathComponent("health"))
         request.timeoutInterval = 1
         guard let (data, response) = try? await URLSession.shared.data(for: request),
-              (response as? HTTPURLResponse)?.statusCode == 200,
+              let code = (response as? HTTPURLResponse)?.statusCode,
+              code == 200 || code == 503,
               let info = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return false }
-        return info["lan_enabled"] is Bool
+        return info["ready"] is Bool
     }
 
     private func bundledPython(in app: URL) -> URL? {

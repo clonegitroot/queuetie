@@ -545,3 +545,14 @@ to 0.6.7. Worker-list requests are now read-only; notification sampling runs
 only in the manager background loop and retries on a later pass when storage
 is busy. Keep the existing queue folder and database companion files intact.
 This patch does not change the queue schema or require pairing again.
+
+
+### Reopening a running Windows manager
+
+Closing the queuetie window keeps it in the notification area. Starting it again
+reopens the existing window rather than starting a second manager. A temporarily
+busy manager remains available through **Open dashboard**. If another manager
+is still starting, queuetie waits briefly; if it stays unresponsive, quit it from
+its existing tray/menu-bar icon and try again. Keep the queue folder intact.
+Use Windows Setup 0.6.7 to receive the native startup changes; a runtime-only
+online update does not replace the installed launcher or base supervisor.

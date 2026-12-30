@@ -26,3 +26,5 @@ preview quality, isolated output, shared preset storage and worker compatibility
 
 [016 Runtime update layouts](016-runtime-update-layout.md) aligns online archives
 with native installs and retains strict support for former embedded archives.
+
+[017 Desktop manager startup](017-desktop-manager-startup.md) serializes native launches and separates service liveness from dispatch readiness.

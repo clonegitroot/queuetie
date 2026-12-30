@@ -1,5 +1,5 @@
 """Supervise the desktop manager without replacing installed launcher files."""
-from contextlib import closing
+from contextlib import closing, ExitStack
 import json
 import os
 from pathlib import Path
@@ -8,9 +8,10 @@ import sqlite3
 import subprocess
 import sys
 import time
+from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
-from queuetie import manager_lock
+from queuetie import ManagerInUseError, manager_lock
 from studio_update import VERSION_PATTERN, read_json, save_json, status
 from updates import VERSION, version_tuple
 
@@ -20,6 +21,43 @@ def request(port, path, action=None):
                   headers={"X-Queuetie-Action": action} if action else {})
     with urlopen(req, timeout=1) as response:
         return json.load(response)
+
+
+def manager_present(port):
+    """A busy scheduler is still a live dashboard; never probe writer routes."""
+    try:
+        req = Request(f"http://127.0.0.1:{port}/health")
+        try:
+            response = urlopen(req, timeout=1)
+        except HTTPError as exc:
+            if exc.code != 503:
+                exc.close()
+                return False
+            response = exc
+        with response:
+            data = json.load(response)
+        return isinstance(data, dict) and isinstance(data.get("ready"), bool)
+    except (OSError, ValueError):
+        return False
+
+
+def acquire_manager(root, port, stack, timeout=20):
+    """Serialize concurrent starts and allow an owner to finish booting."""
+    deadline = time.monotonic() + timeout
+    while True:
+        try:
+            stack.enter_context(manager_lock(root))
+            return True
+        except ManagerInUseError:
+            if manager_present(port):
+                print(f"queuetie is already running at http://127.0.0.1:{port}", flush=True)
+                return False
+            if time.monotonic() >= deadline:
+                raise ManagerInUseError(
+                    "Another queuetie manager is still starting or not responding. "
+                    "Quit queuetie from its existing tray or menu-bar icon, then try again. "
+                    "Your queue has not been changed.")
+            time.sleep(.2)
 
 
 def runtime_at(root, marker):
@@ -134,7 +172,16 @@ def supervise(root, base, port, command, on_ready=None):
     try:
         if os.name != "nt":
             previous = signal.signal(signal.SIGTERM, signal.default_int_handler)
-        with manager_lock(root):
+        with ExitStack() as stack:
+            try:
+                acquired = acquire_manager(root, port, stack)
+            except ManagerInUseError as exc:
+                print(str(exc), file=sys.stderr, flush=True)
+                return 2
+            if not acquired or manager_present(port):
+                if on_ready:
+                    on_ready()
+                return 0
             try:
                 return run()
             except KeyboardInterrupt:
