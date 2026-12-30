@@ -524,3 +524,16 @@ Run the cleanup preview, interrupted-cleanup and stale-publication farm checks.
 Run `tests/fixtures/blender-asset-preflight.py` in factory background Blender;
 it exercises Test/Full/Preview operator preflight and timeout boundaries using
 synthetic endpoints and in-memory online-access preference only.
+
+## Cycles device acceptance
+
+Run the following on the Windows render machine with a supported GPU and Blender on PATH. The test creates temporary scenes and images. It checks the Cycles path-tracing report for single frames and two-frame batches with CPU, GPU and untouched settings, both with and without a temporary switch.
+
+```powershell
+$env:QUEUETIE_TEST_GPU_BLENDER = (Get-Command blender.exe).Source
+py -3.12 tests/test_render_devices.py -v
+```
+
+Repeat with CPU and GPU both enabled in a disposable Blender profile. Verify GPU-only sampling for GPU and Auto and check that preferences are unchanged. Record the Blender version, backend, driver, worker and actual path-tracing device. Confirm that CPU preparation or denoising never counts as CPU sampling.
+
+Use a disposable manager and two updated workers. Simulate an unavailable device before starting a batch. Verify the warning names the worker and device, compatible workers continue, and unrelated CPU jobs can finish. Remove the last eligible GPU and restart the manager. Confirm waiting survives without duplicate alerts. Try **Continue on CPU**, restore GPU availability during a frame and check that only new frames return to GPU after detection. Repeat with the classes reversed and simulate a second outage. Verify published bytes, stale upload rejection, worker targets, and temporary consent expiration.

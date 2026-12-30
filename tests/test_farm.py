@@ -1315,6 +1315,7 @@ queuetie.main()
 
     def worker_request(self, path, payload=None, identity="publication-worker", batch=False, seconds=None):
         headers = {"Authorization": f"Bearer {self.key}", "X-Queuetie-Worker": identity}
+        headers["X-Queuetie-Metadata"] = json.dumps({"device_policy": True})
         if batch:
             headers["X-Queuetie-Metadata"] = json.dumps({"renderer": "colorbars", "batch": True})
         if seconds is not None:
@@ -1328,7 +1329,7 @@ queuetie.main()
 
     def test_worker_protocol_excludes_incompatible_advertisements(self):
         self.request("/workstation?action=pause", "workstation")
-        supported = dict(renderer="blender", protocol=2, adapter_api=3, platform="windows",
+        supported = dict(renderer="blender", device_policy=True, protocol=2, adapter_api=3, platform="windows",
                          version="5.2.3", formats=["PNG"], batch=True, shared_assets=True)
 
         def claim(identity, **changes):
@@ -1934,7 +1935,7 @@ queuetie.main()
                 with closing(sqlite3.connect(backup / "queue.sqlite")) as db:
                     self.assertEqual(dict(db.execute("SELECT id, state FROM jobs")), states)
 
-    def test_legacy_png_worker_and_test_to_full_promotion(self):
+    def test_legacy_worker_waits_for_device_update_before_test_to_full_promotion(self):
         image = self.fixture_png()
         self.request("/workstation?action=pause", "workstation")
         # Older workers omit renderer, formats, version and batch metadata.
@@ -1946,6 +1947,9 @@ queuetie.main()
 
         self.assertIsNone(claim())
         job = self.request("/jobs", "submit", name="Preview", start=1, end=4, mode="test")["id"]
+        self.until(lambda: "Update the Blender worker" in self.job(job)["error"])
+        self.assertIsNone(claim())
+        headers["X-Queuetie-Metadata"] = json.dumps({"device_policy": True})
         for frame in (1, 2, 4):
             task = self.until(claim)
             self.assertEqual((task["frame"], task["format"], task["mode"]), (frame, "PNG", "test"))
@@ -1968,6 +1972,75 @@ queuetie.main()
         self.until(lambda: self.job(promoted)["state"] == "Complete")
         self.assertEqual(self.job(promoted)["frames"], [f"frame_{frame:04d}.png" for frame in range(1, 5)])
         self.assertEqual(self.job(job)["state"], "Complete")
+
+    def test_device_wait_restart_override_and_recovery(self):
+        # The synthetic executable reports the same device outcome as the adapter.
+        binary = Path(self.blender)
+        binary.write_text(binary.read_text().replace("time.sleep(0.65)", """
+report = path.parent / "cycles-device.txt"
+force = any("QUEUETIE_FORCE = 'CPU'" in arg for arg in args)
+if not force and not (pathlib.Path(__file__).parent / "online").exists():
+    report.write_text("AUTO:NONE:failed")
+    sys.exit(1)
+report.write_text("AUTO:CPU:selected" if force else "AUTO:OPTIX:selected")
+time.sleep(.65)
+"""))
+        job = self.submit("Device outage", end=3)
+        waiting = lambda: self.job(job)["error"] == "Waiting for GPU"
+        self.until(waiting)
+        self.assertEqual(self.job(job)["retry_count"], 0)
+        self.assertIn("Manager", self.request("/workers")["local_worker"]["device_issue"])
+        self.stop_process(self.manager)
+        self.manager = self.start_manager()
+        self.until(waiting)
+        self.request("/queue-action", "queue", id=job, action="override-device", value="CPU")
+        self.until(lambda: self.job(job)["frames"])
+        self.assertEqual(self.job(job)["device_selected"], "Manager · CPU (selected)")
+        frame = self.root / "queue" / job / "frame_0001.png"
+        before = frame.read_bytes(), frame.stat().st_mtime_ns
+        (self.root / "online").touch()
+        with sqlite3.connect(self.root / "queue" / "queue.sqlite") as db:
+            db.execute("UPDATE device_issues SET recheck=0 WHERE job_id=?", (job,))
+        self.until(lambda: self.job(job)["state"] == "Complete")
+        self.assertEqual(self.job(job)["device_override"], "")
+        self.assertEqual(self.job(job)["device_selected"], "Manager · OPTIX (selected)")
+        self.assertEqual(before, (frame.read_bytes(), frame.stat().st_mtime_ns))
+
+    def test_mismatched_device_upload_never_reaches_publication(self):
+        self.request("/workstation?action=pause", "workstation")
+        self.worker_request("/claim")
+        job = self.submit("Mixed device", end=1)
+        task = self.until(lambda: self.worker_request("/claim"))
+        headers = {"Authorization": f"Bearer {self.key}", "X-Queuetie-Worker": "publication-worker",
+                   "X-Queuetie-Cycles": "GPU:CPU:verified"}
+        with self.assertRaises(HTTPError) as rejected:
+            urlopen(Request(self.worker_url + "/frame/" + task["token"], data=self.fixture_png(), headers=headers),
+                    timeout=5)
+        self.assertEqual(rejected.exception.code, 409)
+        rejected.exception.close()
+        self.until(lambda: self.job(job)["error"] == "Waiting for GPU")
+        self.assertFalse(self.job(job)["frames"])
+        self.assertIn("Frame rejected", self.job(job)["device_issues"][0])
+        self.request("/queue-action", "queue", id=job, action="retry-device")
+        retry = self.until(lambda: self.worker_request("/claim"))
+        self.assertTrue(retry["refresh_device"])
+        self.assertNotEqual(retry["token"], task["token"])
+
+    def test_remote_device_failure_releases_work_to_another_worker(self):
+        self.request("/workstation?action=pause", "workstation")
+        self.worker_request("/claim")
+        job = self.submit("Device failover", end=1)
+        task = self.until(lambda: self.worker_request("/claim"))
+        headers = {"Authorization": f"Bearer {self.key}", "X-Queuetie-Worker": "publication-worker",
+                   "X-Queuetie-Cycles": "GPU:OPTIX:failed"}
+        with urlopen(Request(self.worker_url + "/failed/" + task["token"], data=b"", headers=headers), timeout=5):
+            pass
+        self.until(lambda: self.job(job)["error"] == "Waiting for GPU")
+        self.assertIsNone(self.worker_request("/claim"))
+        replacement = self.until(lambda: self.worker_request("/claim", identity="second"))
+        self.assertEqual(replacement["device_override"], "")
+        self.worker_request("/frame/" + replacement["token"], self.fixture_png(), identity="second")
+        self.until(lambda: self.job(job)["state"] == "Complete")
 
     def test_controlled_renderer_failure_retries_only_the_missing_frame(self):
         self.stop_process(self.manager)
@@ -2484,7 +2557,7 @@ queuetie.main()
         expected = dependency.read_bytes()
         dependency.unlink()
         self.request("/queue-action", "queue", id=identifier, action="batch", value=1)
-        metadata = dict(platform=system, protocol=2, renderer="blender", shared_assets=True, adapter_api=3,
+        metadata = dict(platform=system, protocol=2, renderer="blender", device_policy=True, shared_assets=True, adapter_api=3,
                         formats=["PNG"], batch=True, verified_assets=True, version="5.2.3")
         headers = {"Authorization": f"Bearer {self.key}", "X-Queuetie-Worker": "snapshot-worker",
                    "X-Queuetie-Metadata": json.dumps(metadata)}
@@ -2603,7 +2676,8 @@ queuetie.main()
     def test_disconnected_worker_falls_back_to_manager(self):
         class WorkerClient:
             def claim(client):
-                request = Request(self.worker_url + "/claim", headers={"Authorization": "Bearer " + self.key})
+                request = Request(self.worker_url + "/claim", headers={
+                    "Authorization": "Bearer " + self.key, "X-Queuetie-Metadata": json.dumps({"device_policy": True})})
                 with urlopen(request, timeout=5) as response:
                     return json.load(response) if response.status == 200 else None
 

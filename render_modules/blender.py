@@ -3,6 +3,7 @@ from functools import lru_cache
 from pathlib import Path
 import json
 import platform
+import re
 import subprocess
 import threading
 from asset_paths import PLATFORMS, absolute, blender_args
@@ -61,6 +62,13 @@ def automatic_device(blender, system):
     return next((backend for backend in candidates if has_compute_device(blender, backend)), "NONE")
 
 
+def refresh_device(blender, requested):
+    with DEVICE_PROBE_LOCK:
+        automatic_device.cache_clear()
+        has_compute_device.cache_clear()
+    return resolve_device(blender, requested)
+
+
 def resolve_device(blender, requested):
     system = platform.system()
     automatic = requested in (None, "AUTO", "CPU", "SCENE")
@@ -82,34 +90,92 @@ if scene.render.engine == "CYCLES":
     import _cycles
     cycles = scene.cycles
     explicit_cpu = cycles.device == "CPU" and cycles.is_property_set("device")
-    enabled = []
-    if QUEUETIE_PREFERENCES and cycles.device == "GPU":
-        addon = bpy.context.preferences.addons.get("cycles")
-        if addon and addon.preferences.compute_device_type != "NONE":
-            prefs = addon.preferences
-            enabled = [device for device in prefs.get_devices_for_type(prefs.compute_device_type)
-                       if device.use]
-    if any(device.type != "CPU" for device in enabled):
-        names = ", ".join(device.name for device in enabled)
-        print(f"queuetie · Cycles render device: {prefs.compute_device_type} ({names}; Blender preferences)",
-              flush=True)
-    else:
-        backend = "CPU" if explicit_cpu else QUEUETIE_GPU
+    from pathlib import Path
+    requested = "CPU" if explicit_cpu else ("GPU" if cycles.device == "GPU" else "AUTO")
+    wanted = QUEUETIE_FORCE or ("CPU" if explicit_cpu else "GPU")
+    backend = "CPU" if wanted == "CPU" else QUEUETIE_GPU
+    def report(status):
+        if QUEUETIE_REPORT:
+            Path(QUEUETIE_REPORT).write_text(requested + ":" + backend + ":" + status, encoding="ascii")
+    try:
+        enabled = []
+        if wanted == "GPU" and QUEUETIE_PREFERENCES:
+            addon = bpy.context.preferences.addons.get("cycles")
+            if addon and addon.preferences.compute_device_type != "NONE":
+                prefs = addon.preferences
+                devices = prefs.get_devices_for_type(prefs.compute_device_type)
+                enabled = [d for d in devices if d.use and d.type == prefs.compute_device_type]
+                if enabled:
+                    backend = prefs.compute_device_type
+                    for d in devices:
+                        if d.type == "CPU":
+                            d.use = False
+                    if any(d.use and d.type == "CPU" for d in devices):
+                        raise RuntimeError("Could not disable CPU sampling")
         if backend == "NONE":
-            raise RuntimeError("No compatible Cycles GPU found. Use a GPU worker or explicitly set CPU in the Blender scene.")
-        if not _cycles.set_device_override(backend):
-            raise RuntimeError(f"Blender could not select the Cycles {backend} device.")
-        print(f"queuetie · Cycles render device: {backend}", flush=True)
+            raise RuntimeError("No compatible Cycles GPU found.")
+        if wanted == "GPU" and hasattr(_cycles, "available_devices"):
+            if not any(d[1] == backend for d in _cycles.available_devices(backend)):
+                raise RuntimeError("Cycles GPU unavailable: " + backend)
+        cycles.device = wanted
+        if not enabled and not _cycles.set_device_override(backend):
+            raise RuntimeError("Blender could not select the Cycles device " + backend)
+        if cycles.device != wanted:
+            raise RuntimeError("Cycles rejected the selected device")
+    except Exception:
+        report("failed")
+        raise
+    report("selected")
+    print("queuetie · Cycles request", requested, "selected", backend,
+          ", ".join(d.name for d in enabled), flush=True)
 """
 
 
-def device_options(device):
+def cycles_report(folder, *, failed=False):
+    """Distinguish Blender's selection from observed Cycles path tracing."""
+    try:
+        selection = (folder / "cycles-device.txt").read_text(encoding="ascii")
+    except (OSError, UnicodeError):
+        return ""
+    if not selection.endswith(":selected"):
+        return selection
+    requested, backend, _ = selection.split(":")
+    try:
+        with (folder / "cycles-debug.log").open("rb") as stream:
+            stream.seek(max(0, stream.seek(0, 2) - 131072))
+            log = stream.read().decode("utf-8", "replace")
+    except OSError:
+        return selection
+    if failed and re.search(r"(?i)(?:failed to (?:create|initialize) (?:a )?(?:cuda|optix|hip|metal|oneapi) (?:device|context)|"
+                            r"no compatible (?:gpu|devices)|cuda_error_no_device|cuda_error_device_unavailable)", log):
+        return f"{requested}:{backend}:failed"
+    reports = re.findall(r"Path tracing on: [^\r\n]+", log)
+    if not reports:
+        return selection
+    observed = re.findall(r"\[(CPU|CUDA|OPTIX|HIP|METAL|ONEAPI)(?:_|\])", reports[-1].upper())
+    if not observed:
+        return selection
+    if any((item == "CPU") != (backend == "CPU") for item in observed):
+        return f"{requested}:{backend}:mismatch"
+    return f"{requested}:{observed[0]}:verified"
+
+
+def trace_args(folder, device):
+    if device and device.startswith(("AUTO:", "PREFERENCES:")):
+        return ["--log-file", str(folder / "cycles-debug.log"), "--debug-cycles", "--verbose", "2"]
+    return []
+
+
+def device_options(device, folder=None):
     if not device or device == "SCENE":
         return [], []
     if device.startswith(("AUTO:", "PREFERENCES:")):
-        policy, backend = device.split(":", 1)
-        setup = (f"QUEUETIE_GPU = {backend!r}\n"
-                 f"QUEUETIE_PREFERENCES = {policy == 'PREFERENCES'}\n{AUTO_DEVICE_SCRIPT}")
+        policy, backend, *force = device.split(":")
+        report = str(folder / "cycles-device.txt") if folder else ""
+        if report:
+            Path(report).unlink(missing_ok=True)
+        setup = (f"QUEUETIE_GPU = {backend!r}\nQUEUETIE_FORCE = {force[0] if force else ''!r}\n"
+                 f"QUEUETIE_REPORT = {report!r}\nQUEUETIE_PREFERENCES = {policy == 'PREFERENCES'}\n{AUTO_DEVICE_SCRIPT}")
         return ["--python-exit-code", "1", "--python-expr", setup], []
     return [], ["--", "--cycles-device", device]
 
@@ -211,8 +277,8 @@ def preview_args(assets):
 
 
 def render_args(blender, scene, output, frame, mode, device, before=(), output_format="PNG", assets=None):
-    setup, override = device_options(device)
-    arguments = [*render_startup_args(blender, scene, device),
+    setup, override = device_options(device, output)
+    arguments = [*render_startup_args(blender, scene, device), *trace_args(output, device),
                  *blender_args(assets, output), *setup, *before, *preview_args(assets)]
     if mode == "test":
         arguments += ["--python-exit-code", "1", "--python-expr",
@@ -280,8 +346,8 @@ def batch_args(blender, scene, folder, frames, output_format, device, destinatio
     config.write_text(json.dumps(dict(frames=frames, format=output_format, extension=FORMATS[output_format][0],
                                       destination=destination, test=test, preview=preview)), encoding="utf-8")
     expression = f"CONFIG = {str(config)!r}\n{LOCAL_BATCH_SCRIPT}"
-    setup, override = device_options(device)
-    return [*render_startup_args(blender, scene, device),
+    setup, override = device_options(device, folder)
+    return [*render_startup_args(blender, scene, device), *trace_args(folder, device),
             *blender_args(assets, folder), *setup, *preview_args(assets), "--python-exit-code", "1", "--python-expr", expression, *override]
 
 

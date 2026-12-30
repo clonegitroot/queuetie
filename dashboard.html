@@ -3774,6 +3774,32 @@ function updateInspectorSummary() {
   progress.value = job.frames.length;
   progress.setAttribute('aria-label', 'Frames rendered');
   session.summary.replaceChildren(row, element('small', job.frames.length + ' of ' + job.total + ' frames'), progress, job.state === 'Queued' && !job.render_started_at ? element('p', 'Not started', 'muted') : jobTiming(job));
+  if (job.device_request) {
+    const {device, status} = session;
+    const change = (action, value = '') => request('/queue-action', 'queue', {id:job.id, action, value});
+    const key = JSON.stringify([job.state, job.error, job.device_request, job.device_selected, job.device_override, job.device_issues]);
+    if (device.dataset.key === key) return;
+    device.dataset.key = key;
+    device.hidden = false;
+    device.replaceChildren();
+    device.append(element('strong', 'Cycles · ' + (job.device_request === 'AUTO' ? 'Auto (GPU)' : job.device_request)));
+    if (job.device_selected) device.append(element('p', 'Last selection · ' + job.device_selected));
+    for (const issue of job.device_issues || []) device.append(element('p', issue));
+    const original = job.device_request === 'CPU' ? 'CPU' : 'GPU';
+    if (job.device_override) device.append(element('p', 'Using ' + job.device_override + ' until ' + original + ' returns.'));
+    if (canManageJobs() && job.state === 'Queued' && /^Waiting for (CPU|GPU)$/.test(job.error)) {
+      device.append(element('strong', job.error));
+      const other = original === 'CPU' ? 'GPU' : 'CPU';
+      const actions = element('div', '', 'actions');
+      if (!job.device_override) {
+        device.append(element('p', 'Switch only this job until ' + original + ' returns.'));
+        actions.append(actionButton('Continue on ' + other, status, () => change('override-device', other)));
+      }
+      actions.append(actionButton('Retry device check', status, () => change('retry-device')));
+      device.append(actions);
+    }
+
+  }
 }
 
 function showJobInspector(job, trigger, card, details, status, focusTarget = null) {
@@ -3843,7 +3869,10 @@ function showJobInspector(job, trigger, card, details, status, focusTarget = nul
       buttons[keys[event.key]].focus();
     };
   });
-  jobInspection = {id:job.id, role, trigger, card, details, status, job, summary, settings, select};
+  const device = element('div', '', 'job-recovery');
+  device.hidden = true;
+  panels[0].prepend(device);
+  jobInspection = {id:job.id, role, trigger, card, details, status, job, summary, settings, select, device};
   details.replaceChildren(summary, status, tabs, content);
   details.hidden = false;
   status.hidden = false;
@@ -4490,6 +4519,8 @@ function jobCard(job) {
     overview.append(progress);
     if (job.error && job.state !== 'Finished') overview.append(element('p', job.error, 'job-note'));
     else if (job.waiting_for) overview.append(element('p', job.waiting_for, 'job-note'));
+    if (job.device_override) overview.append(element('small', 'Temporary ' + job.device_override + ' override'));
+    if (job.device_issues?.length) overview.append(element('p', job.device_issues[0], 'job-note'));
     if (job.assigned_machines?.length) {
       const machines = job.assigned_machines;
       const label = machines.slice(0, 3).join(', ') + (machines.length > 3 ? ' +' + (machines.length - 3) : '');
@@ -4555,7 +4586,7 @@ function jobCard(job) {
   jobDetails.append(detailState);
   jobDetails.append(jobTiming(job));
   if (job.waiting_for && !job.error) jobDetails.append(element('p', job.waiting_for, 'job-note'));
-  if (job.error && !missingAsset) {
+  if (job.error && !missingAsset && !/^Waiting for (CPU|GPU)$/.test(job.error)) {
     jobDetails.append(element('p', (job.state === 'Finished' ? 'Previous issue · ' : '') + job.error, 'job-note'));
   }
   const tasks = jobProgress(job);
@@ -5507,7 +5538,8 @@ function showWorkers(status) {
   const helpers = status.workers || [];
   restartManager.hidden = !status.can_restart_manager;
   const rendering = worker => worker.rendering ?? worker.frame != null;
-  const compatible = worker => !worker.version || !status.manager_version || worker.version === status.manager_version;
+  const compatible = worker => !(status.renderer_id === 'blender' && worker.device_policy === false)
+    && (!worker.version || !status.manager_version || worker.version === status.manager_version);
   const ready = worker => worker.online && (!worker.packed_only || worker.deferred_available) && !rendering(worker) && !worker.draining && !worker.paused && compatible(worker);
   const localWorker = status.local_worker;
   const readyCount = helpers.filter(ready).length + Number(!!localWorker?.ready);
@@ -5536,6 +5568,7 @@ function showWorkers(status) {
   local.append(element('span', status.manager_name || 'Queue host', 'worker-name'), element('small', status.manager_version ? 'Queue host · ' + (status.renderer_name || 'Blender') + ' ' + status.manager_version : 'Queue host'));
   if (localWorker?.capable) local.append(element('small', localWorker.busy ? 'Rendering'
     : localWorker.ready ? 'Ready to render' : 'Unavailable'));
+  if (localWorker?.device_issue) local.append(element('small', localWorker.device_issue, 'worker-job'));
   if (status.studio_rendering) local.append(element('small', studioRenderingLabel(status.studio_rendering)));
   workersList.replaceChildren(local, ...helpers.slice().sort((a, b) =>
     Number(b.online) - Number(a.online) || Number(rendering(b)) - Number(rendering(a))
@@ -5550,6 +5583,7 @@ function showWorkers(status) {
         : worker.frame == null ? 'Rendering' : 'Rendering frame ' + worker.frame)
       : worker.paused ? 'Paused by workstation'
       : worker.packed_only && !worker.deferred_available ? 'Deferred delivery requires secure pairing'
+      : status.renderer_id === 'blender' && worker.device_policy === false ? 'Worker update required'
       : !compatible(worker) ? 'Different renderer version'
       : worker.packed_only ? 'Ready for packed projects' : 'Ready to render';
     const transfer = worker.task_staged ? worker.task_staged + ' staged · ' + worker.task_uploaded + ' uploaded' : '';
@@ -5559,6 +5593,9 @@ function showWorkers(status) {
     stateLabel.dataset.state = !worker.online ? 'Offline' : rendering(worker) ? 'Rendering'
       : ready(worker) ? 'Finished' : 'Paused';
     item.append(stateLabel);
+    if (worker.device_issue) item.append(element('small', worker.device_issue, 'worker-job'));
+    if (worker.device_policy === false && status.renderer_id === 'blender')
+      item.append(element('small', 'Update worker for Cycles device selection', 'worker-job'));
     if (worker.job_name) item.append(element('small', worker.job_name, 'worker-job'));
     const actions = element('div', '', 'actions');
     const feedback = element('small');

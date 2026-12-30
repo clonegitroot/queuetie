@@ -30,3 +30,5 @@ with native installs and retains strict support for former embedded archives.
 [017 Desktop manager startup](017-desktop-manager-startup.md) serializes native launches and separates service liveness from dispatch readiness.
 
 [018 Submission preflight and cleanup](018-submission-preflight-and-cleanup.md) removes inventory from settings and fences cleanup without holding the writer during scans.
+
+[019 Cycles device selection](019-cycles-device-selection.md) covers worker upgrades, reporting and temporary overrides.

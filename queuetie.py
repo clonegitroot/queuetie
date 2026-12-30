@@ -37,7 +37,7 @@ from urllib.parse import parse_qs, quote, urlsplit
 from uuid import uuid4
 from zipfile import BadZipFile, ZIP_DEFLATED, ZipFile
 
-from lan import (DISCOVERY_PORT, Broker, ConnectionResolver, RenderHTTPServer, WorkerShutdown, answer_discovery, discover_pairing_hosts, pairing_payload,
+from lan import (cycles_report, DISCOVERY_PORT, Broker, ConnectionResolver, RenderHTTPServer, WorkerShutdown, answer_discovery, discover_pairing_hosts, pairing_payload,
                  private_interface_addresses,
                  serve_workers, supports_execution, wake_worker, worker_endpoint, worker_loop, worker_pairing_details)
 import verified_assets
@@ -1431,6 +1431,38 @@ def resume_received_frames(job, blender, stopped, shutdown):
                         blender, active, shutdown, recovered=True)
 
 
+class DeviceUnavailable(WorkerDisconnected):
+    """Redispatch without exhausting the ordinary render error budget."""
+
+
+def record_selection(job, report, worker="local", name="Manager"):
+    if not report or not job.get("_routing"):
+        return
+    with database() as db:
+        queue_state.device_result(db, job["id"], worker, name, report, job["_routing"]["force"])
+    if report.endswith((":failed", ":mismatch")):
+        job["_routing"]["excluded"].add(worker)
+        job["_routing"]["recheck"][worker] = time() + queue_state.DEVICE_RECHECK_SECONDS
+        if worker == "local":
+            job["_local_disabled"].set()
+        raise DeviceUnavailable(f"{name} could not select the requested Cycles device.")
+
+
+def run_local_render(job, work, *args, **kwargs):
+    try:
+        result = run_blender(*args, **kwargs)
+    except DeviceUnavailable:
+        raise
+    except ValueError:
+        report = cycles_report(work, failed=True)
+        if report.endswith((":failed", ":mismatch")):
+            record_selection(job, report)
+        raise
+    if result:
+        record_selection(job, cycles_report(work))
+    return result
+
+
 def process_frames(job, take_frame, blender, device, stopped, shutdown, broker=None):
     job_id = job["id"]
     folder = ROOT / job_id
@@ -1461,13 +1493,16 @@ def process_frames(job, take_frame, blender, device, stopped, shutdown, broker=N
                 return
             assignment = broker.render(scene, work / f"frame_{frame:04d}{extension}", frame, job["mode"], active,
                                        job["blender_version"], output_format, target, assets, token=attempt,
-                                       destinations=paths)
+                                       destinations=paths, routing=job.get("_routing"))
             if not active():
                 return
+            record_selection(job, assignment.device_report, assignment.worker, assignment.worker_name)
             if assignment.done:
                 receipt = assignment.receipt(frame)
                 if publish_receipt(job_id, frame, attempt, receipt, blender, active, shutdown):
                     shutil.rmtree(work, ignore_errors=True)
+                if (job.get("_routing") or {}).get("force"):
+                    return
                 continue
             if assignment.reported_error:
                 raise ValueError(f"{assignment.worker_name} reported a renderer error on frame {frame} "
@@ -1475,7 +1510,7 @@ def process_frames(job, take_frame, blender, device, stopped, shutdown, broker=N
         if target not in ("", "local") or not job["_allow_local"]:
             raise WorkerDisconnected("The assigned worker disconnected. Waiting to retry the missing frames.")
         with LOCAL_RENDER, (folder / "render.log").open("ab", buffering=0) as log:
-            if not job["_local_available"]():
+            if job["_local_disabled"].is_set() or not job["_local_available"]():
                 job["_local_disabled"].set()
                 return
             attempt, work = issue_frame_grants(folder, [frame], remote=False)
@@ -1483,12 +1518,14 @@ def process_frames(job, take_frame, blender, device, stopped, shutdown, broker=N
             args = renderer.destination_args(destination, output_format, frame, path_record) if destination else []
             log.write(f"queuetie · frame {frame} · local Cycles device request: {device or 'scene default'}\n".encode())
             command = render_args(blender, scene, work, frame, job["mode"], device, args, output_format, **asset_options)
-            if not run_blender(command, log, active, shutdown, frame):
+            if not run_local_render(job, work, command, log, active, shutdown, frame):
                 return
         target_path = path_record.read_text(encoding="utf-8") if destination else None
         if accept_local_frame(job, frame, attempt, output_format, target_path, device,
                               monotonic() - started, blender, active, shutdown):
             shutil.rmtree(work, ignore_errors=True)
+        if (job.get("_routing") or {}).get("force"):
+            return
 
 
 def process_local_task(job, frames, blender, device, stopped, shutdown):
@@ -1510,7 +1547,7 @@ def process_local_task(job, frames, blender, device, stopped, shutdown):
 
     if not active() or reassignment_pending(job_id):
         return
-    if not job["_local_available"]():
+    if job["_local_disabled"].is_set() or not job["_local_available"]():
         job["_local_disabled"].set()
         return
     allocation = job.get("_smart_allocation")
@@ -1526,6 +1563,9 @@ def process_local_task(job, frames, blender, device, stopped, shutdown):
             progress = read_progress(work, frame)
             if progress is None:
                 return
+            report = cycles_report(work)
+            if report.endswith((":failed", ":mismatch")) or next_index == 0:
+                record_selection(job, report)
             target = progress.destination if destination else None
             publishing = monotonic()
             if not accept_local_frame(job, frame, attempt, output_format, target, device,
@@ -1538,7 +1578,7 @@ def process_local_task(job, frames, blender, device, stopped, shutdown):
 
     with (folder / "render.log").open("ab", buffering=0) as log:
         log.write(f"queuetie · local batch of {len(batch)} frames · {renderer.DISPLAY_NAME} device: {device or 'scene default'}\n".encode())
-        if not run_blender(command, log, active, shutdown, batch[0], progress=publish_ready):
+        if not run_local_render(job, work, command, log, active, shutdown, batch[0], progress=publish_ready):
             return
     if next_index == len(batch):
         shutil.rmtree(work, ignore_errors=True)
@@ -1573,6 +1613,8 @@ def process_remote_task(job, frames, blender, device, stopped, shutdown, broker,
 
     def accept(frame, assignment, seconds):
         nonlocal yield_batch, accepted
+        if not accepted:
+            record_selection(job, assignment.device_report, assignment.worker, assignment.worker_name)
         publishing = monotonic()
         accepted = publish_receipt(job_id, frame, attempt, assignment.receipt(frame, seconds), blender, active, shutdown)
         if accepted and (allocation := job.get("_smart_allocation")):
@@ -1581,9 +1623,10 @@ def process_remote_task(job, frames, blender, device, stopped, shutdown, broker,
 
     assignment = broker.render_batch(scene, work, batch, job["mode"], active, accept, job["blender_version"],
                                      output_format, job["worker_target"], assets, token=attempt, destinations=paths,
-                                     preferred_worker=worker_id)
+                                     preferred_worker=worker_id, routing=job.get("_routing"))
     if not active() or reassignment_pending(job_id):
         return
+    record_selection(job, assignment.device_report, assignment.worker, assignment.worker_name)
     if not unrendered_frames(job, batch):
         shutil.rmtree(work, ignore_errors=True)
         return
@@ -2413,7 +2456,8 @@ def finish_task_lanes(job, futures, stopped, local, pending=None):
         try:
             future.result()
         except WorkerDisconnected as exc:
-            lost = exc
+            if not isinstance(lost, DeviceUnavailable):
+                lost = exc
         except Exception:
             stopped.set()
             raise
@@ -3112,10 +3156,19 @@ def render_loop(blender, cycles_device, pairing, version, shutdown, workstation)
                 local_device = resolve_device(blender, cycles_device)
                 local_device_resolved = True
                 pairing.forecast_local_device = local_device or "SCENE"
-            batched = INDEPENDENT_FRAMES and job["batch_size"] != 1
+            route = job.get("_routing") or {}
+            if local and "local" in route.get("refresh", set()):
+                local_device = renderer.refresh_device(blender, cycles_device)
+                pairing.forecast_local_device = local_device
+            assigned_device = local_device
+            if local and route.get("force"):
+                assigned_device += ":" + route["force"]
+            # Reconsider the original class at each temporary frame boundary.
+            temporary = bool(route.get("force"))
+            batched = INDEPENDENT_FRAMES and job["batch_size"] != 1 and not temporary
             assets = asset_settings(ROOT / job["id"])
             workers = job["_workers"]
-            manager_can_join = (not target and not local and platform_name() in SUPPORTED_PLATFORMS
+            manager_can_join = ("local" not in route.get("excluded", ()) and not target and not local and platform_name() in SUPPORTED_PLATFORMS
                                 and not any(w.get("packed_only") for w in workers))
             folder = ROOT / job["id"]
             retained = requeue_output_policy(folder).get("retained", {})
@@ -3166,6 +3219,21 @@ def render_loop(blender, cycles_device, pairing, version, shutdown, workstation)
             arrival_history = {}
 
             def capacity_grew():
+                if temporary:
+                    return False
+                # Re-enter ordinary dispatch at a frame boundary when a failed
+                # executor is due for a fresh probe and can join this job.
+                deadlines = route.get("recheck", {})
+                if deadlines:
+                    now = time()
+                    if deadlines.get("local", float("inf")) <= now and workstation.available() and not LOCAL_RENDER.locked():
+                        return True
+                    if pairing.listener and any(
+                            w.get("device_policy") and not w.get("rendering")
+                            and deadlines.get(w["id"], float("inf")) <= now
+                            for w in compatible_workers(pairing.broker, job["blender_version"], output_format,
+                                                        target, batched, assets)):
+                        return True
                 allocation = job.get("_smart_allocation")
                 if allocation and (allocation.remaining_count() <= 1
                                    or any(w.get("packed_only") for w in workers)):
@@ -3178,6 +3246,8 @@ def render_loop(blender, cycles_device, pairing, version, shutdown, workstation)
                     return False
                 eligible = compatible_workers(pairing.broker, job["blender_version"], output_format,
                                               target, batched, assets)
+                if route:
+                    eligible = [w for w in eligible if w.get("device_policy") and w["id"] not in route["excluded"]]
                 with pairing.broker.lock:
                     busy_elsewhere = {task.worker for task, _ in pairing.broker.assignments.values()
                                       if task.scene.parent.name != job["id"] and not task.done}
@@ -3237,6 +3307,9 @@ def render_loop(blender, cycles_device, pairing, version, shutdown, workstation)
                 available = {w["id"] for w in matching_workers(
                     snapshot, job["blender_version"], output_format, target, batched, assets)}
                 manager_available = local and (local_free or LOCAL_RENDER.locked())
+                if route:
+                    available.intersection_update(w["id"] for w in snapshot if w.get("device_policy")
+                                                  and w["id"] not in route["excluded"])
                 if (manager_available or (manager_can_join and local_free)) and workstation.available():
                     available.add(None)
                 return available
@@ -3244,10 +3317,12 @@ def render_loop(blender, cycles_device, pairing, version, shutdown, workstation)
             job["_available_for_handoff"] = available_for_handoff
             job["_capacity_grew"] = capacity_grew
             outcome, error = "complete", ""
+            if temporary:
+                missing = missing[:min(16, len(workers)) + int(local)]
             if missing and not local and not workers:
                 outcome, error = "wait", "Waiting for a compatible render worker."
             elif missing and batched:
-                process_tasks(job, blender, local_device, stopped, shutdown, broker, workers, local, missing,
+                process_tasks(job, blender, assigned_device, stopped, shutdown, broker, workers, local, missing,
                               phase_frames=phase_frames)
             elif missing:
                 frames = Queue()
@@ -3255,11 +3330,13 @@ def render_loop(blender, cycles_device, pairing, version, shutdown, workstation)
                     frames.put(frame)
                 helpers = min(16, len(workers), max(0, frames.qsize() - int(local)))
                 with ThreadPoolExecutor(max_workers=helpers + int(local)) as pool:
-                    futures = [pool.submit(process_frames, job, frames.get_nowait, blender, local_device,
+                    futures = [pool.submit(process_frames, job, frames.get_nowait, blender, assigned_device,
                                            stopped, shutdown)] if local else []
-                    futures.extend(pool.submit(process_frames, job, frames.get_nowait, blender, local_device,
+                    futures.extend(pool.submit(process_frames, job, frames.get_nowait, blender, assigned_device,
                                                stopped, shutdown, broker) for _ in range(helpers))
                     finish_task_lanes(job, futures, stopped, local, frames)
+            if temporary and unrendered_frames(job, job_frames(job)):
+                outcome, error = "wait", ""
             if sampling and not unrendered_frames(job, samples) and unrendered_frames(job, job_frames(job)):
                 allocation = job.get("_smart_allocation")
                 if job["_super_smart_eligible"] and allocation:
@@ -3273,6 +3350,8 @@ def render_loop(blender, cycles_device, pairing, version, shutdown, workstation)
                         }
                 # Return through ordinary dispatch to reconsider priority and capacity.
                 outcome, error = "wait", ""
+        except DeviceUnavailable:
+            outcome, error = "wait", ""
         except WorkerDisconnected as exc:
             outcome, error = ("wait", "") if job["_resize_pending"].is_set() else ("retry", str(exc))
         except RetryableRenderError as exc:
@@ -3313,6 +3392,8 @@ def render_loop(blender, cycles_device, pairing, version, shutdown, workstation)
                     changed = queue_state.transition(db, outcome, job["id"], value=error)
                     if changed and outcome == "complete":
                         save_job_history(db, job["id"])
+                        db.execute("UPDATE jobs SET device_override='' WHERE id=?", (job["id"],))
+                        db.execute("DELETE FROM device_issues WHERE job_id=?", (job["id"],))
                     if outcome in ("complete", "fail"):
                         with smart_rebalance_lock:
                             smart_rebalances.pop(job["id"], None)
@@ -3428,6 +3509,24 @@ def render_loop(blender, cycles_device, pairing, version, shutdown, workstation)
                     workers = matching_workers(candidate_workers, candidate["blender_version"] or version,
                                                format_name, target, INDEPENDENT_FRAMES and candidate["batch_size"] != 1,
                                                assets) if target != "local" else []
+                    routing = None
+                    if renderer.MODULE_ID == "blender":
+                        allow_local = allow_local and target in ("", "local")
+                        old_workers = workers
+                        allow_local, workers, routing = queue_state.device_route(db, candidate, allow_local, workers)
+                        needs_remote = not allow_local
+                        if not workers and not allow_local and not candidate["has_receipts"]:
+                            reason = ""
+                            if routing["issues"]:
+                                wanted = candidate["device_override"] or ("CPU" if candidate["device_request"] == "CPU" else "GPU")
+                                reason = "Waiting for " + wanted
+                            elif old_workers:
+                                reason = "Update the Blender worker to support CPU and GPU selection."
+                            if reason:
+                                reasons[candidate["id"]] = reason
+                                if candidate["error"] != reason:
+                                    db.execute("UPDATE jobs SET error=? WHERE id=?", (reason, candidate["id"]))
+                                continue
                     if needs_remote and not workers:
                         held = reserved | {helper} if protect_helper and helper is not None else reserved
                         reasons[candidate["id"]] = worker_wait_reason(target, snapshot, held, allow_local)
@@ -3469,13 +3568,14 @@ def render_loop(blender, cycles_device, pairing, version, shutdown, workstation)
                             active["_handoff_pending"].clear()
                         handoff = None
                     job = dict(candidate)
+                    job["_routing"] = routing
                     with smart_rebalance_lock:
                         profiles = smart_handoffs.pop(job["id"], {})
                         job["_smart_publication"] = sample_publication.pop(job["id"], {})
                     if job["batch_size"] == -1:
                         job["_smart_handoff_profiles"] = profiles
                     job["_allow_local"] = allow_local
-                    job["_local_paused_at_start"] = (not target and local_free and not allow_local
+                    job["_local_paused_at_start"] = (not (routing and "local" in routing["excluded"]) and not target and local_free and not allow_local
                                                      and platform_name() in SUPPORTED_PLATFORMS)
                     queue_state.transition(db, "start", job["id"])
                     job["_workers"] = workers
@@ -5026,10 +5126,13 @@ class Handler(BaseHTTPRequestHandler):
             pairing = self.server.pairing
             workers = pairing.listed_workers()
             with database() as db:
+                issues = {row[0]:row[1] for row in db.execute("""SELECT worker,message FROM device_issues
+                    JOIN jobs ON jobs.id=device_issues.job_id WHERE jobs.state IN ('Queued','Rendering')""")}
                 names = {row["id"]: row["name"] for row in db.execute(
                     "SELECT id, name FROM jobs WHERE id IN (SELECT value FROM json_each(?))",
                     (json.dumps([w["job_id"] for w in workers if w.get("job_id")]),))}
             for worker in workers:
+                worker["device_issue"] = issues.get(worker["id"])
                 worker["job_name"] = names.get(worker.get("job_id"))
             nearby = None
             if pairing.discovery_active and self.user()[1] == "admin":
@@ -5045,7 +5148,7 @@ class Handler(BaseHTTPRequestHandler):
                                "secure_team_connections": self.server.team.require_tls,
                                "secure_worker_pairing": bool(pairing.strict and pairing.tls and not pairing.setup_error),
                                "lan_online": any(worker["online"] for worker in workers),
-                               "workers": workers, "local_worker": self.local_worker(), "manager_version": self.server.blender_version,
+                               "workers": workers, "local_worker": dict(self.local_worker(), device_issue=issues.get("local")), "manager_version": self.server.blender_version,
                                "renderer_name": renderer.DISPLAY_NAME, "renderer_id": renderer.MODULE_ID,
                                "strict_pairing": pairing.strict, "role": self.user()[1],
                                "nearby_workers": nearby,
@@ -5073,6 +5176,9 @@ class Handler(BaseHTTPRequestHandler):
                     ) AS stopped ON stopped.job_id = jobs.id
                     ORDER BY jobs.rowid DESC
                 """)]
+                device_issues = {}
+                for ident, message in db.execute("SELECT job_id,message FROM device_issues"):
+                    device_issues.setdefault(ident, []).append(message)
                 output_mappings = configured_mappings(db)
                 local_jobs = {row[0] for row in db.execute(
                     "SELECT job_id FROM attempts WHERE state='Running' AND executor='Manager'")}
@@ -5085,6 +5191,8 @@ class Handler(BaseHTTPRequestHandler):
                 folder = ROOT / job["id"]
                 preview = folder / "preview.json"
                 job["preview"] = json.loads(preview.read_text(encoding="utf-8")) if preview.is_file() else None
+                if job["state"] in ("Queued", "Rendering"):
+                    job["device_issues"] = device_issues.get(job["id"], [])
                 job["preview_supported"] = renderer.MODULE_ID == "blender"
                 job["super_smart"] = bool(job["super_smart"])
                 for key in ("sample_plan", "sample_budget", "calibration_frames"):
@@ -6167,7 +6275,9 @@ class Handler(BaseHTTPRequestHandler):
             self.respond(200, {"ok": True})
             return
         with database() as db:
-            if action == "resume-file-outputs":
+            if action in ("override-device", "retry-device"):
+                changed = queue_state.device_action(db, identifier, action, params.get("value", [""])[0])
+            elif action == "resume-file-outputs":
                 if self.user()[1] != "admin":
                     self.respond(403, {"error": "Only the queue administrator can allow direct Blender writes."})
                     return

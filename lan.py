@@ -291,6 +291,11 @@ class IncompatibleWorker(ValueError):
     """The advertised renderer or platform cannot execute this queue."""
 
 
+def cycles_report(folder, *, failed=False):
+    inspect = getattr(renderer, "cycles_report", None)
+    return inspect(folder, failed=failed) if inspect else ""
+
+
 def parse_worker_metadata(raw, address):
     if len(raw) > 4096:
         raise ValueError("Worker capabilities exceed the size limit")
@@ -348,6 +353,7 @@ def parse_worker_metadata(raw, address):
         "ignore_missing_assets": ignore_missing and protocol == WORKER_PROTOCOL,
         "preview_renders": data.get("preview_renders") is True and protocol == WORKER_PROTOCOL,
         "packed_only": data.get("packed_only") is True and protocol == WORKER_PROTOCOL,
+        "device_policy": data.get("device_policy") is True,
         "controls": data.get("controls") is True,
         "can_keep_awake": data.get("can_keep_awake") is True and platform in ("macos", "windows"),
     }
@@ -437,6 +443,8 @@ class Assignment:
     done: bool = False
     failed: bool = False
     reported_error: bool = False
+    routing: dict | None = None
+    device_report: str = ""
     batch: tuple = ()
     ready: dict = field(default_factory=dict)
     destinations: dict = field(default_factory=dict)
@@ -460,6 +468,7 @@ class Broker:
         self.worker_settings = {}
         self.worker_aliases = {}
         self.preview_workers = set()
+        self.device_workers = set()
         self.batch_workers = set()
         self.paused_workers = set()
         self.worker_platforms = {}
@@ -511,6 +520,7 @@ class Broker:
                  "rendering": identity in busy,
                  "job_id": busy[identity].scene.parent.name if identity in busy else None,
                  "task_size": len(busy[identity].batch) if identity in busy else 0,
+                 "device_policy": identity in self.device_workers,
                  "packed_only": identity in self.packed_workers,
                  "deferred_available": self.packed_workers.get(identity, False),
                  "remote_restart": identity in self.control_workers,
@@ -533,9 +543,9 @@ class Broker:
             ]
 
     def render(self, scene, output, frame, mode, active, required_version="", output_format="PNG", target="", assets=None,
-               *, token, destinations):
+               *, token, destinations, routing=None):
         assignment = Assignment(scene, output, frame, mode, output_format, token=token, target=target, assets=assets,
-                                destinations=destinations, version=required_version)
+                                destinations=destinations, version=required_version, routing=routing)
         with self.lock:
             self.assignments[assignment.token] = (assignment, required_version)
         try:
@@ -553,10 +563,10 @@ class Broker:
 
 
     def render_batch(self, scene, folder, frames, mode, active, on_frame, required_version, output_format, target,
-                     assets=None, *, token, destinations, preferred_worker=None):
+                     assets=None, *, token, destinations, preferred_worker=None, routing=None):
         assignment = Assignment(scene, folder, frames[0], mode, output_format, target=target, assets=assets,
                                 token=token, batch=tuple(frames), destinations=destinations, version=required_version,
-                                preferred_worker=preferred_worker)
+                                preferred_worker=preferred_worker, routing=routing)
         received = set()
         with self.lock:
             self.assignments[assignment.token] = (assignment, required_version)
@@ -643,6 +653,11 @@ class WorkerHandler(BaseHTTPRequestHandler):
                     return
                 broker.workers[identity] = (metadata["name"], metadata["device"], metadata["version"],
                                             metadata["formats"], now)
+                if metadata["device_policy"]:
+                    broker.device_workers.add(identity)
+                else:
+                    broker.device_workers.discard(identity)
+                broker.device_workers.intersection_update(broker.workers)
                 if metadata["preview_renders"]:
                     broker.preview_workers.add(identity)
                 else:
@@ -698,6 +713,8 @@ class WorkerHandler(BaseHTTPRequestHandler):
                                                           assets.get("manifest", {}).get("mode") == "managed",
                                                           task.mode == "preview")):
                             continue
+                        if task.routing and (not metadata["device_policy"] or identity not in task.routing["allowed"]):
+                            continue
                         if not broker.record_lease(task, identity, "claim"):
                             continue
                         task.deferred = metadata["packed_only"]
@@ -707,6 +724,9 @@ class WorkerHandler(BaseHTTPRequestHandler):
                         task.expires = now + LEASE_SECONDS
                         payload = dict(token=task.token, frame=task.frame, mode=task.mode,
                                        scene=task.scene.parent.name, format=task.output_format)
+                        if task.routing:
+                            payload["device_override"] = task.routing["force"]
+                            payload["refresh_device"] = identity in task.routing["refresh"]
                         if metadata["protocol"] == WORKER_PROTOCOL:
                             payload["protocol"] = WORKER_PROTOCOL
                         if task.deferred:
@@ -810,6 +830,23 @@ class WorkerHandler(BaseHTTPRequestHandler):
         broker = self.server.broker
         with broker.lock:
             task = self.current(token)
+            if task and kind in ("failed", "frame"):
+                report = self.headers.get("X-Queuetie-Cycles", "")
+                if re.fullmatch(r"(CPU|GPU|AUTO):(CPU|NONE|METAL|CUDA|OPTIX|HIP|ONEAPI):(selected|verified|failed|mismatch)", report):
+                    requested, backend, status = report.split(":")
+                    expected = (task.routing or {}).get("force") or ("CPU" if requested == "CPU" else "GPU")
+                    if status in ("selected", "verified"):
+                        if backend == "NONE" or (backend == "CPU") != (expected == "CPU"):
+                            report = f"{requested}:{backend}:mismatch"
+                        else:
+                            task.worker_device = backend
+                    task.device_report = report
+                    if report.endswith((":failed", ":mismatch")) and task.routing:
+                        task.routing["allowed"].discard(task.worker)
+                        if kind == "frame":
+                            task.failed = task.reported_error = True
+                            self.reply(409)
+                            return
             if task and kind == "failed":
                 task.failed = True
                 task.reported_error = True
@@ -1119,12 +1156,15 @@ def worker_session(url, secret, blender, device, version="", identity=None, shut
                 resolver=None):
     identity = identity or uuid4().hex
     shutdown = shutdown or threading.Event()
+    requested_device = device
     device = resolve_device(blender, device)
+    device_report = ""
     if shutdown.is_set():
         return
     contact_manager = resolver.open if resolver and resolver.enabled else worker_endpoint(certificate_pin, shutdown)
     metadata = {
         "name": os.environ.get("COMPUTERNAME") or socket.gethostname(),
+        "device_policy": renderer.MODULE_ID == "blender",
         "device": device, "version": version, "formats": list(FORMATS), "batch": INDEPENDENT_FRAMES,
         "renderer": renderer.MODULE_ID, "platform": platform_name(),
         "protocol": WORKER_PROTOCOL, "adapter_api": renderer.API_VERSION,
@@ -1139,6 +1179,8 @@ def worker_session(url, secret, blender, device, version="", identity=None, shut
             resolver.recover()
         headers = {"Authorization": f"Bearer {secret}", "X-Queuetie-Worker": identity,
                    "X-Queuetie-Metadata": json.dumps(metadata)}
+        if device_report and path.startswith(("/failed/", "/frame/")):
+            headers["X-Queuetie-Cycles"] = device_report
         if length is not None:
             headers["Content-Length"] = str(length)
         if seconds is not None:
@@ -1182,6 +1224,8 @@ def worker_session(url, secret, blender, device, version="", identity=None, shut
                 shutdown.wait(3 if paused else 1)
                 continue
             token = task["token"]
+            device_report = ""
+            render_device = device
             ended, revoked, closed = threading.Event(), threading.Event(), threading.Event()
             last_seen = time.monotonic()
             lease_seconds = LEASE_SECONDS
@@ -1317,6 +1361,14 @@ def worker_session(url, secret, blender, device, version="", identity=None, shut
                         upload(path, target, seconds)
                         staged.delivered(target)
 
+                if renderer.MODULE_ID == "blender":
+                    if task.get("refresh_device"):
+                        device = renderer.refresh_device(blender, requested_device)
+                        metadata["device"] = device
+                    force = task.get("device_override", "")
+                    if force not in ("", "CPU", "GPU"):
+                        raise ValueError("Invalid device override")
+                    render_device = device + (":" + force if force else "")
                 uploads = []
                 render_stop = closed if staged else revoked
                 if task.get("frames"):
@@ -1324,7 +1376,7 @@ def worker_session(url, secret, blender, device, version="", identity=None, shut
                     print(f"Rendering task {frames[0]}–{frames[-1]} ({len(frames)} frames)", flush=True)
                     with tempfile.TemporaryDirectory(prefix="batch-", dir=folder) as directory:
                         work = Path(directory)
-                        command = batch_args(blender, scene, work, task["frames"], output_format, device,
+                        command = batch_args(blender, scene, work, task["frames"], output_format, render_device,
                                              test=task["mode"] == "test", preview=False, **asset_options)
                         with worker_render_process(command, keep_awake) as process:
                             try:
@@ -1338,16 +1390,20 @@ def worker_session(url, secret, blender, device, version="", identity=None, shut
                                             progress = read_progress(work, frame)
                                             if progress is None:
                                                 raise ValueError(f"{renderer.DISPLAY_NAME} stopped before frame {frame}")
+                                    device_report = cycles_report(work)
+                                    if device_report.endswith((":failed", ":mismatch")):
+                                        raise ValueError("Cycles device check failed")
                                     image_path = work / f"frame_{frame:04d}{extension}"
                                     preserve_or_upload(f"/frame/{token}/{frame}", image_path, frame, progress.seconds)
                             except BaseException:
+                                device_report = cycles_report(work, failed=True)
                                 stop_render_process(process)
                                 raise
                     upload_staged()
                     continue
                 started = time.monotonic()
                 print(f"Rendering frame {task['frame']}", flush=True)
-                command = render_args(blender, scene, folder, task["frame"], task["mode"], device,
+                command = render_args(blender, scene, folder, task["frame"], task["mode"], render_device,
                                       output_format=output_format, **asset_options)
                 with worker_render_process(command, keep_awake) as process:
                     try:
@@ -1357,7 +1413,8 @@ def worker_session(url, secret, blender, device, version="", identity=None, shut
                     except BaseException:
                         stop_render_process(process)
                         raise
-                    if process.wait():
+                    device_report = cycles_report(folder, failed=bool(process.wait()))
+                    if process.returncode or device_report.endswith((":failed", ":mismatch")):
                         raise ValueError(f"{renderer.DISPLAY_NAME} stopped")
                 preserve_or_upload("/frame/" + token, output, task["frame"], time.monotonic() - started)
                 upload_staged()

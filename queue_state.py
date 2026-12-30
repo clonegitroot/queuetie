@@ -118,3 +118,74 @@ def reorder(db, job_id, target, *, after=False):
 
 def can_delete(state, active):
     return state != "Rendering" and not active
+
+
+DEVICE_RECHECK_SECONDS = 30
+
+
+def device_result(db, job_id, worker, name, report, forced):
+    """Record a Cycles selection or failure for this job and executor."""
+    from notifications import record
+    requested, backend, status = report.split(":")
+    original = "CPU" if requested == "CPU" else "GPU"
+    device = forced or original
+    db.execute("BEGIN IMMEDIATE")
+    job = db.execute("SELECT name FROM jobs WHERE id=? AND state='Rendering'", (job_id,)).fetchone()
+    if not job:
+        return
+    if status in ("failed", "mismatch"):
+        message = f"{name} · {device} unavailable · " + (
+            "No compatible GPU detected" if backend == "NONE" else f"Cycles could not select {backend}")
+        if status == "mismatch":
+            message = f"{name} · Cycles used the wrong device for {device}. Frame rejected."
+        inserted = db.execute("""INSERT OR IGNORE INTO device_issues
+            (job_id,worker,device,message,recheck) VALUES(?,?,?,?,?)""",
+            (job_id, worker, device, message, time() + DEVICE_RECHECK_SECONDS)).rowcount
+        if inserted:
+            record(db, "issues", f"{job[0]} · {message}", job_id, severity="warning")
+        else:
+            db.execute("UPDATE device_issues SET recheck=?,message=? WHERE job_id=? AND worker=? AND device=?",
+                       (time() + DEVICE_RECHECK_SECONDS, message, job_id, worker, device))
+    else:
+        db.execute("DELETE FROM device_issues WHERE job_id=? AND worker=? AND device=?", (job_id, worker, device))
+        if not forced:
+            db.execute("UPDATE jobs SET device_override='' WHERE id=?", (job_id,))
+    db.execute("UPDATE jobs SET device_request=?,device_selected=? WHERE id=?",
+               (requested, f"{name} · {backend} ({status})" if status in ("selected", "verified") else "", job_id))
+
+
+def device_route(db, job, local, workers):
+    """Try the original class first. Only use consent during its outage."""
+    issues = db.execute("SELECT worker,device,recheck FROM device_issues WHERE job_id=?", (job["id"],)).fetchall()
+    original = "CPU" if job["device_request"] == "CPU" else "GPU"
+    now = time()
+    choices = [""]  # An empty override leaves the saved scene in control.
+    if job["device_override"]:
+        choices.append(job["device_override"])
+    for force in choices:
+        deadlines = {worker: until for worker, device, until in issues if device == (force or original)}
+        excluded = {worker for worker, until in deadlines.items() if until > now}
+        eligible = [w for w in workers if w["id"] not in excluded and w.get("device_policy")]
+        use_local = local and "local" not in excluded
+        if eligible or use_local or force:
+            break
+    return use_local, eligible, dict(force=force, refresh=deadlines.keys() - excluded, excluded=excluded,
+                                     recheck={w: deadlines[w] for w in excluded},
+                                     allowed={w["id"] for w in eligible}, issues=bool(issues))
+
+
+def device_action(db, identifier, action, value):
+    db.execute("BEGIN IMMEDIATE")
+    row = db.execute("""SELECT device_request, device_override FROM jobs
+        WHERE id=? AND state='Queued' AND error IN ('Waiting for CPU','Waiting for GPU')
+        AND EXISTS(SELECT 1 FROM device_issues WHERE job_id=jobs.id)""", (identifier,)).fetchone()
+    if not row:
+        return False
+    if action == "retry-device":
+        db.execute("UPDATE device_issues SET recheck=0 WHERE job_id=?", (identifier,))
+    elif row[1] or value != ("GPU" if row[0] == "CPU" else "CPU"):
+        return False
+    else:
+        db.execute("UPDATE jobs SET device_override=? WHERE id=?", (value, identifier))
+    db.execute("UPDATE jobs SET error='' WHERE id=?", (identifier,))
+    return True

@@ -176,7 +176,15 @@ python3 queuetie.py --blender /Applications/Blender.app/Contents/MacOS/Blender
 
 On Windows or Linux, supply the platform’s Blender executable. The dashboard and submit API listen on loopback. On a headless server you can forward port 8765 over SSH to manage the queue from your workstation. Production output paths must be writable and valid on the manager machine. Workers connect to the private LAN listener and receive scene snapshots.
 
-Use `--worker-bind <LAN IP>` to choose a network interface. Advanced workers can run `python3 lan.py <worker endpoint> --blender <path>` with `QUEUETIE_WORKER_KEY` set in the environment. `--cycles-device` accepts `AUTO`, `METAL`, `OPTIX`, `CUDA`, `HIP`, `ONEAPI`. Legacy `CPU` and `SCENE` launcher values use the automatic per-scene policy. The manager and workers default to Auto. Windows and Linux try OptiX, CUDA, HIP, then oneAPI. macOS tries Metal. A job uses CPU only if the Cycles scene explicitly saves CPU as the device, including when a GPU backend is configured on the worker. If a scene needs a GPU and Blender finds none, the render log reports it. The Workers tab shows the available backend in Auto mode. Set `QUEUETIE_CYCLES_DEVICE` to choose another backend in a portable launcher.
+Use `--worker-bind <LAN IP>` to choose a network interface. Advanced workers can run `python3 lan.py <worker endpoint> --blender <path>` with `QUEUETIE_WORKER_KEY` set in the environment. `--cycles-device` accepts `AUTO`, `METAL`, `OPTIX`, `CUDA`, `HIP`, `ONEAPI`. Legacy `CPU` and `SCENE` launcher values use the automatic per-scene policy. The manager and workers default to Auto. Windows and Linux try OptiX, CUDA, HIP, then oneAPI. macOS tries Metal. Cycles uses CPU only for a saved explicit CPU choice or a temporary manual CPU override. GPU Compute and untouched scenes require GPU sampling. Each updated worker keeps its saved Blender preferences unchanged. The Workers tab shows the available backend in Auto mode. Set `QUEUETIE_CYCLES_DEVICE` to choose another backend in a portable launcher.
+
+### When a Cycles device is unavailable
+
+Update your Blender workers before updating the manager. Older helpers remain paired but cannot claim Blender jobs until updated.
+
+Open **Job details → Tasks** to compare the requested device with the latest selection. **Verified** means Cycles reported the path-tracing device. **Selected** means the device was configured but the trace was unavailable. The Workers tab and notification bell identify problems. Other eligible machines can keep rendering.
+
+When the last matching device fails, the job waits. Checks retry after 30 seconds. Choose **Retry device check** to check sooner, or **Continue on CPU** or **Continue on GPU** for a temporary switch. This applies only to the waiting job. Once the original device type becomes available again, in-progress frames finish and new frames return to it. A later outage needs a new override.
 
 This release supports one active Blender scene per submission. External assets can be packed or referenced through shared-folder mappings. Other render engines’ applications and an iPhone companion are outside this release.
 

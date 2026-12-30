@@ -159,6 +159,12 @@ def migrate(db, renderer_id, *, allow_untagged_jobs=True):
         )""")
     db.execute("""CREATE INDEX IF NOT EXISTS running_manager_attempts ON attempts(job_id)
                   WHERE state='Running' AND executor='Manager'""")
+    db.execute("""CREATE TABLE IF NOT EXISTS device_issues (
+        job_id TEXT REFERENCES jobs(id) ON DELETE CASCADE, worker TEXT, device TEXT,
+        message TEXT, recheck REAL, PRIMARY KEY(job_id,worker,device))""")
+    add_columns(db, "jobs", (("device_request", "TEXT NOT NULL DEFAULT ''"),
+                             ("device_selected", "TEXT NOT NULL DEFAULT ''"),
+                             ("device_override", "TEXT NOT NULL DEFAULT ''")))
     add_columns(db, "jobs", (("accepted_at", "REAL"), ("allow_file_outputs", "INTEGER NOT NULL DEFAULT 0")))
     add_columns(db, "jobs", (("render_started_at", "REAL"), ("render_ended_at", "REAL")))
     add_columns(db, "render_settings", (("queue_name", "TEXT NOT NULL DEFAULT ''"),))

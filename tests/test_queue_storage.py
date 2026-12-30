@@ -90,6 +90,40 @@ class QueueStorageTest(unittest.TestCase):
         self.addCleanup(temporary.cleanup)
         self.path = Path(temporary.name) / "queue.sqlite"
 
+    def test_device_consent_expires_after_recovery_in_both_directions(self):
+        for original, other in (("CPU", "GPU"), ("GPU", "CPU")):
+            with database(self.path) as db:
+                migrate(db, "blender")
+                db.execute("INSERT INTO jobs(id,name,start,end,state) VALUES(?,?,1,4,'Rendering')", (original, original))
+                db.commit()
+                def report(backend, status, force=""):
+                    queue_state.device_result(db, original, "local", "Manager",
+                                              f"{original}:{backend}:{status}", force)
+                    db.commit()
+
+                def route():
+                    job = db.execute("SELECT * FROM jobs WHERE id=?", (original,)).fetchone()
+                    return queue_state.device_route(db, job, True, [])
+
+                backend = "CPU" if original == "CPU" else "CUDA"
+                report(backend, "failed")
+                report(backend, "failed")
+                self.assertFalse(route()[0])
+                self.assertEqual(db.execute("SELECT count(*) FROM notifications WHERE job_id=?", (original,)).fetchone()[0], 1)
+                queue_state.transition(db, "wait", original, value="Waiting for " + original)
+                db.commit()
+                self.assertTrue(queue_state.device_action(db, original, "override-device", other))
+                self.assertEqual(route()[2]["force"], other)
+                queue_state.transition(db, "start", original)
+                db.commit()
+                report("CPU" if other == "CPU" else "CUDA", "verified", other)
+                db.execute("UPDATE device_issues SET recheck=0")
+                db.commit()
+                self.assertEqual(route()[2]["force"], "")
+                report(backend, "verified")
+                report(backend, "failed")
+                self.assertFalse(route()[0])
+
     def test_render_analytics_counts_concurrent_workers_reuse_and_missing_history(self):
         def epoch(month, day):
             return datetime(2026, month, day, tzinfo=timezone.utc).timestamp()

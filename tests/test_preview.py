@@ -141,7 +141,7 @@ queuetie.main()
         quality = {k:v for k,v in DEFAULTS[1].items() if k != 'name'}
         identifier = self.request('/jobs','submit',name='Recovery draft',start=1,end=2,batch_size=1,
             output=str(self.root/'renders'/'recovery')+'/',mode='preview',preview=json.dumps(quality))['id']
-        metadata = dict(renderer='blender', protocol=2, adapter_api=3, platform='macos',
+        metadata = dict(renderer='blender', device_policy=True, protocol=2, adapter_api=3, platform='macos',
                         version='5.2.3',formats=['PNG'],batch=False,shared_assets=True,preview_renders=True)
         def worker(path='/claim', data=None, preview=True):
             headers = {'Authorization':'Bearer '+self.key, 'X-Queuetie-Worker':'preview-recovery',

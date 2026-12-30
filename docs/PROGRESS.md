@@ -1,5 +1,17 @@
 # Progress
 
+## 2026-12-30 · Cycles CPU and GPU enforcement (open)
+
+Windows preference selection could retain CPU alongside checked GPUs. This is a confirmed route to mixed sampling. The reported intermittent CPU-only Windows run has not been reproduced. The shared Blender adapter now requests CPU for explicitly saved CPU scenes and GPU for GPU Compute and untouched scenes, excludes CPU from Windows GPU sampling and checks the live device list. The inspector distinguishes configured selection from observed Cycles path tracing. Contradictory sampling reports block frame publication. Missing diagnostics leave the device marked selected.
+
+The manager tracks worker failures by job and device class, sends one warning for an unresolved issue and keeps eligible lanes available. With no suitable executor the job waits. A job operator can retry or temporarily authorize the other class. Rechecks use a 30-second delay. Overrides run a frame per lane before reconsidering the original class. Completed frames retain their existing publication and recovery protections.
+
+**Migration.** [Decision 019](decisions/019-cycles-device-selection.md) documents the additive SQLite changes and worker capability. Upgrade Blender workers before the manager. Existing pairings remain usable. A worker without the capability must update before it can claim Blender assignments. Release candidate 0.6.8.
+
+**Evidence.** On macOS, Blender 5.2.3 LTS on Apple M5 Max passed 12 native render cases using CPU and Metal, single frames and two-frame batches, explicit CPU, GPU and untouched settings, and temporary switches in both directions. The test read Cycles path-tracing diagnostics. A real paired CPU worker also published mapped output. Synthetic Windows preferences, device reports, migration, notification deduplication, Smart scheduling costs, preview restart, stale uploads, mismatch rejection, disconnection, recovery, reassignment, delivery and manager restart were exercised with disposable data. The disconnect fixture initially lacked the required capability. It passed after advertising it. A separate test checks that legacy workers wait for an update. Dashboard tests passed, including Chromium checks of the override action and queue switching at 1440 and 390 pixels.
+
+**Remaining acceptance.** Run the [native Windows matrix](TESTING.md#cycles-device-acceptance), including a mixed preference profile, actual driver loss and recovery on the affected PC, and multi-worker recovery during a batch. Verify other GPU backends and native Linux separately. Confirm device evidence on the affected scene and measure diagnostic logging overhead during a long render before release.
+
 ## 2026-12-29 · Finished jobs: manual completion and cleanup · acceptance open
 
 Implemented the approved [manual completion plan](https://chatgpt.com/space/page_05edb85dd8a48191ac25541cadd205c0). Ready to review jobs now offer Mark finished alongside Accept render. Manual completion skips verification, records activity and cleanup age, revokes unpublished grants, and cancels an ongoing delivery review. Verified acceptance remains truthful and unchanged.
