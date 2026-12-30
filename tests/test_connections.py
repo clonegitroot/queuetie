@@ -182,6 +182,52 @@ class ConnectionFarmTest(unittest.TestCase):
         f.manager = f.start_manager(bootstrap=f"import queuetie; queuetie.DISCOVERY_PORT={port}; queuetie.main()")
         return port
 
+    def test_streamed_scene_submission_through_paired_workstation(self):
+        f = self.farm
+        self.secure_host()
+        original_job = f.submit("Published before upload", end=1)
+        f.until(lambda: f.job(original_job)["state"] == "Complete")
+        frame = f.root / "queue" / original_job / "frame_0001.png"
+        original = frame.read_bytes(), frame.stat().st_mtime_ns
+        f.request("/workstation?action=pause", "workstation")
+        base, token = f.request("/team/invite", "team", name="Submit fixture", role="artist", render="yes")["link"].split("/#", 1)
+        with urlopen(Request(base + "/team/join", data=b"", headers={
+                "X-Queuetie-Invite": token, "X-Queuetie-Workstation": "1"}), timeout=5) as response:
+            joined = json.load(response)
+        endpoint, secret, pin = lan.worker_pairing_details(joined["worker_link"])
+        identity = "a" * 32
+        descriptor = lan.ConnectionResolver(endpoint, secret, identity, pin).describe(endpoint)
+        directory = f.root / "submit-workstation"
+        directory.mkdir()
+        queue = {"base": descriptor["team"], "session": joined["session"], "pin": pin,
+                 "queue_id": descriptor["queue_id"]}
+        record = {"name": "Fixture", "link": joined["worker_link"], "queue": queue}
+        (directory / "workstation.json").write_text(json.dumps({"identity": identity,
+            "link": joined["worker_link"], "queue": queue, "paused": True,
+            "connections": {"saved": record}, "active": "saved", "next": None}))
+        process = f.process("queuetie.py", "--blender", f.blender, "--port", "0",
+                            extra_env={"QUEUETIE_DATA": str(directory)})
+        station = process.stdout.readline().strip().split()[-1]
+        with urlopen(station + "/render-settings?summary=1", timeout=5) as response:
+            self.assertIn("upload_policy", json.load(response))
+        scene = f.root / "streamed.blend"
+        scene.write_bytes(b"disposable streamed scene" * 700000)
+        length = scene.stat().st_size
+        with urlopen(Request(station + "/upload-check?bytes=" + str(length), data=b"",
+                            headers={"X-Queuetie-Action": "upload-check"}), timeout=5) as response:
+            self.assertTrue(json.load(response)["ok"])
+        with scene.open("rb") as source:
+            request = Request(station + "/jobs?name=Streamed&start=1&end=1", data=source,
+                headers={"Content-Type": "application/octet-stream", "Content-Length": str(length)})
+            with urlopen(request, timeout=10) as response:
+                identifier = json.load(response)["id"]
+        self.assertEqual((f.root / "queue" / identifier / "scene.blend").read_bytes(), scene.read_bytes())
+        self.assertFalse((directory / identifier).exists())
+        self.assertEqual(f.job(identifier)["state"], "Queued")
+        f.request("/workstation?action=resume", "workstation")
+        f.until(lambda: f.job(identifier)["state"] == "Complete")
+        self.assertEqual((frame.read_bytes(), frame.stat().st_mtime_ns), original)
+
     def test_already_stale_team_record_recovers_identity_membership_and_render_after_upgrade(self):
         f = self.farm
         discovery_port = self.secure_host()

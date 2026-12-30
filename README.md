@@ -25,7 +25,7 @@ queuetie is a local-first render manager for artists and small studios. Send a j
 
 ## Download
 
-**0.6.7 manager recovery hotfix.** Windows reopens its existing launcher, busy managers remain discoverable, and concurrent starts wait safely for the current owner. Worker-list requests no longer write notifications while loading the dashboard. Use the matching Windows Setup for the native startup changes. Includes the 0.6.6 updater package correction.
+**0.6.7 manager recovery hotfix.** Windows reopens its existing launcher, busy managers remain discoverable, and concurrent starts wait safely for the current owner. Worker-list requests no longer write notifications while loading the dashboard. Blender submission checks no longer scan old render folders or hold upload admission during cleanup inventory. Use the matching Windows Setup for the native startup changes. Includes the 0.6.6 updater package correction.
 
 The Queue dashboard groups job status, progress, and customizable shortcuts. Open Job details for render estimates, tasks, output, and job actions.
 

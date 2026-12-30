@@ -55,5 +55,55 @@ with tempfile.TemporaryDirectory(prefix="queuetie-blender-preflight-") as direct
     else:
         raise AssertionError("Strict shared paths accepted a missing texture")
     remap_blender(dict(settings, ignore_missing_assets=True))
+    # Run the real add-on operators with generated saved scenes and a fake
+    # endpoint. Preflight must use the lightweight route before any upload.
+    import json
+    from urllib.parse import urlsplit, parse_qs
+    bpy.context.scene.render.filepath = str(root / "render-####.png")
+    bpy.context.scene.render.image_settings.file_format = "PNG"
+    bpy.ops.wm.save_as_mainfile(filepath=str(root / "fixture.blend"))
+    bpy.context.preferences.system.use_online_access = True
+    calls = []
+    failure = None
+    def endpoint(request, timeout):
+        route = urlsplit(request.full_url)
+        calls.append(route.path)
+        if route.path == "/render-settings":
+            assert parse_qs(route.query).get("summary") == ["1"]
+            if failure == "preflight":
+                raise TimeoutError("controlled slow queue")
+            return BytesIO(json.dumps({"upload_policy": {}, "capabilities": {"preview_renders": True}}).encode())
+        if route.path == "/upload-check":
+            return BytesIO(b'{"ok":true}')
+        if route.path == "/jobs":
+            assert request.data.read()
+            if failure == "upload":
+                raise TimeoutError("controlled lost reply")
+            return BytesIO(b'{"id":"disposable"}')
+        raise AssertionError(route.path)
+    def finish():
+        deadline = time.monotonic() + 4
+        while addon.QUEUETIE_PT_queue.uploading and time.monotonic() < deadline:
+            time.sleep(.01)
+        assert not addon.QUEUETIE_PT_queue.uploading
+    with patch.object(addon, "open_endpoint", side_effect=endpoint):
+        for options in ({"test_frames": True}, {"test_frames": False}, {"preview_render": True}):
+            calls.clear()
+            assert bpy.ops.queuetie.submit("EXEC_DEFAULT", **options) == {"FINISHED"}
+            finish()
+            assert addon.QUEUETIE_PT_queue.status == "Scene queued", addon.QUEUETIE_PT_queue.status
+            assert calls == ["/render-settings", "/upload-check", "/jobs"], calls
+        failure = "preflight"
+        calls.clear()
+        bpy.ops.queuetie.submit("EXEC_DEFAULT")
+        finish()
+        assert "No scene was uploaded" in addon.QUEUETIE_PT_queue.status
+        assert calls == ["/render-settings"]
+        failure = "upload"
+        calls.clear()
+        bpy.ops.queuetie.submit("EXEC_DEFAULT")
+        finish()
+        assert "Check the queue before retrying" in addon.QUEUETIE_PT_queue.status
+        assert calls.count("/jobs") == 1
     addon.unregister()
 print("Queuetie Blender preflight and render controls passed.")

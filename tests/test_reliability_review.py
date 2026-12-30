@@ -23,6 +23,41 @@ def presence_recorded(queue):
 
 
 class ReliabilityTest(unittest.TestCase):
+    def test_submission_and_settings_do_not_wait_for_cleanup_inventory(self):
+        farm = test_farm.FarmTest()
+        self.addCleanup(farm.doCleanups)
+        farm.setUp()
+        first = farm.submit("Preserved", end=1)
+        farm.until(lambda: farm.job(first)["state"] == "Complete")
+        queue = Path(farm.environment["QUEUETIE_DATA"])
+        frame = queue / first / "frame_0001.png"
+        original = frame.read_bytes(), frame.stat().st_mtime_ns
+        farm.request("/scratch", "scratch", days=1, asset_days=0)
+        farm.stop_process(farm.manager)
+        farm.manager = farm.start_manager(bootstrap="""
+import queuetie as q, time
+plan = q.cleanup_plan
+def slow(*args, **kwargs):
+    (q.ROOT / 'inventory-started').touch()
+    deadline = time.monotonic() + 20
+    while not (q.ROOT / 'inventory-release').exists() and time.monotonic() < deadline:
+        time.sleep(.02)
+    return plan(*args, **kwargs)
+q.cleanup_plan = slow
+q.main()
+""")
+        farm.until((queue / "inventory-started").exists)
+        started = time.monotonic()
+        self.assertIn("upload_policy", farm.request("/render-settings"))
+        self.assertIn("upload_policy", farm.request("/render-settings", summary=1))
+        farm.request("/upload-check", "upload-check", bytes=16)
+        second = farm.submit("While inventory waits", end=1)
+        self.assertLess(time.monotonic() - started, 3)
+        self.assertEqual(farm.job(second)["state"], "Queued")
+        (queue / "inventory-release").touch()
+        farm.until(lambda: farm.job(second)["state"] == "Complete")
+        self.assertEqual((frame.read_bytes(), frame.stat().st_mtime_ns), original)
+
     def test_worker_dashboard_reads_survive_locked_notification_writer(self):
         farm = test_farm.FarmTest()
         self.addCleanup(farm.doCleanups)

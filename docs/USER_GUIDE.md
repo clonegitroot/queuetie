@@ -556,3 +556,13 @@ is still starting, queuetie waits briefly; if it stays unresponsive, quit it fro
 its existing tray/menu-bar icon and try again. Keep the queue folder intact.
 Use Windows Setup 0.6.7 to receive the native startup changes; a runtime-only
 online update does not replace the installed launcher or base supervisor.
+
+
+### Submission checks and storage estimates
+
+Settings and Blender submission checks no longer scan old render folders for
+cleanup totals. Queue storage calculates its estimate in the background. Update
+the queue host to fix this for existing add-ons; update the add-on for clearer
+preflight errors. If it says no scene was uploaded, submission stopped before
+sending the scene. If an upload was interrupted, check the queue before retrying
+because the host may have accepted it. Do not reset the queue to recover.

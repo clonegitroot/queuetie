@@ -337,11 +337,14 @@ class QUEUETIE_OT_submit(bpy.types.Operator):
         panel.status = "Uploading scene…" if asset_mode == "shared" else "Preparing asset snapshot…"
         panel.uploading = True
 
+        upload_started = False
+
         def send(file, route):
+            nonlocal upload_started
             size = file.stat().st_size
             snapshot = route == "asset-jobs"
             panel.status = "Checking queue storage…"
-            settings = Request(f"{manager}/render-settings", headers=auth_headers)
+            settings = Request(f"{manager}/render-settings?summary=1", headers=auth_headers)
             with open_endpoint(settings, timeout=15) as response:
                 policy = json.load(response)
             if arguments.get("super_smart") and not policy.get("capabilities", {}).get("super_smart"):
@@ -383,6 +386,7 @@ class QUEUETIE_OT_submit(bpy.types.Operator):
                 headers = {"Content-Type": "application/octet-stream", "Content-Length": str(size),
                            **auth_headers}
                 request = Request(f"{manager}/{route}?{params}", data=source, headers=headers)
+                upload_started = True
                 with open_endpoint(request, timeout=30):
                     panel.status = "Scene queued"
 
@@ -405,7 +409,9 @@ class QUEUETIE_OT_submit(bpy.types.Operator):
             except (OSError, ValueError) as exc:
                 reason = getattr(exc, "reason", exc)
                 if isinstance(reason, (BrokenPipeError, ConnectionResetError, TimeoutError)):
-                    panel.status = "Upload interrupted. Check the queue before retrying. Verify the manager connection and storage."
+                    panel.status = ("Upload interrupted. Check the queue before retrying. Verify the manager connection and storage."
+                                    if upload_started else
+                                    "The queue did not finish its submission checks. No scene was uploaded. Retry when the manager responds.")
                 elif isinstance(reason, OSError) and reason.errno == 28:
                     panel.status = "Local storage is full. Free space for the snapshot and retry."
                 else:

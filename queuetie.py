@@ -666,9 +666,11 @@ class CleanupChanged(ValueError):
 def run_cleanup(pairing, days, scope, *, apply=False, token=None, asset_days=None):
     if not (days or asset_days):
         return cleanup_summary({}, {}, days, scope)
-    with CLEANUP_LOCK, UPLOAD_LOCK, verified_assets.STORE_LOCK, database() as db:
-        if apply:
-            db.execute("BEGIN IMMEDIATE")
+    # Inventory may touch thousands of old references or disconnected shares.
+    # Do that without a writer or upload admission lock, then fence deletion
+    # against any committed queue changes using this connection's data_version.
+    with CLEANUP_LOCK, database() as db:
+        version = db.execute("PRAGMA data_version").fetchone()[0]
         files, skipped = cleanup_plan(db, pairing, days, scope, asset_days)
         preview = cleanup_summary(files, skipped, days, scope)
         if not apply:
@@ -678,20 +680,34 @@ def run_cleanup(pairing, days, scope, *, apply=False, token=None, asset_days=Non
         initial_free = shutil.disk_usage(ROOT).free if token is not None and files else None
         removed = {}
         failed = 0
-        for path, (category, before) in files.items():
-            try:
-                if not cleanup_directory(path.parent) or (
-                        category == "scratch" and not cleanup_directory(path.parent.parent)):
-                    failed += 1
-                    continue
-                current = cleanup_file(path)
-                if current is None or cleanup_identity(current) != cleanup_identity(before):
-                    failed += 1
-                    continue
-                path.unlink()
-                removed[path] = category, before
-            except OSError:
-                failed += 1
+        items = list(files.items())
+        # Release the writer and upload locks between small deletion batches.
+        for start in range(0, len(items), 32):
+            with UPLOAD_LOCK, verified_assets.STORE_LOCK:
+                db.execute("BEGIN IMMEDIATE")
+                if UPLOAD_RESERVATIONS or db.execute("PRAGMA data_version").fetchone()[0] != version:
+                    db.rollback()
+                    if token is not None and not removed:
+                        raise CleanupChanged("The cleanup list changed. Preview it again before removing files.")
+                    skipped["changed"] = skipped.get("changed", 0) + len(items) - start
+                    break
+                try:
+                    for path, (category, before) in items[start:start + 32]:
+                        try:
+                            if not cleanup_directory(path.parent) or (
+                                    category == "scratch" and not cleanup_directory(path.parent.parent)):
+                                failed += 1
+                                continue
+                            current = cleanup_file(path)
+                            if current is None or cleanup_identity(current) != cleanup_identity(before):
+                                failed += 1
+                                continue
+                            path.unlink()
+                            removed[path] = category, before
+                        except OSError:
+                            failed += 1
+                finally:
+                    db.commit()
         free_change = None
         if initial_free is not None:
             try:
@@ -3329,7 +3345,9 @@ def render_loop(blender, cycles_device, pairing, version, shutdown, workstation)
             try:
                 with database() as db:
                     days, asset_days = cleanup_settings(db)
-                run_cleanup(pairing, days, "all", apply=True, asset_days=asset_days)
+                cleanup = run_cleanup(pairing, days, "all", apply=True, asset_days=asset_days)
+                if cleanup.get("skipped", {}).get("changed"):
+                    next_cleanup = monotonic() + 1
                 threading.Thread(target=archive_finished_jobs, args=(pairing,), daemon=True).start()
             except (OSError, sqlite3.Error) as exc:
                 print(f"Scratch cleanup: {exc}", flush=True)
@@ -4925,12 +4943,13 @@ class Handler(BaseHTTPRequestHandler):
                 settings["upload_policy"] = upload_policy(db)
                 settings["archive_days"] = archive_settings(db)[0]
                 settings["managed_backups"] = self.can_manage_backups()
-                try:
-                    if parse_qs(url.query).get("summary") != ["1"]:
-                        files, _ = cleanup_plan(db, self.server.pairing, settings["scratch_days"], "scratch")
-                        settings["reclaimable_bytes"] = sum(info.st_size for _, info in files.values())
-                except OSError:
-                    settings["reclaimable_bytes"] = 0
+                # Submission and legacy add-ons must never wait for filesystem
+                # inventory. Queue storage has its own explicit background scan.
+                if parse_qs(url.query).get("summary") != ["1"]:
+                    with STORAGE_SCAN.lock:
+                        cached = STORAGE_SCAN.result
+                        settings["reclaimable_bytes"] = (cached.get("reclaimable_bytes")
+                                                           if cached else None)
             settings["legacy_finished_days"] = job_retention()[0]
             settings["finished_days"] = settings["archive_days"] or 0
             if not self.team_client() and not self.server.gateway_key:

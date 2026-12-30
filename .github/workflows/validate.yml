@@ -29,7 +29,7 @@ jobs:
       - run: python tests/test_queue_storage.py -v
       - run: python tests/test_notifications.py -v
       - run: python tests/test_manager_startup.py -v
-      - run: PYTHONPATH=tests:. python -m unittest test_reliability_review.ReliabilityTest.test_worker_dashboard_reads_survive_locked_notification_writer -v
+      - run: PYTHONPATH=tests:. python -m unittest test_reliability_review.ReliabilityTest.test_worker_dashboard_reads_survive_locked_notification_writer test_reliability_review.ReliabilityTest.test_submission_and_settings_do_not_wait_for_cleanup_inventory -v
       - run: python -m unittest discover -s tests -p test_upload_policy.py -v
       - run: python tests/test_desktop_update.py -v
       - run: python -m unittest discover -s tests -p test_studio_update.py -v
@@ -188,6 +188,8 @@ jobs:
           $blenderDir = Join-Path $env:RUNNER_TEMP 'blender-check'
           Expand-Archive $archive $blenderDir
           $env:QUEUETIE_BLENDER = (Get-ChildItem $blenderDir -Recurse -Filter blender.exe | Select-Object -First 1).FullName
+          & $env:QUEUETIE_BLENDER --background --factory-startup --disable-autoexec --python-exit-code 1 --python tests/fixtures/blender-asset-preflight.py
+          if ($LASTEXITCODE -ne 0) { throw 'Blender add-on submission preflight failed' }
           $env:QUEUETIE_DATA = Join-Path $env:RUNNER_TEMP 'queuetie-startup-queue'
           $env:QUEUETIE_PORT = '18780'
           New-Item -ItemType Directory -Path $env:QUEUETIE_DATA | Out-Null

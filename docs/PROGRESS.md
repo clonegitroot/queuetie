@@ -1772,3 +1772,31 @@ rehearsal with repeated foreground/background launches and tray reopen checks.
 Keep acceptance open until that exact native candidate and the affected user's
 installation are verified. The earlier unshipped 0.6.7 contention candidate's
 release is superseded by this combined candidate; no 0.6.7 release was published.
+
+
+## 2026-12-30 — Submission regression audit and repair
+
+See [the focused audit](audits/2026-12-30-manager-regressions.md) and decision 018.
+Live read-only settings probes through the Mac worker showed summary policy in
+~0.08 s and a full settings request exceeding four seconds. The full route scans
+cleanup output references; the add-on requests it before upload admission. The
+provided log has no upload POST for the failed submissions. The host's own
+add-on also fails, consistent with the shared policy route. The installed Mac
+add-on received a backed-up one-line summary request; Blender restart loads it.
+No live scene, queue, pairing or output changed.
+
+Both host settings routes now avoid filesystem inventory. Cleanup scans without
+the SQLite writer/upload admission lock, then fences batches of at most 32
+unlinks using unchanged connection data_version, no active uploads, and all prior
+identity/directory/pin checks. Invalidated automatic scans retry. Preflight
+failures now distinguish no-upload from uncertain POST results, without replay.
+The former startup-only 0.6.7 candidate is held; final publication must use this
+combined audited commit, not the already-running older packaging preparation.
+
+Blocked-inventory submission, changed-plan refusal, cleanup preview/confirmation,
+interruption, stale publication and existing frame preservation checks passed
+locally. Actual Blender 5.2.3 operators cover Test/Full/Preview, preflight timeout
+and lost-reply warnings with synthetic endpoints. A ~16 MB file stream traversed
+a paired pinned workstation to the host with exact scene bytes and prior frame
+bytes/timestamps preserved. Automatic inventory may still delay scheduler dispatch
+on slow filesystems; lifecycle-safe asynchronous maintenance remains open.

@@ -512,3 +512,15 @@ checks that its process is unchanged and the window reopens, then stops it.
 On the affected native host, repeat rapid launches while idle, rendering, after
 sleep, and during an update. Verify one owner, preserved output bytes/timestamps,
 unchanged pairing and no orphan renderer. A locked queue is never reset.
+
+
+## Submission during cleanup inventory
+
+Run `PYTHONPATH=tests:. python3.12 -m unittest test_reliability_review.ReliabilityTest.test_submission_and_settings_do_not_wait_for_cleanup_inventory test_upload_policy test_connections.ConnectionFarmTest.test_streamed_scene_submission_through_paired_workstation -v`.
+The fixtures hold inventory open while reading settings and enqueueing, reject
+an inventory plan after another connection commits, and stream a multi-megabyte
+scene through a paired workstation. Compare previous output bytes/timestamps.
+Run the cleanup preview, interrupted-cleanup and stale-publication farm checks.
+Run `tests/fixtures/blender-asset-preflight.py` in factory background Blender;
+it exercises Test/Full/Preview operator preflight and timeout boundaries using
+synthetic endpoints and in-memory online-access preference only.

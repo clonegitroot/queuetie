@@ -11,6 +11,26 @@ import test_farm
 
 
 class UploadPolicy(unittest.TestCase):
+    def test_cleanup_refuses_a_plan_after_queue_changes(self):
+        from types import SimpleNamespace
+        with tempfile.TemporaryDirectory() as tmp, patch.object(queuetie, "ROOT", Path(tmp)):
+            root = Path(tmp)
+            with queuetie.database() as db:
+                queue_storage.migrate(db, "blender")
+            folder = root / "job" / "work-fixture"
+            folder.mkdir(parents=True)
+            candidate = folder / "frame_0001.png"
+            candidate.write_bytes(b"retained scratch")
+            def changed(db, *args):
+                with queuetie.database() as other:
+                    other.execute("UPDATE render_settings SET batch_size=3")
+                return {candidate: ("scratch", candidate.stat())}, {}
+            with patch.object(queuetie, "cleanup_plan", side_effect=changed):
+                result = queuetie.run_cleanup(SimpleNamespace(), 1, "all", apply=True)
+            self.assertEqual(result["skipped"]["changed"], 1)
+            self.assertEqual(candidate.read_bytes(), b"retained scratch")
+            self.assertEqual(result["bytes"], 0)
+
     def test_reserved_space_and_snapshot_staging(self):
         with tempfile.TemporaryDirectory() as tmp, patch.object(queuetie, "ROOT", Path(tmp)), \
                 patch.object(queuetie, "UPLOAD_RESERVATIONS", {}), \
